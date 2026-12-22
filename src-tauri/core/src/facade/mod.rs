@@ -518,11 +518,13 @@ impl State {
     fn save(&mut self, id: u64, draft: ProfileDraft, password: String) {
         let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && e.saving.is_none()) else { return };
         editor.error = None;
-        let checked = self.store.as_ref().map_err(Clone::clone).and_then(|store| editor.merge(&draft, store));
+        // A digitada antes de trocar para o navegador não vale.
+        let with_password = !password.is_empty() && draft.auth_type == AuthType::Password;
+        let checked = self.store.as_ref().map_err(Clone::clone).and_then(|store| editor.merge(&draft, with_password, store));
         match checked {
             Err(reason) => editor.error = Some(reason),
-            Ok(profile) if password.is_empty() || profile.auth_type != AuthType::Password => {
-                self.write(&draft);
+            Ok(_) if !with_password => {
+                self.write(&draft, false);
             }
             Ok(profile) => {
                 self.helper.save_password(id, profile.id, password, editor.is_new);
@@ -537,7 +539,7 @@ impl State {
         match result {
             Err(reason) => editor.error = Some(reason),
             Ok(mut saved) => {
-                if !self.write(&draft) {
+                if !self.write(&draft, true) {
                     if self.profiles.is_ok() && !self.has(&saved.profile_id) {
                         saved.previous = Ok(None);
                     }
@@ -548,11 +550,11 @@ impl State {
     }
 
     /// Grava o Profile da sheet e a fecha, ou mostra nela o que impediu, e devolve `false`.
-    fn write(&mut self, draft: &ProfileDraft) -> bool {
+    fn write(&mut self, draft: &ProfileDraft, with_password: bool) -> bool {
         let Some(editor) = &mut self.editor else { return false };
         let store = self.store.as_ref().map_err(Clone::clone);
         // De novo a partir do arquivo: a CLI pode tê-lo mudado enquanto o Keychain esperava.
-        let result = store.and_then(|store| store.save_profile(editor.merge(draft, store)?, None));
+        let result = store.and_then(|store| store.save_profile(editor.merge(draft, with_password, store)?, None));
         let (is_new, saved) = (editor.is_new, result.is_ok());
         match result {
             Err(reason) => editor.error = Some(reason),

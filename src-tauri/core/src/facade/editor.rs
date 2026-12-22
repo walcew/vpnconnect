@@ -240,7 +240,10 @@ impl Editor {
 
     /// O Profile a gravar, ou o que o impede. Na edição, parte do que está no arquivo agora: a CLI pode
     /// tê-lo mudado com a sheet aberta, e só o que a pessoa mudou nela passa por cima.
-    pub fn merge(&self, draft: &ProfileDraft, store: &ProfileStore) -> Result<VpnProfile, String> {
+    ///
+    /// `with_password`: há uma senha digitada para o login por senha do rascunho. Ela só serve com ele,
+    /// que então volta com o que mostrava, ainda que a CLI o tenha trocado pelo navegador.
+    pub fn merge(&self, draft: &ProfileDraft, with_password: bool, store: &ProfileStore) -> Result<VpnProfile, String> {
         let base = &self.base;
         let changed = |new: &str, old: &str| self.is_new || new != old;
         let optional = |text: &str| Some(text.trim().to_string()).filter(|t| !t.is_empty());
@@ -250,6 +253,7 @@ impl Editor {
             store.get_by_id(&self.profile_id)?.ok_or("This Profile was removed while you were editing it.")?
         };
         let old_name = p.name.clone();
+        let restores = with_password && p.auth_type != AuthType::Password;
         if changed(&draft.name, &base.name) {
             p.name = optional(&draft.name).ok_or("Enter a name for this Profile.")?;
         }
@@ -262,7 +266,7 @@ impl Editor {
                 port => port.parse().ok().filter(|p| *p != 0).ok_or("Enter a port from 1 to 65535.")?,
             };
         }
-        if changed(&draft.username, &base.username) {
+        if restores || changed(&draft.username, &base.username) {
             p.username = optional(&draft.username);
         }
         if changed(&draft.login_option, &base.login_option) {
@@ -274,13 +278,13 @@ impl Editor {
         if changed(&draft.networks, &base.networks) {
             p.tunnel_routes = items(&draft.networks);
         }
-        if draft.otp_required != base.otp_required {
+        if restores || draft.otp_required != base.otp_required {
             p.otp_required = draft.otp_required;
         }
         if draft.auto_trust != base.auto_trust {
             p.ignore_cert_errors = draft.auto_trust;
         }
-        if draft.auth_type != base.auth_type {
+        if restores || draft.auth_type != base.auth_type {
             p.auth_type = draft.auth_type.clone();
         }
         p.trusted_certs.retain(|digest| !draft.removed_certs.contains(digest));

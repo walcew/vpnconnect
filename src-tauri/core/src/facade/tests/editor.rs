@@ -306,6 +306,44 @@ fn a_name_that_was_already_repeated_does_not_stop_the_edit_of_the_rest() {
 }
 
 #[test]
+fn a_typed_password_brings_the_sign_in_of_the_sheet_with_it() {
+    for engine in [Engine::Fortinet, Engine::Checkpoint] {
+        let alpha = VpnProfile { engine, username: Some("j.doe".into()), otp_required: engine == Engine::Fortinet, ..profile("alpha") };
+        let shell = Shell::open(&[alpha.clone()]);
+        shell.next();
+        let editor = shell.edit("alpha");
+        // A CLI troca o login para o navegador, com o que a normalização tira junto.
+        let mut by_cli = VpnProfile { auth_type: AuthType::Saml, host: "new.example".into(), ..alpha.clone() };
+        by_cli.normalize_for_engine();
+        write(&shell.dir, &[by_cli.clone()]);
+
+        // Sem senha digitada, a sheet não desfaz a troca.
+        assert_eq!(shell.save(&editor, ProfileDraft { name: "Acme".into(), ..editor.draft.clone() }).editor, None);
+        assert_eq!(shell.saved(), [VpnProfile { name: "Acme".into(), ..by_cli.clone() }]);
+
+        write(&shell.dir, &[alpha.clone()]);
+        let editor = shell.edit("alpha");
+        write(&shell.dir, &[by_cli]);
+        shell.facade.save_profile(editor.id, editor.draft, "s3cret".into());
+        shell.until("the sheet to close", |s| s.editor.is_none());
+        assert_eq!(shell.saved(), [VpnProfile { host: "new.example".into(), ..alpha }]);
+        assert_eq!(shell.password("alpha").as_deref(), Some("s3cret"));
+    }
+}
+
+#[test]
+fn a_password_hidden_by_the_browser_sign_in_is_never_saved() {
+    let shell = Shell::open(&[browser("alpha")]);
+    shell.next();
+    let editor = shell.edit("alpha");
+    // A CLI troca para senha, e a sheet segue no navegador, com uma senha digitada antes de voltar a ele.
+    write(&shell.dir, &[profile("alpha")]);
+    shell.facade.save_profile(editor.id, editor.draft, "s3cret".into());
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
+}
+
+#[test]
 fn a_removed_certificate_leaves_the_file_only_on_save() {
     let alpha = VpnProfile { trusted_certs: vec![digest("9f")], ..profile("alpha") };
     let shell = Shell::open(&[alpha.clone()]);
