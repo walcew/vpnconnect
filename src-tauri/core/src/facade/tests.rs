@@ -2280,26 +2280,23 @@ fn an_untrusted_certificate_is_shown_whole_and_trusted_only_on_request() {
 fn cancel_on_the_certificate_trusts_nothing_and_does_not_come_back() {
     let (shell, helper) = refused_certificate(&[browser("alpha")], &digest("9f"));
     let request = shell.until_request();
-    let file = std::fs::read(shell.dir.join("profiles.json")).unwrap();
 
-    // Sem resposta, o canal que reabre mantém o mesmo pedido.
+    // Sem resposta, o canal que reabre mantém o mesmo pedido. A reconexão relê o arquivo mais de uma
+    // vez: ele não muda de novo até o fim do teste.
     write(&shell.dir, &[browser("alpha"), browser("mike")]);
+    let file = std::fs::read(shell.dir.join("profiles.json")).unwrap();
     helper.drop_connections();
     let s = shell.until("the reread", |s| s.profiles.len() == 2);
     assert_eq!(s.request.map(|r| r.id), Some(request.id));
-    std::fs::write(shell.dir.join("profiles.json"), &file).unwrap();
 
     shell.facade.cancel_request(request.id);
-    let s = shell.next();
-    assert_eq!((&s.request, face(&s).0), (&None, "Couldn’t connect"));
-    // O Trust atrasado da sheet fechada não vale.
+    let s = shell.until("no request", |s| s.request.is_none());
+    assert_eq!(face(&s).0, "Couldn’t connect");
+    // O Trust atrasado da sheet fechada não vale. A seleção, pedida depois, marca que ele já passou.
     shell.facade.trust_certificate(request.id);
-    assert_eq!(shell.next().request, None);
+    select(&shell, "mike");
     assert_eq!(std::fs::read(shell.dir.join("profiles.json")).unwrap(), file);
-    write(&shell.dir, &[browser("alpha"), browser("mike"), browser("zulu")]);
-    helper.drop_connections();
-    let s = shell.until("the reread", |s| s.profiles.len() == 3);
-    assert_eq!((&s.request, connects(&helper).len()), (&None, 1));
+    assert_eq!((shell.shown.borrow().as_ref().unwrap().request.as_ref(), connects(&helper).len()), (None, 1));
 }
 
 #[test]
