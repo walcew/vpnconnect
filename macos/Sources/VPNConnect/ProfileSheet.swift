@@ -105,6 +105,7 @@ struct ProfileSheet: View {
                 Spacer()
                 Button(editor.cancel, role: .cancel, action: onCancel)
                     .keyboardShortcut(.cancelAction)
+                    .disabled(!editor.canCancel)
                 Button(editor.save) { onSave(typed.draft, typed.password) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(editor.busy)

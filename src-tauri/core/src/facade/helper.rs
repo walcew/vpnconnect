@@ -11,7 +11,7 @@ use super::{Action, Keychain};
 use crate::helper_client::{self, Cause, Credentials, Incoming, SessionEnd, Watched};
 use crate::models::{ConnectionState, VpnProfile};
 use crate::preconnect;
-use crate::profile_store::has_session;
+use crate::profile_store::{has_session, DeleteProfileError};
 use crate::settings_store::SettingsStore;
 
 /// Entrega os estados do Helper à fachada, reabrindo o canal sempre que ele cai, e avisa se ele sumiu.
@@ -87,6 +87,7 @@ impl Requests {
         let cancellable = Arc::new(AtomicU64::new(0));
         let wanted = cancellable.clone();
         let done = answers.clone();
+        let socket = requester.socket.clone();
         std::thread::spawn(move || {
             for job in jobs {
                 let action = match job {
@@ -118,11 +119,19 @@ impl Requests {
                         continue;
                     }
                     KeychainJob::Delete { id, profile_id } => {
+                        // De novo, logo antes de apagar: a CLI pode ter conectado enquanto o pedido esperava.
+                        let held = has_session(&socket, &profile_id);
                         // Apagar não tem volta: a partir daqui o Cancel já não vale.
                         if !take(&wanted, id) {
                             continue;
                         }
-                        Action::PasswordDeleted { id, result: (keychain.delete)(&profile_id) }
+                        let result = if held {
+                            Err(DeleteProfileError::SessionActive.into())
+                        } else {
+                            let _ = done.send(Action::DeletionStarted(id));
+                            (keychain.delete)(&profile_id)
+                        };
+                        Action::PasswordDeleted { id, result }
                     }
                 };
                 let _ = done.send(action);

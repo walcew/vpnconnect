@@ -885,6 +885,7 @@ fn cancel_while_the_helper_is_asked_deletes_nothing() {
     let s = shell.next();
     let deleting = DeleteButton { label: "Deleting…".into(), enabled: false, hint: None };
     assert_eq!((sheet(&s).busy, &sheet(&s).delete, sheet(&s).save.as_str()), (true, &Some(deleting), "Save"));
+    assert!(sheet(&s).can_cancel);
     shell.facade.close_editor(editor.id);
     assert_eq!(shell.next().editor, None);
     slow.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -921,6 +922,7 @@ fn cancel_before_the_keychain_is_reached_keeps_the_profile_and_its_password() {
     shell.press("Connect");
     let editor = asking_to_delete(&shell, "mike");
     shell.facade.delete_profile(editor.id);
+    assert!(sheet(&shell.until("deleting", |s| sheet(s).busy)).can_cancel);
     // O `disconnect` passa pela fila do Helper depois da pergunta: quando ele chega lá, a resposta já saiu
     // para a fachada, antes de qualquer evento seguinte.
     select(&shell, "alpha");
@@ -943,7 +945,7 @@ fn cancel_before_the_keychain_is_reached_keeps_the_profile_and_its_password() {
 #[test]
 fn once_the_password_is_being_deleted_nothing_else_happens_to_the_profile() {
     let (shell, editor, answer, asked) = deleting_alpha();
-    shell.until("deleting", |s| sheet(s).busy);
+    shell.until("no way back", |s| !sheet(s).can_cancel);
     // O segundo clique, o Cancel, o Save e um Connect pelo menu chegam com o Keychain trabalhando.
     shell.facade.delete_profile(editor.id);
     shell.facade.close_editor(editor.id);
@@ -1106,4 +1108,27 @@ fn a_profile_cannot_be_deleted_while_its_save_waits_for_the_keychain() {
     answer.send(true).unwrap();
     shell.until("the sheet to close", |s| s.editor.is_none());
     assert_eq!((saved_names(&shell), shell.password("alpha").as_deref()), (vec!["alpha".into()], Some("new")));
+}
+
+#[test]
+fn a_session_the_cli_opens_between_the_two_questions_keeps_the_password() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let dir = home(&[browser("alpha")]);
+    std::fs::write(dir.join("vpn-alpha"), "old").unwrap();
+    let armed = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (watch, count) = (armed.clone(), asked.clone());
+    // Sem Sessão na primeira pergunta; na segunda, feita logo antes de apagar, a CLI já conectou.
+    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), move |_| {
+        if watch.load(SeqCst) && count.fetch_add(1, SeqCst) > 0 { vec![response(connected("alpha"))] } else { vec![current_state()] }
+    });
+    let shell = Shell::open_in(dir);
+    shell.next();
+    helper.wait_for("status");
+    let editor = asking_to_delete(&shell, "alpha");
+    armed.store(true, SeqCst);
+    shell.facade.delete_profile(editor.id);
+    let s = shell.until("the end of it", |s| s.editor.as_ref().is_none_or(|e| e.error.is_some()));
+    assert_eq!((error(&s), sheet(&s).busy, sheet(&s).can_cancel), (IN_USE, false, true));
+    assert_eq!((asked.load(SeqCst), saved_names(&shell), shell.password("alpha").as_deref()), (2, vec!["alpha".into()], Some("old")));
 }

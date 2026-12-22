@@ -67,6 +67,8 @@ enum Action {
     Delete(u64),
     /// A resposta do Helper à exclusão da sheet `id`: se o Profile tem a Sessão.
     SessionChecked { id: u64, held: bool },
+    /// A senha da sheet `id` começou a ser apagada: o Cancel já não vale.
+    DeletionStarted(u64),
     /// O fim da exclusão da senha, na sheet `id`.
     PasswordDeleted { id: u64, result: Result<(), String> },
     /// O fim do envio do código do pedido `id`.
@@ -387,6 +389,11 @@ impl State {
             }
             Action::Delete(id) => self.delete(id),
             Action::SessionChecked { id, held } => self.on_session_checked(id, held),
+            Action::DeletionStarted(id) => {
+                if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting { .. })) {
+                    editor.phase = Phase::Deleting { erasing: true };
+                }
+            }
             Action::PasswordDeleted { id, result } => self.on_password_deleted(id, result),
             Action::SubmitCode(id, code) => {
                 if check_code(code.clone()).ready {
@@ -512,7 +519,7 @@ impl State {
 
     fn connect(&mut self, profile_id: &str) {
         // Um Profile que está sendo excluído não conecta.
-        if self.editor.as_ref().is_some_and(|e| matches!(e.phase, Phase::Deleting) && e.profile_id == profile_id) {
+        if self.editor.as_ref().is_some_and(|e| matches!(e.phase, Phase::Deleting { .. }) && e.profile_id == profile_id) {
             return;
         }
         self.settled = true;
@@ -636,7 +643,7 @@ impl State {
         if !matches!(editor.phase, Phase::Confirming) {
             return;
         }
-        editor.phase = Phase::Deleting;
+        editor.phase = Phase::Deleting { erasing: false };
         editor.error = None;
         self.helper.check_session(id, editor.profile_id.clone());
     }
@@ -644,7 +651,7 @@ impl State {
     /// A senha sai primeiro: recusada, nada foi apagado. O Profile sai depois, e só se o arquivo aceita
     /// escrita, para ele não ficar sem a senha.
     fn on_session_checked(&mut self, id: u64, held: bool) {
-        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting)) else { return };
+        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting { .. })) else { return };
         let checked = if held || self.session.uses(&editor.profile_id) {
             Err(DeleteProfileError::SessionActive.into())
         } else {
@@ -657,7 +664,7 @@ impl State {
     }
 
     fn on_password_deleted(&mut self, id: u64, result: Result<(), String>) {
-        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting)) else { return };
+        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting { .. })) else { return };
         let gone = "Its saved password was already removed from the Keychain.";
         let profile_id = editor.profile_id.clone();
         let removed = result.and_then(|()| {

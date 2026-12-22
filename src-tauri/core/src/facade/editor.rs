@@ -211,6 +211,8 @@ pub struct ProfileEditor {
     pub error: Option<Refusal>,
     /// Um Save ou uma exclusão em curso: nada na sheet muda.
     pub busy: bool,
+    /// O Cancel ainda vale: deixa de valer quando a senha começa a ser apagada.
+    pub can_cancel: bool,
     /// `None` na criação.
     pub delete: Option<DeleteButton>,
     /// A confirmação da exclusão, enquanto ela está aberta.
@@ -278,8 +280,8 @@ pub(super) enum Phase {
     Saving(ProfileDraft),
     /// A confirmação da exclusão está aberta.
     Confirming,
-    /// Exclusão confirmada, à espera do Helper e do Keychain.
-    Deleting,
+    /// Exclusão confirmada, à espera do Helper e do Keychain. `erasing`: a senha já está saindo.
+    Deleting { erasing: bool },
 }
 
 impl Editor {
@@ -293,7 +295,7 @@ impl Editor {
     }
 
     pub fn busy(&self) -> bool {
-        matches!(self.phase, Phase::Saving(_) | Phase::Deleting)
+        matches!(self.phase, Phase::Saving(_) | Phase::Deleting { .. })
     }
 
     /// Mostra o motivo e volta a esperar a pessoa.
@@ -361,7 +363,7 @@ impl Editor {
     }
 
     pub fn view(&self, profile: Option<&VpnProfile>, in_use: bool) -> ProfileEditor {
-        let deleting = matches!(self.phase, Phase::Deleting);
+        let deleting = matches!(self.phase, Phase::Deleting { .. });
         let delete = (!self.is_new).then(|| DeleteButton {
             label: if deleting { "Deleting…" } else { "Delete Profile…" }.into(),
             enabled: !in_use && !self.busy(),
@@ -384,6 +386,7 @@ impl Editor {
             notice: in_use.then(|| "This Profile is in use. Changes apply the next time you connect.".into()),
             error: self.error.clone(),
             busy: self.busy(),
+            can_cancel: !matches!(self.phase, Phase::Deleting { erasing: true }),
             delete,
             delete_confirmation,
             cancel: "Cancel".into(),
