@@ -66,7 +66,11 @@ fn a_setting_that_cannot_be_written_goes_back_with_the_reason() {
 fn an_unreadable_settings_file_is_not_overwritten() {
     let shell = Shell::open(&[]);
     shell.next();
+    assert!(!dns(&set_dns(&shell, false)).0);
     set_file(&shell, "{");
+    // A conexão usa o padrão quando não lê o arquivo, e a tela diz o mesmo.
+    shell.facade.reload();
+    assert!(dns(&shell.next()).0);
     let s = set_dns(&shell, false);
     assert!(dns(&s).0 && dns(&s).1.is_some_and(|e| e.starts_with("Failed to parse settings")), "{:?}", dns(&s));
     assert_eq!(std::fs::read_to_string(shell.dir.join("settings.json")).unwrap(), "{");

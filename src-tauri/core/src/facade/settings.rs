@@ -4,7 +4,7 @@
 use super::editor::{shortened, Confirmation};
 use super::snapshot::{Command, Notice, PanelButton, Tone};
 use crate::helper_installer::HelperStatus;
-use crate::settings_store::SettingsStore;
+use crate::settings_store::{AppSettings, SettingsStore};
 
 const APP: &str = env!("CARGO_PKG_VERSION");
 
@@ -110,11 +110,11 @@ impl Settings {
         settings
     }
 
-    /// Relê o arquivo, que a CLI também grava. Sem conseguir, fica o último valor lido.
+    /// Relê o arquivo, que a CLI também grava. Sem conseguir, vale o padrão, o mesmo que a conexão usa.
     pub fn read(&mut self) {
         match self.store.as_ref().map_err(Clone::clone).and_then(SettingsStore::get) {
             Ok(stored) => (self.dns_fallback, self.error) = (stored.dns_fallback, None),
-            Err(e) => self.error = Some(e),
+            Err(e) => (self.dns_fallback, self.error) = (AppSettings::default().dns_fallback, Some(e)),
         }
     }
 
@@ -127,7 +127,11 @@ impl Settings {
         });
         match written {
             Ok(()) => (self.dns_fallback, self.error) = (on, None),
-            Err(e) => self.error = Some(e),
+            // O switch volta ao que o arquivo diz agora.
+            Err(e) => {
+                self.read();
+                self.error = Some(e);
+            }
         }
     }
 
