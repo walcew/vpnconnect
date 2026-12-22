@@ -12,12 +12,16 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     /// Pede a permissão no primeiro aviso; depois o sistema responde sozinho. Sem ela, nada acontece.
     func post(title: String, body: String) {
-        center?.requestAuthorization(options: [.alert]) { granted, _ in
+        center?.requestAuthorization(options: [.alert]) { granted, error in
+            if let error { NSLog("Couldn’t ask to show notifications: %@", "\(error)") }
             guard granted else { return }
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = body
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(request) { error in
+                if let error { NSLog("Couldn’t show a notification: %@", "\(error)") }
+            }
         }
     }
 

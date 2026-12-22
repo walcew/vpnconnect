@@ -81,7 +81,7 @@ impl Shell {
         let (tx, snapshots) = mpsc::channel();
         let (samples, throughput) = mpsc::channel();
         let (opens, urls) = mpsc::channel();
-        let (prazo, timers) = mpsc::channel();
+        let (deadlines, timers) = mpsc::channel();
         let (raises, windows) = mpsc::channel();
         let (notifies, notices) = mpsc::channel();
         let now = Arc::new(Mutex::new(local("14:32")));
@@ -92,7 +92,7 @@ impl Shell {
             password: Box::new(password),
             socket: dir.join("helper.sock"),
             after: Box::new(move |wait, expire| {
-                let _ = prazo.send((wait, expire));
+                let _ = deadlines.send((wait, expire));
             }),
             clock: Box::new(move || *clock.lock().unwrap()),
         };
@@ -1525,6 +1525,22 @@ fn a_dropped_tunnel_or_an_expired_session_says_what_happened_and_when() {
         helper.drop_connections();
         let s = shell.until("the reread", |s| s.profiles.len() == 2);
         assert_eq!((status(&s, "alpha"), header(&s).subtitle.as_str()), (Some(row), subtitle));
+    }
+}
+
+/// Com o Mac dormindo, o Helper só percebe a expiração ao acordar.
+#[test]
+fn an_expired_session_shows_when_it_expired_not_when_it_was_noticed() {
+    // A Sessão expirava às 14:32; uma que o gateway encerra antes disso mostra a hora de agora.
+    for (now, shown) in [("18:05", "14:32"), ("14:10", "14:10")] {
+        let mut state = connected("alpha");
+        state["expires_at"] = json!(local("14:32").to_rfc3339());
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], state);
+        shell.until_title("Connected");
+        shell.set_time(now);
+        helper.emit(lost("expired"));
+        let s = shell.until_title("Not connected");
+        assert_eq!(header(&s).subtitle, format!("The session expired at {shown}. Connect to sign in again."));
     }
 }
 

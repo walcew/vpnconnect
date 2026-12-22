@@ -377,13 +377,20 @@ impl State {
         }
     }
 
-    /// A queda ou a expiração que um `cause` declara, com a hora em que a fachada soube dela: o Helper
-    /// não manda a hora.
+    /// A queda ou a expiração que um `cause` declara. O Helper não manda a hora: vale a em que a fachada
+    /// soube, ou a da expiração prevista, que com o Mac dormindo pode ter passado há horas.
     fn lost(&self, cause: Option<Cause>) -> Option<Ending> {
-        let at = || (self.clock)().format("%H:%M").to_string();
+        let now = (self.clock)();
+        let hour = |at: DateTime<FixedOffset>| at.format("%H:%M").to_string();
         match cause? {
-            Cause::TunnelDropped => Some(Ending::Dropped(at())),
-            Cause::Expired => Some(Ending::Expired(at())),
+            Cause::TunnelDropped => Some(Ending::Dropped(hour(now))),
+            Cause::Expired => {
+                let due = match self.session.live() {
+                    Some((_, Status::Connected(up))) => up.expires_at,
+                    _ => None,
+                };
+                Some(Ending::Expired(hour(due.map_or(now, |due| now.min(due.with_timezone(now.offset()))))))
+            }
             Cause::LoginFailed => None,
         }
     }
