@@ -1,5 +1,7 @@
 //! No modo de teste o instalador do sistema não é alcançável: nada roda como administrador.
 //! Um teste só, num processo só dele, porque mexe nas variáveis de ambiente.
+// No release o test home é ignorado, e o instalador seria o de verdade.
+#![cfg(debug_assertions)]
 
 use std::os::unix::fs::PermissionsExt;
 

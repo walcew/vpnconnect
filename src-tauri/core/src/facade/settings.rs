@@ -26,8 +26,6 @@ pub struct HelperPanel {
     pub detail: Option<String>,
     pub help: String,
     pub buttons: Vec<PanelButton>,
-    /// O primeiro botão é o que o estado pede.
-    pub attention: bool,
     /// A instalação ou remoção em andamento.
     pub progress: Option<String>,
     /// Por que os botões estão desligados.
@@ -81,6 +79,32 @@ pub(super) enum Holder<'a> {
     Listed(&'a str),
     /// Excluído por fora, ou a lista não foi lida: só o aviso pode oferecer o Disconnect.
     Unlisted { leaving: bool, error: Option<&'a str> },
+}
+
+impl Health<'_> {
+    /// Há o bastante para dizer que o Helper não serve.
+    fn unusable(&self) -> bool {
+        !matches!(self, Self::Unknown | Self::Running(_))
+    }
+
+    /// Há um Helper para remover.
+    fn installed(&self) -> bool {
+        !matches!(self, Self::Unknown | Self::Missing)
+    }
+
+    /// O verbo de quem instala por cima; `None` enquanto não se sabe o que há.
+    fn action(&self) -> Option<&'static str> {
+        match self {
+            Self::Unknown => None,
+            Self::Running(_) | Self::Newer(_) | Self::Stopped => Some("Reinstall"),
+            Self::Outdated(_) => Some("Update"),
+            Self::Missing => Some("Install"),
+        }
+    }
+}
+
+fn versions(installed: &str) -> String {
+    format!("Installed {installed}, this app includes {APP}")
 }
 
 /// Os números da versão, sem o sufixo de pré-release.
@@ -148,7 +172,7 @@ impl Settings {
 
     /// Não dá para conectar: o Helper não serve, ou está sendo trocado. Sem saber, não impede.
     pub fn blocks_connect(&self) -> bool {
-        self.job.is_some() || !matches!(self.health(), Health::Unknown | Health::Running(_))
+        self.job.is_some() || self.health().unusable()
     }
 
     /// A Sessão no ar impede trocar o Helper, a não ser que ele não responda: aí trocá-lo é a única saída,
@@ -159,7 +183,8 @@ impl Settings {
 
     /// Começa a instalação ou a remoção, se não há outra; quem chama já conferiu a Sessão.
     pub fn start(&mut self, job: HelperJob) -> bool {
-        if self.job.is_some() {
+        // Sem a primeira checagem não há o que instalar por cima.
+        if self.job.is_some() || (job == HelperJob::Install && self.health().action().is_none()) {
             return false;
         }
         self.job = Some(job);
@@ -168,9 +193,8 @@ impl Settings {
         true
     }
 
-    /// Há um Helper para remover.
     fn removable(&self) -> bool {
-        self.job.is_none() && !matches!(self.health(), Health::Unknown | Health::Missing)
+        self.job.is_none() && self.health().installed()
     }
 
     pub fn ask_uninstall(&mut self) {
@@ -212,18 +236,17 @@ impl Settings {
     /// O aviso do painel; `holder` é a Sessão no ar.
     pub fn notice(&self, holder: Option<Holder>) -> Option<Notice> {
         let dialog = "Type your administrator password in the system dialog.";
-        let versions = |v: &str| format!("Installed {v}, this app includes {APP}.");
         let (title, mut text, label) = match (self.job, self.health()) {
             (Some(job), _) => (job.progress(), dialog.into(), "Install Helper…"),
             (None, Health::Unknown | Health::Running(_)) => return None,
             (None, Health::Outdated(v)) => (
                 "The Helper is out of date",
-                format!("{} Updating asks for an administrator password.", versions(v)),
+                format!("{}. Updating asks for an administrator password.", versions(v)),
                 "Update Helper…",
             ),
             (None, Health::Newer(v)) => (
                 "The Helper doesn’t match this app",
-                format!("{} Reinstalling asks for an administrator password.", versions(v)),
+                format!("{}. Reinstalling asks for an administrator password.", versions(v)),
                 "Reinstall Helper…",
             ),
             (None, Health::Stopped) => (
@@ -241,6 +264,7 @@ impl Settings {
             label: label.into(),
             enabled: self.job.is_none(),
             command: Command::InstallHelper,
+            prominent: false,
         };
         match holder.filter(|_| self.locked(true)) {
             Some(Holder::Listed(owner)) => {
@@ -248,7 +272,7 @@ impl Settings {
                 text = format!("{text}\nDisconnect {} before changing the Helper.", shortened(owner));
             }
             Some(Holder::Unlisted { leaving, error }) => {
-                button = PanelButton { label: "Disconnect".into(), enabled: !leaving, command: Command::Disconnect };
+                button = PanelButton { label: "Disconnect".into(), enabled: !leaving, command: Command::Disconnect, prominent: false };
                 text = format!("{text}\nDisconnect the session before changing the Helper.");
                 if let Some(error) = error {
                     text = format!("{text}\nCouldn’t disconnect: {}", shortened(error));
@@ -267,22 +291,20 @@ impl Settings {
     fn helper_panel(&self, in_session: bool) -> HelperPanel {
         let locked = self.locked(in_session);
         let health = self.health();
-        let (tone, state, detail, action) = match health {
-            Health::Unknown => (Tone::Off, "Checking…", None, None),
-            Health::Running(v) => (Tone::Connected, "Running", Some(format!("Version {v}")), Some("Reinstall…")),
-            Health::Outdated(v) => {
-                (Tone::Busy, "Update available", Some(format!("Installed {v}, this app includes {APP}")), Some("Update…"))
-            }
-            Health::Newer(v) => {
-                (Tone::Busy, "Different version", Some(format!("Installed {v}, this app includes {APP}")), Some("Reinstall…"))
-            }
-            Health::Stopped => (Tone::Failed, "Installed, but not running", Some("Reinstalling usually fixes it".into()), Some("Reinstall…")),
-            Health::Missing => (Tone::Off, "Not installed", Some("VPN Connect can’t connect without it".into()), Some("Install…")),
+        let (tone, state, detail) = match health {
+            Health::Unknown => (Tone::Off, "Checking…", None),
+            Health::Running(v) => (Tone::Connected, "Running", Some(format!("Version {v}"))),
+            Health::Outdated(v) => (Tone::Busy, "Update available", Some(versions(v))),
+            Health::Newer(v) => (Tone::Busy, "Different version", Some(versions(v))),
+            Health::Stopped => (Tone::Failed, "Installed, but not running", Some("Reinstalling usually fixes it".into())),
+            Health::Missing => (Tone::Off, "Not installed", Some("VPN Connect can’t connect without it".into())),
         };
-        let button = |label: &str, command| PanelButton { label: label.into(), enabled: self.job.is_none() && !locked, command };
-        let mut buttons: Vec<_> = action.map(|label| button(label, Command::InstallHelper)).into_iter().collect();
-        if !matches!(health, Health::Unknown | Health::Missing) {
-            buttons.push(button("Uninstall…", Command::AskUninstallHelper));
+        let button = |label: String, command, prominent| PanelButton { label, enabled: self.job.is_none() && !locked, command, prominent };
+        let action = health.action();
+        let install = action.map(|verb| button(format!("{verb}…"), Command::InstallHelper, health.unusable()));
+        let mut buttons: Vec<_> = install.into_iter().collect();
+        if health.installed() {
+            buttons.push(button("Uninstall…".into(), Command::AskUninstallHelper, false));
         }
         HelperPanel {
             title: "Helper".into(),
@@ -293,7 +315,6 @@ impl Settings {
                    Installing, updating or removing it asks for an administrator password."
                 .into(),
             buttons,
-            attention: !matches!(health, Health::Unknown | Health::Running(_)),
             progress: self.job.map(|job| job.progress().into()),
             hint: (locked && action.is_some() && self.job.is_none()).then(|| "Disconnect to change the Helper.".into()),
             error: self.helper_error.clone(),

@@ -202,6 +202,8 @@ fn until_the_first_check_answers_nothing_is_said_about_the_helper() {
     let helper = &s.settings.helper;
     assert_eq!((helper.title.as_str(), helper.state.as_str(), helper.buttons.len()), ("Helper", CHECKING, 0));
     assert_eq!((notice(&s), connect_button(&s)), (None, true));
+    // Nem um pedido atrasado instala sem saber o que há.
+    assert_eq!(perform(&shell, Command::InstallHelper).settings.helper.progress, None);
 }
 
 #[test]
@@ -213,14 +215,14 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
 
     let s = check(running());
     let helper = &s.settings.helper;
-    assert_eq!((helper.state.as_str(), helper.tone, helper.attention), ("Running", Tone::Connected, false));
+    assert_eq!((helper.state.as_str(), helper.tone, helper.buttons[0].prominent), ("Running", Tone::Connected, false));
     assert_eq!(helper.detail, Some(format!("Version {APP}")));
     assert_eq!(labels(&helper.buttons), [("Reinstall…", true), ("Uninstall…", true)]);
     assert_eq!((notice(&s), connect_button(&s), header(&s).subtitle.as_str()), (None, true, "Ready to connect."));
 
     let s = check(outdated());
     let helper = &s.settings.helper;
-    assert_eq!((helper.state.as_str(), helper.tone, helper.attention), ("Update available", Tone::Busy, true));
+    assert_eq!((helper.state.as_str(), helper.tone, helper.buttons[0].prominent), ("Update available", Tone::Busy, true));
     assert_eq!(helper.detail, Some(format!("Installed 0.0.1, this app includes {APP}")));
     assert_eq!(labels(&helper.buttons), [("Update…", true), ("Uninstall…", true)]);
     let text = format!("Installed 0.0.1, this app includes {APP}. Updating asks for an administrator password.");
@@ -236,7 +238,7 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
 
     let s = check(stopped());
     let helper = &s.settings.helper;
-    assert_eq!((helper.state.as_str(), helper.tone, helper.attention), ("Installed, but not running", Tone::Failed, true));
+    assert_eq!((helper.state.as_str(), helper.tone, helper.buttons[0].prominent), ("Installed, but not running", Tone::Failed, true));
     assert_eq!(helper.detail.as_deref(), Some("Reinstalling usually fixes it"));
     assert_eq!(labels(&helper.buttons), [("Reinstall…", true), ("Uninstall…", true)]);
     let text = "It is installed, but not answering. Reinstalling usually fixes it.";
@@ -245,7 +247,7 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
 
     let s = check(missing());
     let helper = &s.settings.helper;
-    assert_eq!((helper.state.as_str(), helper.tone, helper.attention), ("Not installed", Tone::Off, true));
+    assert_eq!((helper.state.as_str(), helper.tone, helper.buttons[0].prominent), ("Not installed", Tone::Off, true));
     assert_eq!(helper.detail.as_deref(), Some("VPN Connect can’t connect without it"));
     assert_eq!(labels(&helper.buttons), [("Install…", true)]);
     let text = "VPN Connect needs it to create the tunnel. Installing asks for an administrator password.";

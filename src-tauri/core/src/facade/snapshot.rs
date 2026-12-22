@@ -120,6 +120,8 @@ pub struct PanelButton {
     pub label: String,
     pub enabled: bool,
     pub command: Command,
+    /// O que o estado pede: a casca o destaca.
+    pub prominent: bool,
 }
 
 /// O que um botão pede. A casca o devolve em `Facade::perform` como o recebeu.
@@ -280,7 +282,7 @@ pub(super) fn can_open_editor(editor: Option<&Editor>, session: &Session) -> boo
 }
 
 fn button(label: &str, command: Command) -> PanelButton {
-    PanelButton { label: label.into(), enabled: true, command }
+    PanelButton { label: label.into(), enabled: true, command, prominent: false }
 }
 
 fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {

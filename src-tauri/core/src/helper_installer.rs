@@ -53,6 +53,7 @@ const PLIST_CONTENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 const FAKE_INSTALLED: &str = "helper-installed";
 /// Se existir, diz como o instalador falso responde: "cancel" é a recusa do diálogo, outro texto é o
 /// erro, vazio é sucesso.
+#[cfg(debug_assertions)]
 const FAKE_ANSWER: &str = "helper-answer";
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -211,17 +212,17 @@ pub type AdminStep = Box<dyn Fn() -> Result<(), AdminError> + Send>;
 impl Installer {
     /// O do sistema; com `VPNCONNECT_TEST_HOME` (só em debug), o falso, que só mexe em arquivos de lá.
     pub fn current() -> Self {
-        let (install, uninstall): (AdminStep, AdminStep) = match paths::test_home() {
-            Some(home) => {
-                let other = home.clone();
-                (Box::new(move || fake_step(&home, true)), Box::new(move || fake_step(&other, false)))
-            }
-            None => (Box::new(install), Box::new(uninstall)),
-        };
-        Self { status: Box::new(check_status), install, uninstall }
+        #[cfg(debug_assertions)]
+        if let Some(home) = paths::test_home() {
+            let other = home.clone();
+            let install: AdminStep = Box::new(move || fake_step(&home, true));
+            return Self { status: Box::new(check_status), install, uninstall: Box::new(move || fake_step(&other, false)) };
+        }
+        Self { status: Box::new(check_status), install: Box::new(install), uninstall: Box::new(uninstall) }
     }
 }
 
+#[cfg(debug_assertions)]
 fn fake_step(home: &Path, install: bool) -> Result<(), AdminError> {
     match std::fs::read_to_string(home.join(FAKE_ANSWER)).unwrap_or_default().trim() {
         "" => {}

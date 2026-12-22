@@ -125,10 +125,7 @@ struct ProfileSheet: View {
             guard let error else { return }
             focused = typed.lastFocused
             // Com o foco no campo, o VoiceOver não diria que o Save ou a exclusão foram recusados.
-            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
-                .announcement: error.reason,
-                .priority: NSAccessibilityPriorityLevel.high.rawValue,
-            ])
+            announce(error.reason)
         }
     }
 

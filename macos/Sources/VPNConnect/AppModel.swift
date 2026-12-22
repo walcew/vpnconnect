@@ -30,14 +30,6 @@ final class AppModel: ObservableObject {
     func deleteProfile(_ id: UInt64) { facade?.deleteProfile(id: id) }
     func reload() { facade?.reload() }
 
-    private func announce(_ error: String?, was old: String?) {
-        guard let error, error != old else { return }
-        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
-            .announcement: error,
-            .priority: NSAccessibilityPriorityLevel.high.rawValue,
-        ])
-    }
-
     /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a principal. `Sendable` sem
     /// checagem porque `model` só é lido na principal.
     private final class Observer: FacadeObserver, @unchecked Sendable {
@@ -71,8 +63,18 @@ final class AppModel: ObservableObject {
     }
 }
 
+/// Faz o VoiceOver dizer o que mudou longe do foco.
+func announce(_ text: String?, was old: String? = nil) {
+    guard let text, text != old else { return }
+    NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+        .announcement: text,
+        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+    ])
+}
+
 /// Traz a janela principal para a frente, na thread principal.
-// shortcut: conta com a janela fechada seguir em `NSApp.windows` (com Settings aberta o app não encerra); a #86 usa `openWindow`.
+// shortcut: conta com a janela fechada seguir em `NSApp.windows` (com Settings aberta o app não encerra) e
+// com o identificador que o SwiftUI dá à cena começar pelo id `main`; a #86 usa `openWindow`.
 func showMainWindow() {
     NSApp.unhide(nil)
     // Pelo id da cena: a de Settings também pode ser a principal.

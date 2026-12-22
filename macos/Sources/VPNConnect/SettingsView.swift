@@ -54,9 +54,7 @@ private struct HelperSection: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(helper.help).font(.subheadline).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    ForEach(helper.buttons, id: \.label) { button in
-                        commandButton(button, prominent: helper.attention && button == helper.buttons.first)
-                    }
+                    ForEach(helper.buttons, id: \.label) { commandButton($0) }
                     if let progress = helper.progress {
                         ProgressView().controlSize(.small).accessibilityHidden(true)
                         Text(progress).foregroundStyle(.secondary)
@@ -79,9 +77,9 @@ private struct HelperSection: View {
     }
 
     @ViewBuilder
-    private func commandButton(_ button: PanelButton, prominent: Bool) -> some View {
+    private func commandButton(_ button: PanelButton) -> some View {
         let label = Button(button.label) { onPerform(button.command) }.disabled(!button.enabled)
-        if prominent {
+        if button.prominent {
             label.buttonStyle(.borderedProminent)
         } else {
             label.buttonStyle(.bordered)
