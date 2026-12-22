@@ -13,7 +13,8 @@ final class AppModel: ObservableObject {
     func select(_ id: String) { facade?.selectProfile(id: id) }
     func reload() { facade?.reload() }
 
-    /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a principal.
+    /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a principal. `Sendable` sem
+    /// checagem porque `model` só é lido na principal.
     private final class Observer: FacadeObserver, @unchecked Sendable {
         private weak var model: AppModel?
 

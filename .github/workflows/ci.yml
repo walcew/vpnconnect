@@ -47,3 +47,11 @@ jobs:
         run: macos/build.sh debug
         env:
           DEVELOPER_DIR: /Library/Developer/CommandLineTools
+
+      # O executável da casca também é a CLI (ADR 0003), e a suíte dela roda o do Tauri.
+      - name: Smoke test the CLI of the native shell
+        run: |
+          bin="macos/.build/app/debug/VPN Connect.app/Contents/MacOS/vpnconnect"
+          "$bin" --version
+          code=0; "$bin" no-such-command || code=$?
+          test "$code" -eq 255

@@ -26,7 +26,8 @@ pub struct ProfileRow {
     pub name: String,
     pub host: String,
     pub engine: Engine,
-    pub engine_label: String,
+    /// A linha lida pelo leitor de tela.
+    pub spoken_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -61,7 +62,7 @@ enum Action {
     Reload,
 }
 
-/// As ações voltam na hora: quem as aplica é a thread da fachada, dona do estado e das gravações.
+/// As ações voltam na hora: quem as aplica é a thread da fachada, dona do estado.
 /// Ela termina quando a casca solta a fachada.
 #[derive(uniffi::Object)]
 pub struct Facade {
@@ -166,7 +167,7 @@ fn row(p: &VpnProfile) -> ProfileRow {
         name: p.name.clone(),
         host: p.host.clone(),
         engine: p.engine,
-        engine_label: engine_label(p.engine).into(),
+        spoken_label: format!("{}, {}, {}", p.name, engine_label(p.engine), p.host),
     }
 }
 
@@ -201,9 +202,8 @@ fn sign_in(p: &VpnProfile) -> String {
     let method = match (&p.auth_type, p.engine) {
         (AuthType::Saml, Engine::Fortinet) => return "Browser (SAML)".into(),
         (AuthType::Saml, Engine::Checkpoint) => return "Browser (identity provider)".into(),
-        (AuthType::Password, Engine::Checkpoint) => "Password, code sent by the gateway",
-        (AuthType::Password, Engine::Fortinet) if p.needs_otp() => "Password + OTP",
-        (AuthType::Password, Engine::Fortinet) => "Password",
+        (AuthType::Password, _) if p.needs_otp() => "Password + OTP",
+        (AuthType::Password, _) => "Password",
     };
     match p.username.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
         Some(user) => format!("{method} · {user}"),
@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(names(&s), ["zulu", "alpha", "mike"]);
         assert_eq!(s.selected_id.as_deref(), Some("zulu"));
         assert_eq!(s.title, "zulu");
-        assert_eq!((s.profiles[1].host.as_str(), s.profiles[1].engine_label.as_str()), ("alpha.example", "Fortinet SSL VPN"));
+        assert_eq!((s.profiles[1].host.as_str(), s.profiles[1].spoken_label.as_str()), ("alpha.example", "alpha, Fortinet SSL VPN, alpha.example"));
     }
 
     #[test]
@@ -378,7 +378,7 @@ mod tests {
         // No SAML o usuário que sobrou no Profile não é usado.
         assert_eq!(field(VpnProfile { auth_type: AuthType::Saml, username: user(), ..profile("f") }, "Sign-in"), "Browser (SAML)");
         assert_eq!(field(checkpoint(AuthType::Saml), "Sign-in"), "Browser (identity provider)");
-        assert_eq!(field(checkpoint(AuthType::Password), "Sign-in"), "Password, code sent by the gateway");
+        assert_eq!(field(checkpoint(AuthType::Password), "Sign-in"), "Password");
         assert_eq!(field(checkpoint(AuthType::Saml), "Engine"), "Check Point");
 
         assert_eq!(field(profile("f"), "Networks through the VPN"), "Routes from the gateway");

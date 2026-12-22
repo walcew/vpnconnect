@@ -7,7 +7,8 @@ struct Sidebar: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        List(selection: Binding(get: { snapshot.selectedId }, set: { if let id = $0 { onSelect(id) } })) {
+        // Clicar no vazio tira a seleção da lista: escolher de novo a atual traz o realce de volta.
+        List(selection: Binding(get: { snapshot.selectedId }, set: { if let id = $0 ?? snapshot.selectedId { onSelect(id) } })) {
             Section(snapshot.sidebarTitle) {
                 ForEach(snapshot.profiles, id: \.id) { ProfileRowView(row: $0) }
             }
@@ -37,7 +38,7 @@ private struct ProfileRowView: View {
         // O nome e o host podem estar cortados na linha.
         .help("\(row.name)\n\(row.host)")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(row.name), \(row.engineLabel), \(row.host)")
+        .accessibilityLabel(row.spokenLabel)
         .accessibilityAddTraits(.isStaticText)
     }
 }

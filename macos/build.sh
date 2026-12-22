@@ -34,8 +34,9 @@ bin="$(swift build -c "$config" --show-bin-path)"
 rm -f "$bin/VPNConnect"
 # A versão do SDK vai explícita: o SwiftPM grava nela o macOS mínimo, e o AppKit desenha a janela no
 # visual antigo.
+sdk="$(xcrun --show-sdk-version)"
 swift build -c "$config" -Xlinker "$lib" \
-  -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$(xcrun --show-sdk-version)"
+  -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$sdk"
 
 app=".build/app/$config/VPN Connect.app"
 rm -rf "$app"
