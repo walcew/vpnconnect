@@ -315,7 +315,10 @@ export function ProfileEditor({ profile, onSave, onCancel, onDelete, focusRoutes
       {showDeleteConfirm && onDelete && (
         <DeleteConfirmModal
           profileName={form.name || "Unnamed"}
-          onConfirm={() => onDelete(form.id)}
+          onConfirm={() => {
+            setShowDeleteConfirm(false);
+            onDelete(form.id).catch((e) => setError(String(e)));
+          }}
           onCancel={() => setShowDeleteConfirm(false)}
         />
       )}

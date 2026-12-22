@@ -256,10 +256,35 @@ impl VpnManager {
         Ok(saved)
     }
 
-    pub fn delete_profile(&self, profile_id: &str) -> Result<(), String> {
-        self.profile_store.delete(profile_id)?;
+    /// Único ponto de exclusão, da GUI e da CLI. Recusa o Profile da Sessão, que ficaria viva sem
+    /// Profile; sem resposta do Helper não há Sessão conhecida e a exclusão segue.
+    pub fn delete_profile(&self, profile_id: &str) -> Result<(), DeleteProfileError> {
+        let has_session = crate::helper_client::status_frame(&crate::helper_client::socket_path())
+            .is_ok_and(|s| s["state"] != "disconnected" && s["profile_id"] == profile_id);
+        if has_session {
+            return Err(DeleteProfileError::SessionActive);
+        }
+        self.profile_store.delete(profile_id).map_err(DeleteProfileError::Failed)?;
         let _ = keychain::delete_password(profile_id);
         Ok(())
+    }
+}
+
+/// Por que o `delete_profile` não excluiu.
+#[derive(Debug)]
+pub enum DeleteProfileError {
+    /// O Profile tem a Sessão, conectada ou em login.
+    SessionActive,
+    Failed(String),
+}
+
+/// A mensagem que a GUI mostra; a CLI escreve a dela.
+impl From<DeleteProfileError> for String {
+    fn from(e: DeleteProfileError) -> Self {
+        match e {
+            DeleteProfileError::SessionActive => "This Profile has an active session or a login in progress. Disconnect before deleting it.".into(),
+            DeleteProfileError::Failed(m) => m,
+        }
     }
 }
 

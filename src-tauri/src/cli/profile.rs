@@ -12,7 +12,7 @@ use super::{output, target, CliError, Out};
 pub(super) const CHECKPOINT_OTP: &str = "its gateway asks for the OTP during the login: send it with `vpnconnect otp <code>`";
 use crate::keychain;
 use crate::models::{AuthType, Engine, VpnProfile};
-use crate::vpn_manager::VpnManager;
+use crate::vpn_manager::{DeleteProfileError, VpnManager};
 
 pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
     let mgr = VpnManager::new().map_err(CliError::cli)?;
@@ -45,7 +45,13 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
         }
         ProfileCmd::Rm { profile } => {
             let p = target::resolve(&profile)?;
-            mgr.delete_profile(&p.id).map_err(CliError::cli)?;
+            mgr.delete_profile(&p.id).map_err(|e| match e {
+                DeleteProfileError::SessionActive => CliError::refused(
+                    "SESSION_ACTIVE",
+                    format!("Profile '{}' has an active session or a login in progress: run `vpnconnect disconnect` first", p.name),
+                ),
+                DeleteProfileError::Failed(m) => CliError::cli(m),
+            })?;
             let removed = json!({"id": p.id, "name": p.name, "removed": true});
             out.emit(&removed, || println!("Removed Profile '{}' ({})", p.name, p.id));
         }

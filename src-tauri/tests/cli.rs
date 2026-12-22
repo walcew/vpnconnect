@@ -1243,6 +1243,60 @@ fn profile_rm_deletes_the_profile_and_its_password_only() {
 }
 
 #[test]
+fn profile_rm_refuses_the_profile_of_the_session() {
+    let pending = ["connecting", "waiting-saml", "waiting-push", "waiting-otp", "disconnecting"];
+    let states = pending.map(|s| json!({"state": s, "profile_id": "p1"}));
+    for current in std::iter::once(connected()).chain(states) {
+        let home = home_with_corp(&[]);
+        let _helper = FakeHelper::with_state(&home.socket(), current.clone());
+
+        let out = home.run(&["profile", "rm", "Corp", "--json"]);
+
+        assert_refused(&out, 1, "SESSION_ACTIVE");
+        assert!(json_err(&out)["error"]["message"].as_str().unwrap().contains("vpnconnect disconnect"), "{current}");
+        assert_eq!(home.stored_profiles()[0]["id"], "p1", "{current}");
+        assert_eq!(home.stored_password("p1").as_deref(), Some("s3cret"), "{current}");
+    }
+}
+
+#[test]
+fn profile_rm_deletes_another_profile_while_a_session_is_up() {
+    let home = home_with_corp(&[profile("p2", "Other")]);
+    home.password("p2", "other");
+    let _helper = FakeHelper::with_state(&home.socket(), connected());
+
+    let out = home.run(&["profile", "rm", "Other", "--json"]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(home.stored_profiles().as_array().unwrap().len(), 1);
+    assert_eq!(home.stored_password("p2"), None);
+}
+
+#[test]
+fn profile_rm_proceeds_without_a_session_or_an_answer_from_the_helper() {
+    let scripts: [fn(&Home) -> FakeHelper; 2] = [
+        |home| FakeHelper::with_state(&home.socket(), json!({"state": "disconnected"})),
+        |home| FakeHelper::start(&home.socket(), connected(), |_| vec![unauthorized()]),
+    ];
+    for helper in scripts {
+        let home = home_with_corp(&[]);
+        let _helper = helper(&home);
+
+        let out = home.run(&["profile", "rm", "Corp", "--json"]);
+
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(home.stored_profiles(), json!([]));
+    }
+}
+
+#[test]
+fn profile_rm_help_explains_the_refusal() {
+    let out = Home::new().run(&["profile", "rm", "--help"]);
+    let help = text(&out.stdout);
+    assert!(help.contains("SESSION_ACTIVE") && help.contains("vpnconnect disconnect"), "{help}");
+}
+
+#[test]
 fn set_password_reads_stdin_and_strips_one_trailing_newline() {
     let home = Home::new();
     home.profiles(json!([profile("p1", "Corp")]));

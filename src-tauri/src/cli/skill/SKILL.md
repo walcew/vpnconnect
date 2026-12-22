@@ -124,7 +124,7 @@ vpnconnect profile untrust <profile> <sha256>
 - A Check Point Profile has port 443 and `--auth saml` as defaults. With `saml` it signs in through the identity provider, in the browser, without user name or password (`profile set-password` on it is refused with `INVALID_ARGUMENT`). With `--auth password` it takes `--username` and a saved password, like a Fortinet one, and the gateway may ask for an OTP during the login (see Connect). `--otp-required` is refused with `INVALID_ARGUMENT` on any Check Point Profile, on `add` and on `edit`. Which method the gateway uses is the human's answer, not a guess. `--realm` holds the login option id (the gateway's id for its identity provider or password login); leave it out when the gateway offers a single option of the Profile's method, and ask the human for the id when `connect` fails because the gateway offers several (the error lists them). No command lists the options.
 - A Check Point gateway announces DNS suffixes, and only names under them go to the VPN DNS. If the internal names fall outside those suffixes (an internal host does not resolve although `status` is `connected`), the Profile needs `--dns-domain` for each domain: `profile edit <profile> --dns-domain corp.example.com`. The Profile list replaces the gateway's, so include every domain you still need. Ask the human which domains; do not guess them.
 - The password goes in through stdin only, never as an argument: `printf '%s' "$PW" | vpnconnect profile set-password <profile> --password-stdin`. Read `$PW` from the human or a secret store into the pipe, not into a file. `profile show` reports `has_password`; no command prints the password.
-- `profile rm` asks nothing and deletes the saved password too. Run it only when the human asks, naming the Profile.
+- `profile rm` asks nothing and deletes the saved password too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected or signing in: tell the human, and run `vpnconnect disconnect` first only if they ask.
 - `--auto-trust` accepts whatever certificate the gateway presents. Set it only when the human asks for it for that Profile.
 
 ## Settings
@@ -168,7 +168,7 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `INVALID_CERT_DIGEST` | 1 | Not a sha256 (64 hex characters); copy it again |
 | `OTP_REQUIRED` | 1 | The Profile needs an OTP; ask the human for a code, pass `--otp` |
 | `CREDENTIALS_MISSING` | 1 | No saved password; ask the human, then `profile set-password` |
-| `SESSION_ACTIVE` | 1 | A session is already up; keep it (see Connect) |
+| `SESSION_ACTIVE` | 1 | A session is up or signing in; keep it. `connect` does not replace it (see Connect) and `profile rm` does not delete its Profile (see Profiles) |
 | `CERT_UNTRUSTED` | 1 | The gateway certificate is unknown; show `cert_digest` to the human |
 | `NO_OTP_PENDING` | 1 | `otp` found no login waiting for an OTP; check `status`, do not loop |
 | `LOGIN_FAILED` | 1 | The gateway rejected the login (password, OTP, push or the browser login, SAML/IdP); ask the human, do not loop |
