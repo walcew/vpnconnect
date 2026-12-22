@@ -2132,3 +2132,203 @@ fn the_code_of_a_login_started_elsewhere_is_left_to_where_it_started() {
     assert_eq!(header(&s).subtitle, "alpha.example is waiting for a code. Enter it where this login was started.");
     assert_eq!(face(&s).2, ["Cancel"]);
 }
+
+/// Um sha256 de mentira: o byte repetido.
+fn digest(byte: &str) -> String {
+    byte.repeat(32)
+}
+
+fn untrusted(digest: &str) -> Value {
+    json!({"state": "disconnected", "reason": "TLS handshake failed: invalid peer certificate", "cert_digest": digest})
+}
+
+/// A janela conecta o `alpha` e o gateway apresenta o certificado `digest`.
+fn refused_certificate(profiles: &[VpnProfile], digest: &str) -> (Shell, FakeHelper) {
+    let (shell, helper) = Shell::with_helper(profiles, idle());
+    shell.next();
+    helper.wait_for("status");
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(untrusted(digest));
+    (shell, helper)
+}
+
+fn trusted(shell: &Shell, id: &str) -> Vec<String> {
+    let store = ProfileStore::with_path(shell.dir.join("profiles.json"));
+    store.get_by_id(id).unwrap().unwrap().trusted_certs
+}
+
+#[test]
+fn an_untrusted_certificate_is_shown_whole_and_trusted_only_on_request() {
+    let (shell, helper) = refused_certificate(&[browser("alpha")], &digest("9f"));
+    let s = shell.until("a request", |s| s.request.is_some());
+    assert_eq!((face(&s).0, status(&s, "alpha")), ("Couldn’t connect", Some(("Couldn’t connect", Tone::Failed))));
+    let request = s.request.unwrap();
+    assert_eq!(
+        (request.title.as_str(), request.message.as_str(), request.cancel.as_str(), request.confirm.as_str()),
+        (
+            "Trust this gateway’s certificate?",
+            "alpha.example presented a certificate this Mac can’t verify. Trust it only if the fingerprint matches the one your administrator gave you.",
+            "Cancel",
+            "Trust and Connect",
+        )
+    );
+    let fingerprint = ["9F"; 32].join(":");
+    assert_eq!(request.input, LoginInput::Certificate { label: "SHA-256 fingerprint".into(), fingerprint });
+    assert!(trusted(&shell, "alpha").is_empty());
+
+    shell.facade.trust_certificate(request.id);
+    let s = shell.until_title("Connecting…");
+    assert_eq!(s.request, None);
+    assert_eq!(trusted(&shell, "alpha"), [digest("9f")]);
+    wait_for_requests(&helper, "connect", 2);
+    let requests = helper.requests();
+    let second = requests.iter().filter(|r| r["cmd"] == "connect").nth(1).unwrap();
+    assert_eq!(second["profile"]["trusted_certs"], json!([digest("9f")]));
+}
+
+#[test]
+fn cancel_on_the_certificate_trusts_nothing_and_does_not_come_back() {
+    let (shell, helper) = refused_certificate(&[browser("alpha")], &digest("9f"));
+    let request = shell.until_request();
+    let file = std::fs::read(shell.dir.join("profiles.json")).unwrap();
+
+    // Sem resposta, o canal que reabre mantém o mesmo pedido.
+    write(&shell.dir, &[browser("alpha"), browser("mike")]);
+    helper.drop_connections();
+    let s = shell.until("the reread", |s| s.profiles.len() == 2);
+    assert_eq!(s.request.map(|r| r.id), Some(request.id));
+    std::fs::write(shell.dir.join("profiles.json"), &file).unwrap();
+
+    shell.facade.cancel_request(request.id);
+    let s = shell.next();
+    assert_eq!((&s.request, face(&s).0), (&None, "Couldn’t connect"));
+    // O Trust atrasado da sheet fechada não vale.
+    shell.facade.trust_certificate(request.id);
+    assert_eq!(shell.next().request, None);
+    assert_eq!(std::fs::read(shell.dir.join("profiles.json")).unwrap(), file);
+    write(&shell.dir, &[browser("alpha"), browser("mike"), browser("zulu")]);
+    helper.drop_connections();
+    let s = shell.until("the reread", |s| s.profiles.len() == 3);
+    assert_eq!((&s.request, connects(&helper).len()), (&None, 1));
+}
+
+#[test]
+fn only_the_digest_field_makes_it_a_certificate_question() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    shell.next();
+    helper.wait_for("status");
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(failed("TLS handshake failed: untrusted certificate"));
+    assert_eq!(shell.until_title("Couldn’t connect").request, None);
+}
+
+#[test]
+fn a_certificate_that_changed_is_said_so_and_the_trusted_ones_are_kept() {
+    let pinned = VpnProfile { trusted_certs: vec![digest("aa")], ..browser("alpha") };
+    let (shell, _helper) = refused_certificate(&[pinned.clone()], &digest("bb"));
+    let request = shell.until_request();
+    assert_eq!(
+        request.message,
+        "alpha.example presented a certificate that is not the one this Profile trusts, and this Mac can’t verify it. \
+         The gateway may have a new one, or someone may be intercepting the connection. \
+         Trust it only if the fingerprint matches the one your administrator gave you."
+    );
+    // A CLI mudou o Profile enquanto a sheet estava aberta.
+    let renamed = VpnProfile { name: "Acme".into(), trusted_certs: vec![digest("aa"), digest("cc")], ..pinned };
+    write(&shell.dir, &[renamed]);
+    shell.facade.trust_certificate(request.id);
+    shell.until_title("Connecting…");
+    assert_eq!(trusted(&shell, "alpha"), [digest("aa"), digest("cc"), digest("bb")]);
+    assert_eq!(shell.shown.borrow().as_ref().unwrap().title, "Acme");
+}
+
+#[test]
+fn another_certificate_after_trusting_is_asked_again() {
+    let (shell, helper) = refused_certificate(&[browser("alpha")], &digest("aa"));
+    let first = shell.until_request();
+    shell.facade.trust_certificate(first.id);
+    wait_for_requests(&helper, "connect", 2);
+    helper.emit(untrusted(&digest("bb")));
+    let second = shell.until_request();
+    assert_ne!(second.id, first.id);
+    let LoginInput::Certificate { fingerprint, .. } = second.input else { panic!("not a certificate") };
+    assert_eq!(fingerprint, ["BB"; 32].join(":"));
+    assert_eq!(trusted(&shell, "alpha"), [digest("aa")]);
+}
+
+#[test]
+fn a_certificate_the_profile_cannot_keep_is_a_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let (shell, helper) = refused_certificate(&[browser("alpha")], &digest("aa"));
+    let request = shell.until_request();
+    let mode = |m| std::fs::set_permissions(&shell.dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    shell.facade.trust_certificate(request.id);
+    let s = shell.next();
+    mode(0o700);
+    assert_eq!((&s.request, face(&s).0), (&None, "Couldn’t connect"));
+    assert!(header(&s).subtitle.starts_with("Couldn’t save the certificate: "), "{}", header(&s).subtitle);
+    assert_eq!(connects(&helper).len(), 1);
+}
+
+#[test]
+fn trusting_a_certificate_of_a_profile_with_otp_asks_for_a_new_code() {
+    let (shell, helper) = with_otp_profile(idle());
+    shell.next();
+    helper.wait_for("status");
+    select(&shell, "mike");
+    shell.press("Connect");
+    let otp = shell.until_request().id;
+    shell.facade.submit_code(otp, "111111".into());
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(untrusted(&digest("aa")));
+    let cert = shell.until("the certificate", |s| s.request.as_ref().is_some_and(|r| r.confirm == "Trust and Connect"));
+    shell.facade.trust_certificate(cert.request.unwrap().id);
+    let again = shell.until("the OTP", |s| s.request.as_ref().is_some_and(|r| r.title == "One-time password"));
+    assert_eq!(connects(&helper).len(), 1);
+    shell.facade.submit_code(again.request.unwrap().id, "222222".into());
+    wait_for_requests(&helper, "connect", 2);
+}
+
+#[test]
+fn the_certificate_of_a_login_started_elsewhere_is_left_to_where_it_started() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], connecting("alpha"));
+    shell.until_title("Connecting…");
+    helper.emit(untrusted(&digest("aa")));
+    let s = shell.until_title("Couldn’t connect");
+    assert_eq!((&s.request, face(&s).2), (&None, vec!["Connect"]));
+}
+
+#[test]
+fn the_certificate_request_goes_away_with_a_new_login_or_the_helper() {
+    let (shell, helper) = refused_certificate(&[browser("alpha"), browser("mike")], &digest("aa"));
+    shell.until_request();
+    helper.emit(connected("mike"));
+    let s = shell.until("the session of the CLI", |s| status(s, "mike").is_some());
+    assert_eq!(s.request, None);
+
+    let (shell, helper) = refused_certificate(&[browser("alpha")], &digest("aa"));
+    let request = shell.until_request();
+    std::fs::remove_file(shell.dir.join("helper.sock")).unwrap();
+    helper.drop_connections();
+    assert_eq!(shell.next().request, None);
+    shell.facade.trust_certificate(request.id);
+    shell.next();
+    assert!(trusted(&shell, "alpha").is_empty());
+
+    // Um Connect em outro Profile é outro login.
+    let (shell, _helper) = refused_certificate(&[browser("alpha"), browser("mike")], &digest("aa"));
+    shell.until_request();
+    shell.connect("mike");
+    assert_eq!(shell.next().request, None);
+}
+
+#[test]
+fn an_attempt_that_ended_while_the_channel_was_down_still_asks_about_its_certificate() {
+    let (shell, helper) = with_silent_connect(untrusted(&digest("aa")));
+    helper.emit(failed("Login failed: old"));
+    let request = shell.until_request();
+    assert_eq!(request.confirm, "Trust and Connect");
+}

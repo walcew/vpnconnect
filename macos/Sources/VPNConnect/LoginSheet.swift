@@ -7,6 +7,7 @@ extension LoginRequest: Identifiable {}
 struct LoginSheet: View {
     let request: LoginRequest
     let onSubmit: (String) -> Void
+    let onTrust: () -> Void
     let onCancel: () -> Void
     @StateObject private var draft = Draft()
     @FocusState private var focused: Bool
@@ -47,6 +48,30 @@ struct LoginSheet: View {
                     Button(request.confirm) { onSubmit(draft.code) }
                         .keyboardShortcut(.defaultAction)
                         .disabled(!check.ready)
+                }
+            case .certificate(let label, let fingerprint):
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(fingerprint)
+                        .font(.body.monospaced())
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(10)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                // Return cancela: confiar é sempre um clique, ou o botão escolhido com o teclado.
+                buttons {
+                    Button(request.confirm, action: onTrust)
+                    Button(request.cancel, role: .cancel, action: onCancel)
+                        .keyboardShortcut(.defaultAction)
+                }
+                // Um botão só tem um atalho: o Esc vai neste, invisível.
+                .background {
+                    Button(request.cancel, action: onCancel)
+                        .keyboardShortcut(.cancelAction)
+                        .opacity(0)
+                        .accessibilityHidden(true)
                 }
             }
         }

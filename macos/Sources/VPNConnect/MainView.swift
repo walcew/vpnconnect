@@ -21,6 +21,7 @@ struct MainView: View {
             LoginSheet(
                 request: request,
                 onSubmit: { model.submitCode(request.id, $0) },
+                onTrust: { model.trustCertificate(request.id) },
                 onCancel: { model.cancelRequest(request.id) }
             )
             // Outro pedido é outra sheet, com o campo vazio.

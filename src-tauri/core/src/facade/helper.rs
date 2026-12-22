@@ -19,7 +19,7 @@ pub(super) fn listen(socket: PathBuf, actions: Sender<Action>) {
         helper_client::watch(&socket, |watched| {
             let action = match watched {
                 Watched::Opened => Action::HelperOpened,
-                Watched::Frame(Incoming::State { state, .. }) => Action::HelperState(state),
+                Watched::Frame(Incoming::State { state, cert_digest, .. }) => Action::HelperState(state, cert_digest),
                 Watched::Frame(Incoming::Bandwidth(totals)) => Action::HelperTotals(totals, Instant::now()),
                 Watched::Frame(_) => return,
                 Watched::Gone => Action::HelperGone,
@@ -72,7 +72,10 @@ impl Requests {
                         Action::Answer { id, result }
                     }
                     HelperRequest::Code(code) => Action::CodeSent { id, result: requester.send_code(&code) },
-                    HelperRequest::Status => Action::Status { id, state: requester.status() },
+                    HelperRequest::Status => {
+                        let (state, cert_digest) = requester.status();
+                        Action::Status { id, state, cert_digest }
+                    }
                 };
                 let _ = answers.send(answer);
             }
@@ -159,7 +162,14 @@ impl Requester {
         }
     }
 
-    fn status(&self) -> ConnectionState {
-        helper_client::status(&self.socket).unwrap_or_else(|e| ConnectionState::Error { message: e.into() })
+    fn status(&self) -> (ConnectionState, Option<String>) {
+        let failed = |e: String| (ConnectionState::Error { message: e }, None);
+        match helper_client::status_frame(&self.socket) {
+            Ok(frame) => match helper_client::parse_frame(&frame) {
+                Some(Incoming::State { state, cert_digest, .. }) => (state, cert_digest),
+                _ => failed("Helper returned no state".into()),
+            },
+            Err(e) => failed(e.into()),
+        }
     }
 }

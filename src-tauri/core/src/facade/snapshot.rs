@@ -36,6 +36,8 @@ pub struct LoginRequest {
 pub enum LoginInput {
     /// Um código a digitar, devolvido em `Facade::submit_code`.
     Code { label: String, placeholder: String },
+    /// A impressão digital inteira, para conferir antes de `Facade::trust_certificate`.
+    Certificate { label: String, fingerprint: String },
 }
 
 /// Se o código digitado pode ser enviado, e o que há de errado nele.
@@ -236,8 +238,29 @@ fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {
             let message = format!("Signing in to {name}.\n{prompt}");
             ("Enter the code from the gateway", message, error.map(str::to_string), code(), "Continue")
         }
+        Asking::Certificate { profile_id, digest, .. } => {
+            let profile = profiles.iter().find(|p| p.id == profile_id);
+            let message = certificate_message(profile, digest);
+            let pairs: Vec<_> = digest.as_bytes().chunks(2).map(String::from_utf8_lossy).collect();
+            let fingerprint = pairs.join(":").to_uppercase();
+            let input = LoginInput::Certificate { label: "SHA-256 fingerprint".into(), fingerprint };
+            ("Trust this gateway’s certificate?", message, None, input, "Trust and Connect")
+        }
     };
     LoginRequest { id, title: title.into(), message, error, input, cancel: "Cancel".into(), confirm: confirm.into() }
+}
+
+/// Quem já confia num certificado precisa saber que este é outro.
+fn certificate_message(profile: Option<&VpnProfile>, digest: &str) -> String {
+    let host = profile.map_or("The gateway", |p| &p.host);
+    let changed = profile.is_some_and(|p| !p.trusted_certs.is_empty() && !p.trusted_certs.iter().any(|t| t == digest));
+    let what = if changed {
+        "a certificate that is not the one this Profile trusts, and this Mac can’t verify it. \
+         The gateway may have a new one, or someone may be intercepting the connection."
+    } else {
+        "a certificate this Mac can’t verify."
+    };
+    format!("{host} presented {what} Trust it only if the fingerprint matches the one your administrator gave you.")
 }
 
 fn row(p: &VpnProfile, session: &Session) -> ProfileRow {

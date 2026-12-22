@@ -77,12 +77,13 @@ struct CodeAsk {
 pub(super) enum Asking<'a> {
     Otp(u64, &'a VpnProfile),
     Code { id: u64, profile_id: &'a str, prompt: &'a str, error: Option<&'a str> },
+    Certificate { id: u64, profile_id: &'a str, digest: &'a str },
 }
 
 impl Asking<'_> {
     pub fn id(&self) -> u64 {
         match self {
-            Self::Otp(id, _) | Self::Code { id, .. } => *id,
+            Self::Otp(id, _) | Self::Code { id, .. } | Self::Certificate { id, .. } => *id,
         }
     }
 }
@@ -158,6 +159,20 @@ struct EndReason {
     reason: String,
     /// A Sessão chegou a `connected`.
     was_up: bool,
+    /// O certificado a confiar, no login desta janela que o gateway não passou na verificação. Some
+    /// junto com o motivo, na tentativa seguinte.
+    cert: Option<CertAsk>,
+}
+
+struct CertAsk {
+    id: u64,
+    digest: String,
+}
+
+impl EndReason {
+    fn failed(profile_id: String, reason: String) -> Self {
+        Self { profile_id, reason, was_up: false, cert: None }
+    }
 }
 
 impl Session {
@@ -240,7 +255,7 @@ impl Session {
             Ok(creds) => self.attempt.as_mut().filter(|a| a.id == id)?.creds = Some(creds),
             Err(reason) => {
                 let profile_id = self.attempt.take_if(|a| a.id == id)?.to.id;
-                self.end = Some(EndReason { profile_id, reason, was_up: false });
+                self.end = Some(EndReason::failed(profile_id, reason));
             }
         }
         self.advance()
@@ -251,10 +266,17 @@ impl Session {
         if let Some(attempt) = self.attempt.as_ref().filter(|a| a.asks_otp()) {
             return Some(Asking::Otp(attempt.id, &attempt.to));
         }
-        let code = self.code.as_ref().filter(|c| !c.sent)?;
-        let ConnectionState::WaitingOtp { profile_id, prompt } = &self.helper else { return None };
-        // O código de um login de outro cliente fica com ele: a CLI já o pede no terminal.
-        self.is_own(profile_id).then(|| Asking::Code { id: code.id, profile_id, prompt, error: code.error.as_deref() })
+        match (&self.code, &self.helper) {
+            // O código de um login de outro cliente fica com ele: a CLI já o pede no terminal.
+            (Some(code), ConnectionState::WaitingOtp { profile_id, prompt }) if !code.sent && self.is_own(profile_id) => {
+                Some(Asking::Code { id: code.id, profile_id, prompt, error: code.error.as_deref() })
+            }
+            _ => {
+                let end = self.end.as_ref()?;
+                let cert = end.cert.as_ref()?;
+                Some(Asking::Certificate { id: cert.id, profile_id: &end.profile_id, digest: &cert.digest })
+            }
+        }
     }
 
     /// O login em curso deste Profile é o que esta janela pediu.
@@ -274,7 +296,21 @@ impl Session {
                 self.code.as_mut()?.sent = true;
                 Some(Step::SendCode(id, code))
             }
+            Asking::Certificate { .. } => None,
         }
+    }
+
+    /// Consome o pedido `id` de certificado: o Profile e o digest a confiar.
+    pub fn take_certificate(&mut self, id: u64) -> Option<(String, String)> {
+        self.asking().filter(|a| a.id() == id)?;
+        let end = self.end.as_mut()?;
+        let cert = end.cert.take_if(|c| c.id == id)?;
+        Some((end.profile_id.clone(), cert.digest))
+    }
+
+    /// Uma tentativa que falhou aqui mesmo, antes do Helper.
+    pub fn fail(&mut self, profile_id: String, reason: String) {
+        self.end = Some(EndReason::failed(profile_id, reason));
     }
 
     /// Desiste do pedido `id` e do login dele. No OTP, a Sessão atual não é tocada.
@@ -286,6 +322,11 @@ impl Session {
                 None
             }
             Asking::Code { .. } => self.disconnect(),
+            // O login já acabou: o motivo fica no painel.
+            Asking::Certificate { .. } => {
+                self.end.as_mut()?.cert = None;
+                None
+            }
         }
     }
 
@@ -385,7 +426,7 @@ impl Session {
         match (p.kind, result) {
             // O estado da tentativa vem por evento: até lá, segue conectando.
             (RequestKind::Connect { .. }, Ok(())) => self.pending = Some(Pending { kind: RequestKind::Connect { accepted: true }, ..p }),
-            (RequestKind::Connect { .. }, Err(reason)) => self.end = Some(EndReason { profile_id: p.profile_id, reason, was_up: false }),
+            (RequestKind::Connect { .. }, Err(reason)) => self.end = Some(EndReason::failed(p.profile_id, reason)),
             // O Helper já disse, no pedido, que acabou; o evento pode chegar um pouco depois.
             (RequestKind::Disconnect, Ok(())) => {
                 if self.helper.profile_id() == Some(&p.profile_id) {
@@ -415,21 +456,21 @@ impl Session {
     /// Um fim logo depois do `connect` aceito tanto pode ser o de antes, atrasado, quanto o da
     /// tentativa, se o canal caiu enquanto ela corria. Só o Helper sabe: devolve o id do pedido, para
     /// perguntar o estado e entregá-lo em [`Session::on_status`].
-    pub fn on_state(&mut self, state: ConnectionState) -> Option<u64> {
+    pub fn on_state(&mut self, state: ConnectionState, cert_digest: Option<String>) -> Option<u64> {
         if let Some(Pending { id, kind: RequestKind::Connect { accepted: true }, .. }) = self.pending {
             if state.profile_id().is_none() {
                 return Some(id);
             }
         }
-        self.settle(state);
+        self.settle(state, cert_digest);
         None
     }
 
     /// O estado que o Helper informou depois de aceitar o `connect` do pedido `id`. Com a tentativa
     /// viva não há o que fazer: os estados dela vêm por evento.
-    pub fn on_status(&mut self, id: u64, state: ConnectionState) {
+    pub fn on_status(&mut self, id: u64, state: ConnectionState, cert_digest: Option<String>) {
         if self.connect_request() == Some(id) && state.profile_id().is_none() {
-            self.settle(state);
+            self.settle(state, cert_digest);
         }
     }
 
@@ -447,14 +488,20 @@ impl Session {
     /// O Helper sumiu, e com ele a Sessão ou o login.
     pub fn on_helper_gone(&mut self) {
         let fell = std::mem::take(&mut self.up);
-        self.settle(ConnectionState::Error { message: HELPER_GONE.into() });
+        self.settle(ConnectionState::Error { message: HELPER_GONE.into() }, None);
+        if !fell {
+            return;
+        }
         // O pedido cai com o Helper.
-        if let Some(a) = self.attempt.take_if(|a| fell && a.asks_otp()) {
-            self.end.get_or_insert(EndReason { profile_id: a.to.id, reason: HELPER_GONE_BEFORE_LOGIN.into(), was_up: false });
+        if let Some(end) = &mut self.end {
+            end.cert = None;
+        }
+        if let Some(a) = self.attempt.take_if(|a| a.asks_otp()) {
+            self.end.get_or_insert(EndReason::failed(a.to.id, HELPER_GONE_BEFORE_LOGIN.into()));
         }
     }
 
-    fn settle(&mut self, state: ConnectionState) {
+    fn settle(&mut self, state: ConnectionState, cert_digest: Option<String>) {
         let another = self.is_another(&state);
         let before = std::mem::replace(&mut self.helper, state);
         // O mesmo `waiting-otp` de novo é o canal reaberto: o pedido segue como está.
@@ -494,10 +541,15 @@ impl Session {
             None => before.profile_id().map(str::to_string),
         };
         // Só aqui o fim é deste login: antes do pedido chegar ao Helper, ele ainda não começou.
-        self.own = None;
+        let own = self.own.take().map(|own| own.profile_id);
         // Sem dono, o motivo é de antes de a janela abrir, ou repetido: não há a quem atribuir.
         if let (ConnectionState::Error { message }, Some(profile_id)) = (&self.helper, owner) {
-            self.end = Some(EndReason { profile_id, reason: message.clone(), was_up });
+            // O certificado de um login de outro cliente fica com ele: a CLI diz como confiar.
+            let cert = cert_digest.filter(|_| own.as_ref() == Some(&profile_id)).map(|digest| {
+                self.last_request += 1;
+                CertAsk { id: self.last_request, digest }
+            });
+            self.end = Some(EndReason { profile_id, reason: message.clone(), was_up, cert });
         }
     }
 }

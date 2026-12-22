@@ -46,10 +46,11 @@ enum Action {
     /// A resposta ao pedido `id` com o que a pessoa digitou.
     SubmitCode(u64, String),
     CancelRequest(u64),
+    Trust(u64),
     /// O fim do envio do código do pedido `id`.
     CodeSent { id: u64, result: Result<(), String> },
-    /// Um estado do canal de eventos do Helper.
-    HelperState(ConnectionState),
+    /// Um estado do canal de eventos do Helper e o digest do certificado recusado, se foi o caso.
+    HelperState(ConnectionState, Option<String>),
     /// O canal de eventos abriu.
     HelperOpened,
     /// O canal não reabriu: não há Helper no ar.
@@ -61,7 +62,7 @@ enum Action {
     /// O fim do pedido `id` ao Helper.
     Answer { id: u64, result: Result<(), String> },
     /// O estado que o Helper informou à pergunta feita para a tentativa do pedido `id`.
-    Status { id: u64, state: ConnectionState },
+    Status { id: u64, state: ConnectionState, cert_digest: Option<String> },
     /// Venceu o prazo da dica do push `id`.
     PushHintDue(u64),
 }
@@ -139,6 +140,11 @@ impl Facade {
         let _ = self.actions.send(Action::SubmitCode(id, code));
     }
 
+    /// Confia no certificado do pedido `id`: grava o digest no Profile e conecta de novo.
+    pub fn trust_certificate(&self, id: u64) {
+        let _ = self.actions.send(Action::Trust(id));
+    }
+
     /// Fecha o pedido `id` sem responder, o que cancela o login dele.
     pub fn cancel_request(&self, id: u64) {
         let _ = self.actions.send(Action::CancelRequest(id));
@@ -166,7 +172,12 @@ impl Facade {
             for action in inbox {
                 let from_shell = matches!(
                     action,
-                    Action::SelectProfile(_) | Action::Reload | Action::Perform(_) | Action::SubmitCode(..) | Action::CancelRequest(_)
+                    Action::SelectProfile(_)
+                        | Action::Reload
+                        | Action::Perform(_)
+                        | Action::SubmitCode(..)
+                        | Action::CancelRequest(_)
+                        | Action::Trust(_)
                 );
                 let sample = matches!(action, Action::HelperTotals(..));
                 state.apply(action);
@@ -271,8 +282,9 @@ impl State {
                 let step = self.session.cancel_request(id);
                 self.run(step);
             }
+            Action::Trust(id) => self.trust(id),
             Action::CodeSent { id, result } => self.session.on_code_sent(id, result),
-            Action::HelperState(state) => {
+            Action::HelperState(state, cert_digest) => {
                 if self.session.is_leftover(&state) {
                     return;
                 }
@@ -284,7 +296,7 @@ impl State {
                 if self.session.is_another(&state) {
                     self.helper.discard();
                 }
-                if let Some(id) = self.session.on_state(state) {
+                if let Some(id) = self.session.on_state(state, cert_digest) {
                     self.helper.status(id);
                 }
                 self.open_url = self.session.take_url_to_open();
@@ -310,7 +322,7 @@ impl State {
                 let step = self.session.on_answer(id, result);
                 self.run(step);
             }
-            Action::Status { id, state } => self.session.on_status(id, state),
+            Action::Status { id, state, cert_digest } => self.session.on_status(id, state, cert_digest),
             Action::PushHintDue(id) => {
                 if let Some(hint) = self.push_hint.as_mut().filter(|h| h.id == id) {
                     hint.due = true;
@@ -361,6 +373,21 @@ impl State {
         }
         let step = self.session.connect(profile);
         self.run(step);
+    }
+
+    /// Grava o digest no Profile como ele está agora, que a CLI pode ter mudado, e conecta de novo.
+    fn trust(&mut self, request: u64) {
+        let Some((profile_id, digest)) = self.session.take_certificate(request) else { return };
+        self.reload();
+        let Some(mut profile) = self.list().iter().find(|p| p.id == profile_id).cloned() else { return };
+        let Ok(store) = &self.store else { return };
+        if !profile.trusted_certs.contains(&digest) {
+            profile.trusted_certs.push(digest);
+            if let Err(e) = store.save_profile(profile, None) {
+                return self.session.fail(profile_id, format!("Couldn’t save the certificate: {e}"));
+            }
+        }
+        self.connect(&profile_id);
     }
 
     fn disconnect(&mut self) {
