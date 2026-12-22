@@ -297,16 +297,15 @@ impl Facade {
                         | Action::AskDelete(_)
                         | Action::CancelDelete(_)
                         | Action::Delete(_)
-                        | Action::ClearLog
                 );
                 let sample = matches!(action, Action::HelperTotals(..));
-                let line = matches!(action, Action::HelperLog(_));
+                let log = matches!(action, Action::HelperLog(_) | Action::ClearLog);
                 state.apply(action);
                 if std::mem::take(&mut state.log_changed) {
                     observer.on_log_changed();
                 }
-                // Uma linha do log chega em rajada e não muda o resto da janela.
-                if line {
+                // O log não muda o resto da janela, e as linhas chegam em rajada.
+                if log {
                     continue;
                 }
                 state.watch_delete_confirmation();

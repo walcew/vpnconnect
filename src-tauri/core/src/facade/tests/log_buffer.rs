@@ -28,6 +28,7 @@ fn read(shell: &Shell, after: u64) -> (u64, u64, Vec<String>) {
 fn the_log_keeps_the_lines_of_the_helper_in_order_with_the_time_they_arrived() {
     let (shell, helper) = watching();
     assert_eq!(read(&shell, 0), (0, 0, vec![]));
+    assert!(shell.facade.log_since(0).empty);
 
     say(&helper, "connecting to alpha.example:443");
     shell.log_changed();
@@ -37,6 +38,9 @@ fn the_log_keeps_the_lines_of_the_helper_in_order_with_the_time_they_arrived() {
     shell.log_changed();
     // Quem já leu recebe só o que falta.
     assert_eq!(read(&shell, 1), (0, 2, vec!["14:33:00  waiting for push approval".into()]));
+    // Vazio é o log, não a página.
+    let page = shell.facade.log_since(2);
+    assert_eq!((page.empty, page.lines.len()), (false, 0));
     assert_eq!(shell.facade.log_text(), "14:32:00  connecting to alpha.example:443\n14:33:00  waiting for push approval");
 
     let texts = log_texts();
@@ -94,7 +98,11 @@ fn clear_empties_the_log_and_the_numbers_go_on() {
     shell.facade.clear_log();
     shell.log_changed();
     assert_eq!(read(&shell, 2), (2, 2, vec![]));
+    assert!(shell.facade.log_since(2).empty);
     assert_eq!(shell.facade.log_text(), "");
+    // Como a linha, o Clear não redesenha o resto: o próximo snapshot é o do estado.
+    helper.emit(connected("alpha"));
+    assert_eq!(header(&shell.next()).title, "Connected");
 
     say(&helper, "three");
     shell.log_changed();

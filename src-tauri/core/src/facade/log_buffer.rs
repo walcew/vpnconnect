@@ -49,6 +49,8 @@ pub struct LogPage {
     pub next: u64,
     /// As de `after` em diante que ainda existem.
     pub lines: Vec<LogLine>,
+    /// Não há linha guardada: a página sem linhas novas não é um log vazio.
+    pub empty: bool,
 }
 
 /// O texto vem do gateway: fica numa linha só, sem controle nem marca de direção, e com tamanho
@@ -100,7 +102,7 @@ impl Log {
         self.announced = false;
         let skip = after.saturating_sub(self.first).min(self.lines.len() as u64) as usize;
         let lines = self.lines.iter().skip(skip).cloned().collect();
-        LogPage { first: self.first, next: self.first + self.lines.len() as u64, lines }
+        LogPage { first: self.first, next: self.first + self.lines.len() as u64, lines, empty: self.lines.is_empty() }
     }
 
     pub fn text(&self) -> String {

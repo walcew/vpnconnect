@@ -17,8 +17,7 @@ final class LogModel: ObservableObject {
         guard let facade, let text else { return }
         let page = facade.logSince(after: text.next)
         text.show(page)
-        let empty = page.first == page.next
-        if empty != isEmpty { isEmpty = empty }
+        if page.empty != isEmpty { isEmpty = page.empty }
     }
 
     func copy() {
