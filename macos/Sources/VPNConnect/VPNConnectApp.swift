@@ -15,5 +15,10 @@ struct VPNConnectApp: App {
             // O app não tem livro de ajuda: o item padrão só abriria um aviso de que ele falta.
             CommandGroup(replacing: .help) {}
         }
+
+        // Dá o item Settings… no menu do app, com ⌘,.
+        Settings {
+            SettingsView(model: model)
+        }
     }
 }

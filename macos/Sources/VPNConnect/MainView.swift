@@ -47,9 +47,9 @@ struct MainView: View {
     private func detail(_ panel: Panel) -> some View {
         switch panel {
         case .profile(let header, let session, let section):
-            ProfilePanel(header: header, session: session, section: section, throughput: model.throughput, onPerform: model.perform)
+            ProfilePanel(header: header, helperNotice: model.snapshot?.helperNotice, session: session, section: section, throughput: model.throughput, onPerform: model.perform)
         case .message(let title, let text, let button):
-            MessagePanel(title: title, text: text, button: button, onPerform: model.perform)
+            MessagePanel(title: title, text: text, button: button, helperNotice: model.snapshot?.helperNotice, onPerform: model.perform)
         }
     }
 }

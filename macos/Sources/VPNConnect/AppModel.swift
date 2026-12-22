@@ -3,7 +3,13 @@ import VPNConnectCore
 
 /// O snapshot que a casca desenha e as ações que ela devolve ao Rust.
 final class AppModel: ObservableObject {
-    @Published private(set) var snapshot: Snapshot?
+    @Published private(set) var snapshot: Snapshot? {
+        // Sem o foco no texto, o VoiceOver não diria que a instalação ou o ajuste deram errado.
+        didSet {
+            announce(snapshot?.settings.helper.error, was: oldValue?.settings.helper.error)
+            announce(snapshot?.settings.dnsFallback.error, was: oldValue?.settings.dnsFallback.error)
+        }
+    }
     /// Fora do `@Published` de cima: uma amostra de banda só redesenha quem a mostra.
     let throughput = ThroughputModel()
     private var facade: Facade?
@@ -23,6 +29,14 @@ final class AppModel: ObservableObject {
     func cancelDeleteProfile(_ id: UInt64) { facade?.cancelDeleteProfile(id: id) }
     func deleteProfile(_ id: UInt64) { facade?.deleteProfile(id: id) }
     func reload() { facade?.reload() }
+
+    private func announce(_ error: String?, was old: String?) {
+        guard let error, error != old else { return }
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: error,
+            .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
+    }
 
     /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a principal. `Sendable` sem
     /// checagem porque `model` só é lido na principal.
@@ -58,11 +72,11 @@ final class AppModel: ObservableObject {
 }
 
 /// Traz a janela principal para a frente, na thread principal.
-// shortcut: não reabre uma janela fechada, que hoje encerra o app; a #86 usa `openWindow`.
+// shortcut: conta com a janela fechada seguir em `NSApp.windows` (com Settings aberta o app não encerra); a #86 usa `openWindow`.
 func showMainWindow() {
     NSApp.unhide(nil)
-    // Minimizada, a janela não "pode ser a principal". A sheet também é uma janela.
-    if let window = NSApp.windows.first(where: { ($0.isMiniaturized || $0.canBecomeMain) && $0.sheetParent == nil }) {
+    // Pelo id da cena: a de Settings também pode ser a principal.
+    if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
     }

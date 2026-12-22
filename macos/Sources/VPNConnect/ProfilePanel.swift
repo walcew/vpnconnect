@@ -4,6 +4,8 @@ import VPNConnectCore
 /// O Profile selecionado: o estado, a Sessão dele, se está no ar, e os dados.
 struct ProfilePanel: View {
     let header: PanelHeader
+    /// Por que o Connect está desligado pelo Helper.
+    let helperNotice: Notice?
     let session: SessionPanel?
     let section: InfoSection
     /// Só repassado: quem observa é a seção da banda.
@@ -18,6 +20,9 @@ struct ProfilePanel: View {
                 FieldRows(fields: first.fields)
             } header: {
                 VStack(alignment: .leading, spacing: 18) {
+                    if let helperNotice {
+                        NoticeBanner(notice: helperNotice, onPerform: onPerform)
+                    }
                     PanelHeaderView(header: header, onPerform: onPerform)
                     if let notice = session?.notice {
                         NoticeBanner(notice: notice, onPerform: onPerform)
@@ -98,9 +103,25 @@ struct MessagePanel: View {
     let title: String
     let text: String
     let button: PanelButton?
+    let helperNotice: Notice?
     let onPerform: (Command) -> Void
 
     var body: some View {
+        // Rola: fora de um scroll, o texto que quebra linha é medido na largura mínima e a janela estica.
+        GeometryReader { area in
+            ScrollView {
+                VStack(spacing: 0) {
+                    if let helperNotice {
+                        NoticeBanner(notice: helperNotice, onPerform: onPerform).padding([.horizontal, .top], 20)
+                    }
+                    message
+                }
+                .frame(minHeight: area.size.height)
+            }
+        }
+    }
+
+    private var message: some View {
         VStack(spacing: 4) {
             Image(systemName: "shield")
                 .font(.system(size: 28))
