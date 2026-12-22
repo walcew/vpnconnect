@@ -648,7 +648,7 @@ impl State {
         let checked = if held || self.session.uses(&editor.profile_id) {
             Err(DeleteProfileError::SessionActive.into())
         } else {
-            self.store.as_ref().map_err(Clone::clone).and_then(ProfileStore::check_writable)
+            self.store.as_ref().map_err(Clone::clone).and_then(ProfileStore::probe_write)
         };
         match checked {
             Ok(()) => self.helper.delete_password(id, editor.profile_id.clone()),

@@ -965,10 +965,15 @@ fn once_the_password_is_being_deleted_nothing_else_happens_to_the_profile() {
 #[test]
 fn a_keychain_that_refuses_keeps_the_profile_and_says_why() {
     let (shell, editor, answer, asked) = deleting_alpha();
+    // Como a fachada o encontrou: a sonda de escrita não o regrava, que desfaria o que a CLI gravasse junto.
+    let untouched = serde_json::to_string(&[profile("alpha"), profile("mike")]).unwrap();
     answer.send(false).unwrap();
     let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
     assert_eq!((error(&s), sheet(&s).busy, &sheet(&s).delete), ("Failed to delete password from Keychain: denied", false, &delete_button(true, None)));
     assert_eq!((saved_names(&shell), shell.password("alpha").as_deref()), (vec!["alpha".into(), "mike".into()], Some("old")));
+    assert_eq!(std::fs::read_to_string(shell.dir.join("profiles.json")).unwrap(), untouched);
+    let files: Vec<String> = std::fs::read_dir(&shell.dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(files.iter().all(|f| !f.starts_with("profiles") || f == "profiles.json"), "{files:?}");
 
     // De novo, agora aceito. O motivo de antes sai ao perguntar.
     shell.facade.ask_delete_profile(editor.id);

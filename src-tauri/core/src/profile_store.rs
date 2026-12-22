@@ -113,9 +113,15 @@ impl ProfileStore {
         self.save(&profiles)
     }
 
-    /// Regrava a lista como está: quem vai apagar algo sem volta descobre antes se o arquivo aceita escrita.
-    pub(crate) fn check_writable(&self) -> Result<(), String> {
-        self.save(&self.get_all()?)
+    /// Se o diretório dos Profiles aceita uma gravação deste tamanho, para quem vai apagar algo sem volta.
+    /// Não toca no arquivo, que a CLI pode estar regravando.
+    pub(crate) fn probe_write(&self) -> Result<(), String> {
+        let data = serde_json::to_string_pretty(&self.get_all()?)
+            .map_err(|e| format!("Failed to serialize profiles: {}", e))?;
+        let probe = self.profiles_path.with_extension(format!("{}.probe", std::process::id()));
+        let written = fs::write(&probe, data);
+        let _ = fs::remove_file(&probe);
+        written.map_err(|e| format!("Failed to write profiles: {}", e))
     }
 
     fn save(&self, profiles: &[VpnProfile]) -> Result<(), String> {
