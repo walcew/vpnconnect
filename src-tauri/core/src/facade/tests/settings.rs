@@ -275,7 +275,8 @@ fn a_session_in_the_air_keeps_the_helper_where_it_is_and_says_why() {
     assert_eq!(h.hint.as_deref(), Some("Disconnect to change the Helper."));
 
     let s = select(&shell, "mike");
-    assert!(!connect_button(&s));
+    // Com o Connect desligado, o subtítulo não promete o que ele faria.
+    assert_eq!((connect_button(&s), header(&s).subtitle.as_str()), (false, "Not ready to connect."));
     let n = s.helper_notice.expect("why Connect is off");
     assert!(n.text.ends_with("\nDisconnect alpha before changing the Helper.") && !n.button.enabled, "{n:?}");
 

@@ -370,8 +370,10 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
     let connect = || PanelButton { enabled: !blocked, ..button("Connect", Command::Connect { profile_id: p.id.clone() }) };
     let cancel = || button("Cancel", Command::CancelConnect { profile_id: p.id.clone() });
     let name_of = |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str());
+    // Com o Connect desligado não há o que avisar: o motivo está no aviso do Helper.
+    let warning = || connect_warning(name_of, session).filter(|_| !blocked);
     // Um motivo não tira o aviso: o Connect daqui ainda encerra a Sessão de outro Profile.
-    let with_warning = |reason: String| match connect_warning(name_of, session) {
+    let with_warning = |reason: String| match warning() {
         Some(warning) => format!("{reason}\n{warning}"),
         None => reason,
     };
@@ -379,7 +381,7 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
     let (tone, title, mut subtitle, buttons) = match session.status_of(&p.id) {
         None => {
             let ready = if blocked { "Not ready to connect." } else { "Ready to connect." };
-            let subtitle = connect_warning(name_of, session).unwrap_or_else(|| ready.into());
+            let subtitle = warning().unwrap_or_else(|| ready.into());
             (Tone::Off, "Not connected", subtitle, vec![connect()])
         }
         Some(status) => {
