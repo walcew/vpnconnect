@@ -82,7 +82,7 @@ struct ProfileSheet: View {
                     scroll.scrollTo(field)
                 }
             }
-            // Enquanto o Keychain não responde, o que vai ser gravado não muda.
+            // Durante um Save ou uma exclusão, os campos não mudam.
             .disabled(editor.busy)
             if let error = editor.error?.reason {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -113,7 +113,7 @@ struct ProfileSheet: View {
         }
         .padding(.vertical, 20)
         .frame(width: Self.width)
-        // Só o Cancel fecha sem gravar: assim o Rust sempre sabe.
+        // Fora do Rust, a sheet não se fecha: só o Cancel a fecha sem gravar.
         .interactiveDismissDisabled()
         .background(ConfirmationAlert(confirmation: editor.deleteConfirmation, onCancel: onCancelDelete, onConfirm: onDelete))
         .onAppear { focused = editor.focusNetworks ? .networks : .name }
@@ -121,7 +121,7 @@ struct ProfileSheet: View {
         .onChange(of: editor.error) { error in
             guard let error else { return }
             focused = typed.lastFocused
-            // Com o foco no campo, o VoiceOver não diria que o Save foi recusado.
+            // Com o foco no campo, o VoiceOver não diria que o Save ou a exclusão foram recusados.
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
                 .announcement: error.reason,
                 .priority: NSAccessibilityPriorityLevel.high.rawValue,

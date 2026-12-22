@@ -105,6 +105,8 @@ impl ProfileStore {
         Ok(profile)
     }
 
+    /// Só apaga do arquivo: não confere a Sessão. Quem confere é quem chama, [`Self::delete_profile`] e a
+    /// fachada.
     pub(crate) fn delete(&self, id: &str) -> Result<(), String> {
         let mut profiles = self.get_all()?;
         profiles.retain(|p| p.id != id);

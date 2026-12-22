@@ -184,11 +184,11 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
     }
 }
 
-/// O último Save recusado.
+/// O último Save, ou a última exclusão, recusados.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Refusal {
     pub reason: String,
-    /// Sobe a cada Save recusado: o mesmo motivo de novo também é anunciado.
+    /// Sobe a cada recusa: o mesmo motivo de novo também é anunciado.
     pub attempt: u64,
 }
 
@@ -207,7 +207,7 @@ pub struct ProfileEditor {
     /// Aberta para escolher as redes: o Advanced já vem aberto, com o foco nelas.
     pub focus_networks: bool,
     pub notice: Option<String>,
-    /// Por que o último Save não gravou.
+    /// Por que o último Save ou a última exclusão não foram feitos.
     pub error: Option<Refusal>,
     /// Um Save ou uma exclusão em curso: nada na sheet muda.
     pub busy: bool,
@@ -256,7 +256,7 @@ impl TrustedCertificate {
     }
 }
 
-/// A sheet do lado do Rust: o que ela mostrou ao abrir e o Save em curso.
+/// A sheet do lado do Rust: o que ela mostrou ao abrir e o que está fazendo.
 pub(super) struct Editor {
     pub id: u64,
     /// Na criação, o id que o Profile terá: a senha é gravada antes dele.
@@ -265,39 +265,40 @@ pub(super) struct Editor {
     focus_networks: bool,
     /// O que a sheet mostrou ao abrir: só o que ficou diferente disso é gravado.
     base: ProfileDraft,
-    /// O que espera o Keychain para ser gravado.
-    pub saving: Option<ProfileDraft>,
-    pub deletion: Deletion,
+    pub phase: Phase,
     pub error: Option<Refusal>,
-    /// Quantos Saves já foram recusados.
+    /// Quantas recusas já houve.
     refusals: u64,
 }
 
-/// Onde está a exclusão do Profile da sheet.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Deletion {
+/// O que a sheet está fazendo.
+pub(super) enum Phase {
     Idle,
-    /// A confirmação está aberta.
+    /// O Save espera o Keychain, com o que vai ser gravado.
+    Saving(ProfileDraft),
+    /// A confirmação da exclusão está aberta.
     Confirming,
-    /// Confirmada: espera o Helper e o Keychain.
+    /// Exclusão confirmada, à espera do Helper e do Keychain.
     Deleting,
 }
 
 impl Editor {
     pub fn create(id: u64) -> Self {
         let profile_id = uuid::Uuid::new_v4().to_string();
-        Self { id, profile_id, is_new: true, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), saving: None, deletion: Deletion::Idle, error: None, refusals: 0 }
+        Self { id, profile_id, is_new: true, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), phase: Phase::Idle, error: None, refusals: 0 }
     }
 
     pub fn edit(id: u64, profile: &VpnProfile, focus_networks: bool) -> Self {
-        Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), saving: None, deletion: Deletion::Idle, error: None, refusals: 0 }
+        Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), phase: Phase::Idle, error: None, refusals: 0 }
     }
 
     pub fn busy(&self) -> bool {
-        self.saving.is_some() || self.deletion == Deletion::Deleting
+        matches!(self.phase, Phase::Saving(_) | Phase::Deleting)
     }
 
+    /// Mostra o motivo e volta a esperar a pessoa.
     pub fn refuse(&mut self, reason: String) {
+        self.phase = Phase::Idle;
         self.refusals += 1;
         self.error = Some(Refusal { reason, attempt: self.refusals });
     }
@@ -360,13 +361,13 @@ impl Editor {
     }
 
     pub fn view(&self, profile: Option<&VpnProfile>, in_use: bool) -> ProfileEditor {
-        let deleting = self.deletion == Deletion::Deleting;
+        let deleting = matches!(self.phase, Phase::Deleting);
         let delete = (!self.is_new).then(|| DeleteButton {
             label: if deleting { "Deleting…" } else { "Delete Profile…" }.into(),
             enabled: !in_use && !self.busy(),
             hint: in_use.then(|| "Disconnect to delete".into()),
         });
-        let delete_confirmation = (self.deletion == Deletion::Confirming).then(|| Confirmation {
+        let delete_confirmation = matches!(self.phase, Phase::Confirming).then(|| Confirmation {
             // O nome gravado agora, que a CLI pode ter mudado.
             title: format!("Delete “{}”?", shortened(profile.map_or(&self.base.name, |p| &p.name))),
             message: "Its saved password is removed from the Keychain too. You can’t undo this.".into(),
@@ -386,7 +387,7 @@ impl Editor {
             delete,
             delete_confirmation,
             cancel: "Cancel".into(),
-            save: if self.saving.is_some() { "Saving…" } else { "Save" }.into(),
+            save: if matches!(self.phase, Phase::Saving(_)) { "Saving…" } else { "Save" }.into(),
         }
     }
 }

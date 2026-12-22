@@ -75,7 +75,7 @@ pub(super) struct Requests {
     /// O id da sheet cujo Save ou exclusão ainda pode ser desistido, ou 0. Quem o troca por 0 primeiro
     /// decide: o Cancel ou a thread do Keychain, que então entrega a senha gravada (desistido, ela a
     /// desfaz) ou apaga a senha.
-    saving: Arc<AtomicU64>,
+    cancellable: Arc<AtomicU64>,
     /// O id do pedido (`connect` ou `disconnect`) que ainda pode ser desistido, ou 0. Quem o troca por 0
     /// primeiro decide: a thread dos pedidos, que então o manda, ou a desistência.
     unsent: Arc<AtomicU64>,
@@ -84,8 +84,8 @@ pub(super) struct Requests {
 impl Requests {
     pub fn start(keychain: Keychain, requester: Requester, answers: Sender<Action>) -> Self {
         let (keychain_queue, jobs) = mpsc::channel();
-        let saving = Arc::new(AtomicU64::new(0));
-        let wanted = saving.clone();
+        let cancellable = Arc::new(AtomicU64::new(0));
+        let wanted = cancellable.clone();
         let done = answers.clone();
         std::thread::spawn(move || {
             for job in jobs {
@@ -154,7 +154,7 @@ impl Requests {
                 let _ = answers.send(answer);
             }
         });
-        Self { queue, keychain: keychain_queue, saving, unsent }
+        Self { queue, keychain: keychain_queue, cancellable, unsent }
     }
 
     pub fn prepare(&self, id: u64, profile: VpnProfile) {
@@ -163,13 +163,13 @@ impl Requests {
 
     /// Grava a senha digitada na sheet `id`.
     pub fn save_password(&self, id: u64, profile_id: String, password: String, is_new: bool) {
-        self.saving.store(id, SeqCst);
+        self.cancellable.store(id, SeqCst);
         let _ = self.keychain.send(KeychainJob::Save { id, profile_id, password, is_new });
     }
 
     /// O primeiro passo da exclusão da sheet `id`, que o Cancel ainda desfaz.
     pub fn check_session(&self, id: u64, profile_id: String) {
-        self.saving.store(id, SeqCst);
+        self.cancellable.store(id, SeqCst);
         self.push(id, HelperRequest::HasSession(profile_id));
     }
 
@@ -178,8 +178,8 @@ impl Requests {
     }
 
     /// Desiste do Save ou da exclusão da sheet `id`: o Keychain fica como estava. `false` se já não dá.
-    pub fn cancel_password(&self, id: u64) -> bool {
-        take(&self.saving, id)
+    pub fn cancel_editor(&self, id: u64) -> bool {
+        take(&self.cancellable, id)
     }
 
     pub fn undo_password(&self, saved: SavedPassword) {
