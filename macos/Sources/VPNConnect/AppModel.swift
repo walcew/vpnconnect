@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import VPNConnectCore
 
 /// O snapshot que a casca desenha e as ações que ela devolve ao Rust.
@@ -29,6 +29,13 @@ final class AppModel: ObservableObject {
 
         func onThroughput(throughput: Throughput) {
             DispatchQueue.main.async { self.model?.throughput.value = throughput }
+        }
+
+        /// O Rust decide quando e só manda http ou https. Se não abrir, fica o Open Browser Again.
+        func onOpenUrl(url: String) {
+            DispatchQueue.main.async {
+                if let url = URL(string: url) { NSWorkspace.shared.open(url) }
+            }
         }
     }
 }

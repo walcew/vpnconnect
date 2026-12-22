@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::profile::CHECKPOINT_OTP;
 use super::{status, target, CliError, Out};
 use crate::helper_client::{self, Cause, Channel, HelperError};
-use crate::models::Engine;
+use crate::models::{is_web_url, Engine};
 use crate::settings_store::SettingsStore;
 use crate::{helper_installer, keychain, paths, preconnect};
 
@@ -124,8 +124,7 @@ fn failure(frame: &Value) -> CliError {
 /// Abre a URL do login SAML no navegador padrão. No test home só a registra em `opened-urls`:
 /// teste nunca abre navegador.
 fn open_browser(url: &str) {
-    // A URL vem do Helper; `open` só recebe http(s), nunca um caminho ou uma opção.
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    if !is_web_url(url) {
         eprintln!("warning: not opening a login URL that is not http(s)");
         return;
     }

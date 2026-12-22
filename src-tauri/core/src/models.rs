@@ -142,6 +142,11 @@ pub enum ConnectionState {
     Error { message: String },
 }
 
+/// O endereço de login vem do gateway: só http(s) é aberto, nunca um caminho ou outro esquema.
+pub fn is_web_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
 /// O aviso de full tunnel na tray e na notificação.
 pub const FULL_TUNNEL_NOTICE: &str = "Full tunnel: all traffic goes through the VPN";
 

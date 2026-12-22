@@ -17,7 +17,7 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 
 use crate::helper_client::{Credentials, Totals};
-use crate::models::{ConnectionState, VpnProfile};
+use crate::models::{is_web_url, ConnectionState, VpnProfile};
 use crate::profile_store::ProfileStore;
 use crate::settings_store::SettingsStore;
 use crate::{cli, helper_client, keychain};
@@ -34,6 +34,8 @@ pub trait FacadeObserver: Send {
     fn on_snapshot(&self, snapshot: Snapshot);
     /// A banda da Sessão mudou. Vem antes do snapshot que a mostra ou a esconde.
     fn on_throughput(&self, throughput: Throughput);
+    /// Abrir este endereço no navegador padrão, uma vez. Só chega http ou https.
+    fn on_open_url(&self, url: String);
 }
 
 /// O que muda o estado: as ações da casca e o que o Helper conta.
@@ -125,6 +127,9 @@ impl Facade {
                 let from_shell = matches!(action, Action::SelectProfile(_) | Action::Reload | Action::Perform(_));
                 let sample = matches!(action, Action::HelperTotals(..));
                 state.apply(action);
+                if let Some(url) = state.open_url.take().filter(|url| is_web_url(url)) {
+                    observer.on_open_url(url);
+                }
                 let reading = state.throughput();
                 if reading != throughput {
                     throughput = reading;
@@ -158,6 +163,8 @@ struct State {
     session: Session,
     helper: Requests,
     history: History,
+    /// O endereço que a casca ainda tem de abrir.
+    open_url: Option<String>,
 }
 
 impl State {
@@ -170,6 +177,7 @@ impl State {
             settled: false,
             session: Session::new(),
             history: History::default(),
+            open_url: None,
         };
         state.reload();
         state
@@ -188,6 +196,12 @@ impl State {
             Action::Reload => self.reload(),
             Action::Perform(Command::Connect { profile_id }) => self.connect(&profile_id),
             Action::Perform(Command::Disconnect) => self.disconnect(),
+            Action::Perform(Command::OpenBrowser { profile_id }) => {
+                // O botão de um login que já acabou não abre o de outro.
+                if let Some((owner, Status::WaitingSignIn(url))) = self.session.live() {
+                    self.open_url = (owner == profile_id).then(|| url.to_string());
+                }
+            }
             Action::Perform(Command::CancelConnect { profile_id }) => {
                 // Com o Connect já no Helper, o Cancel é o Disconnect dele.
                 if !self.session.cancel_waiting(&profile_id) && self.session.live().is_some_and(|(owner, _)| owner == profile_id) {
@@ -209,6 +223,7 @@ impl State {
                 if let Some(id) = self.session.on_state(state) {
                     self.helper.status(id);
                 }
+                self.open_url = self.session.url_to_open();
                 // A Sessão pode ser de um Profile que a CLI acabou de criar.
                 self.reload();
                 if !std::mem::replace(&mut self.settled, true) {

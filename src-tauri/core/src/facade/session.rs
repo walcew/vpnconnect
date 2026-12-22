@@ -12,7 +12,8 @@ pub(super) enum Status<'a> {
     /// O Connect que ainda não saiu para o Helper: espera a senha e, numa troca, o fim da Sessão.
     Waiting,
     Connecting,
-    WaitingSignIn,
+    /// O endereço do login.
+    WaitingSignIn(&'a str),
     WaitingApproval,
     WaitingCode,
     Connected(Up<'a>),
@@ -67,6 +68,7 @@ pub(super) struct Session {
     end: Option<EndReason>,
     disconnect_error: Option<DisconnectError>,
     attempt: Option<Attempt>,
+    own: Option<OwnLogin>,
     /// O Profile de uma Sessão que o `disconnect` já encerrou, mas o canal de eventos ainda não: o que
     /// chegar dele é de antes do fim.
     leftover: Option<String>,
@@ -78,6 +80,31 @@ struct Pending {
     id: u64,
     profile_id: String,
     kind: RequestKind,
+}
+
+/// O login que esta janela pediu, do `connect` até ele acabar. É o único em que ela abre o navegador
+/// sozinha: o de um login da CLI é a CLI que abre.
+struct OwnLogin {
+    profile_id: String,
+    /// O do `connect`: recusado, o login que vier é de outro cliente.
+    request: u64,
+    /// O último endereço já entregue para abrir.
+    opened: Option<String>,
+}
+
+impl OwnLogin {
+    /// O estado ainda é deste login. Uma Reconexão automática não é (ADR 0007).
+    fn continues_in(&self, state: &ConnectionState) -> bool {
+        let logging_in = match state {
+            ConnectionState::Connecting { resuming, .. } => !resuming,
+            ConnectionState::WaitingSaml { .. } | ConnectionState::WaitingPush { .. } | ConnectionState::WaitingOtp { .. } => true,
+            ConnectionState::Disconnected
+            | ConnectionState::Connected { .. }
+            | ConnectionState::Disconnecting
+            | ConnectionState::Error { .. } => false,
+        };
+        logging_in && state.profile_id() == Some(&self.profile_id)
+    }
 }
 
 #[derive(PartialEq)]
@@ -97,7 +124,7 @@ struct EndReason {
 
 impl Session {
     pub fn new() -> Self {
-        Self { helper: ConnectionState::Disconnected, pending: None, end: None, disconnect_error: None, attempt: None, leftover: None, last_request: 0 }
+        Self { helper: ConnectionState::Disconnected, pending: None, end: None, disconnect_error: None, attempt: None, own: None, leftover: None, last_request: 0 }
     }
 
     /// O estado de um Profile: o do Connect que espera, o dono da Sessão ou a última tentativa; `None`
@@ -122,7 +149,7 @@ impl Session {
         let status = match &self.helper {
             ConnectionState::Connecting { resuming: true, .. } => Status::Reconnecting,
             ConnectionState::Connecting { .. } => Status::Connecting,
-            ConnectionState::WaitingSaml { .. } => Status::WaitingSignIn,
+            ConnectionState::WaitingSaml { url, .. } => Status::WaitingSignIn(url),
             ConnectionState::WaitingPush { .. } => Status::WaitingApproval,
             ConnectionState::WaitingOtp { .. } => Status::WaitingCode,
             ConnectionState::Connected { profile_id: _, ip, since, expires_at, dns_servers, dns_domains, full_tunnel } => {
@@ -131,6 +158,17 @@ impl Session {
             ConnectionState::Disconnected | ConnectionState::Disconnecting | ConnectionState::Error { .. } => return None,
         };
         Some((self.helper.profile_id()?, status))
+    }
+
+    /// O endereço a abrir sozinho agora: o do login desta janela, uma vez cada.
+    pub fn url_to_open(&mut self) -> Option<String> {
+        let ConnectionState::WaitingSaml { profile_id, url } = &self.helper else { return None };
+        let own = self.own.as_mut().filter(|own| own.profile_id == *profile_id)?;
+        if own.opened.as_ref() == Some(url) {
+            return None;
+        }
+        own.opened = Some(url.clone());
+        own.opened.clone()
     }
 
     /// Por que o último Disconnect não encerrou a Sessão, que continua.
@@ -188,6 +226,7 @@ impl Session {
                 // Os eventos da tentativa nova são do mesmo Profile: o fim que o canal perdeu não os esconde.
                 self.leftover.take_if(|id| *id == to.id);
                 let id = self.request(to.id.clone(), RequestKind::Connect { accepted: false });
+                self.own = Some(OwnLogin { profile_id: to.id.clone(), request: id, opened: None });
                 Some(Step::Connect(id, to, creds?))
             }
         }
@@ -214,10 +253,13 @@ impl Session {
     /// Esquece o pedido em curso, que não chegou ao Helper.
     pub fn drop_request(&mut self) {
         self.pending = None;
+        self.own = None;
     }
 
     fn request(&mut self, profile_id: String, kind: RequestKind) -> u64 {
         self.disconnect_error = None;
+        // O endereço que um login cancelado ainda mandar não abre.
+        self.own = None;
         self.last_request += 1;
         self.pending = Some(Pending { id: self.last_request, profile_id, kind });
         self.last_request
@@ -227,6 +269,9 @@ impl Session {
     /// tenha esquecido o pedido.
     #[must_use]
     pub fn on_answer(&mut self, id: u64, result: Result<(), String>) -> Option<Step> {
+        if result.is_err() {
+            self.own.take_if(|own| own.request == id);
+        }
         if let Some(p) = self.pending.take_if(|p| p.id == id) {
             self.answered(p, result);
         }
@@ -313,6 +358,7 @@ impl Session {
             self.disconnect_error = None;
         }
         if self.helper.profile_id().is_some() {
+            self.own.take_if(|own| !own.continues_in(&self.helper));
             // Durante um Disconnect, é o estado de antes do fim.
             self.pending.take_if(|p| p.kind != RequestKind::Disconnect);
             return;
@@ -329,6 +375,8 @@ impl Session {
             Some(p) => Some(p.profile_id),
             None => before.profile_id().map(str::to_string),
         };
+        // Só aqui o fim é deste login: antes do pedido chegar ao Helper, ele ainda não começou.
+        self.own = None;
         // Sem dono, o motivo é de antes de a janela abrir, ou repetido: não há a quem atribuir.
         if let (ConnectionState::Error { message }, Some(profile_id)) = (&self.helper, owner) {
             self.end = Some(EndReason { profile_id, reason: message.clone(), was_up });

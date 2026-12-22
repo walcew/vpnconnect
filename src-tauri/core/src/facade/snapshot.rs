@@ -3,7 +3,7 @@
 use chrono::{DateTime, Local};
 
 use super::session::{Session, Status, Up};
-use crate::models::{AuthType, Engine, VpnProfile};
+use crate::models::{is_web_url, AuthType, Engine, VpnProfile};
 
 /// Tudo o que a janela desenha.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -79,6 +79,8 @@ pub enum Command {
     /// Desiste do login deste Profile, tenha ou não saído para o Helper. Numa troca, a Sessão que já está
     /// terminando não volta.
     CancelConnect { profile_id: String },
+    /// Abre de novo o navegador no login deste Profile.
+    OpenBrowser { profile_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -187,7 +189,7 @@ fn row(p: &VpnProfile, session: &Session) -> ProfileRow {
 fn row_status(status: &Status) -> Option<RowStatus> {
     let text = match status {
         Status::Waiting | Status::Connecting => "Connecting…",
-        Status::WaitingSignIn => "Waiting for sign-in…",
+        Status::WaitingSignIn(_) => "Waiting for sign-in…",
         Status::WaitingApproval => "Waiting for approval…",
         Status::WaitingCode => "Waiting for code…",
         Status::Connected(_) => "Connected",
@@ -206,7 +208,7 @@ fn tone(status: &Status) -> Tone {
         Status::Ended(_) => Tone::Off,
         Status::Waiting
         | Status::Connecting
-        | Status::WaitingSignIn
+        | Status::WaitingSignIn(_)
         | Status::WaitingApproval
         | Status::WaitingCode
         | Status::Reconnecting
@@ -217,6 +219,7 @@ fn tone(status: &Status) -> Tone {
 fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHeader {
     let button = |label: &str, command| PanelButton { label: label.into(), enabled: true, command };
     let connect = || button("Connect", Command::Connect { profile_id: p.id.clone() });
+    let cancel = || button("Cancel", Command::CancelConnect { profile_id: p.id.clone() });
     let name_of = |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str());
     // Um motivo não tira o aviso: o Connect daqui ainda encerra a Sessão de outro Profile.
     let with_warning = |reason: String| match connect_warning(name_of, session) {
@@ -233,7 +236,14 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
             let (title, subtitle) = match &status {
                 Status::Waiting => ("Connecting…", waiting(p, name_of, session)),
                 Status::Connecting => ("Connecting…", format!("Signing in to {}", p.host)),
-                Status::WaitingSignIn => ("Waiting for sign-in", format!("Finish signing in to {} in your browser.", p.name)),
+                Status::WaitingSignIn(url) => {
+                    let subtitle = if is_web_url(url) {
+                        format!("Finish signing in to {} in your browser.", p.name)
+                    } else {
+                        "The gateway sent a sign-in address that is not a web page, so it was not opened.".into()
+                    };
+                    ("Waiting for sign-in", subtitle)
+                }
                 Status::WaitingApproval => ("Waiting for approval on your phone", format!("Approve the FortiToken push to sign in to {}.", p.name)),
                 Status::WaitingCode => ("Connecting…", format!("{} is waiting for a code.", p.host)),
                 Status::Connected(up) => {
@@ -250,8 +260,12 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
                 Status::Connected(_) | Status::Reconnecting => vec![button("Disconnect", Command::Disconnect)],
                 Status::Disconnecting => vec![],
                 Status::Failed(_) | Status::Ended(_) => vec![connect()],
-                Status::Waiting | Status::Connecting | Status::WaitingSignIn | Status::WaitingApproval | Status::WaitingCode => {
-                    vec![button("Cancel", Command::CancelConnect { profile_id: p.id.clone() })]
+                Status::WaitingSignIn(url) if is_web_url(url) => vec![
+                    button("Open Browser Again", Command::OpenBrowser { profile_id: p.id.clone() }),
+                    cancel(),
+                ],
+                Status::Waiting | Status::Connecting | Status::WaitingSignIn(_) | Status::WaitingApproval | Status::WaitingCode => {
+                    vec![cancel()]
                 }
             };
             (tone(&status), title, subtitle, buttons)
@@ -296,7 +310,7 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
         Status::Connected(_) => format!("{owner} is connected. Connecting here disconnects it first."),
         Status::Reconnecting => format!("{owner} is reconnecting. Connecting here disconnects it first."),
         Status::Disconnecting => format!("{owner} is disconnecting. Connecting here waits for it."),
-        Status::Connecting | Status::WaitingSignIn | Status::WaitingApproval | Status::WaitingCode => {
+        Status::Connecting | Status::WaitingSignIn(_) | Status::WaitingApproval | Status::WaitingCode => {
             format!("{owner} is connecting. Connecting here cancels it first.")
         }
         Status::Waiting | Status::Failed(_) | Status::Ended(_) => return None,

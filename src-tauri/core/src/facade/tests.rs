@@ -13,6 +13,7 @@ use crate::models::{AuthType, Engine};
 struct Observed {
     snapshots: Sender<Snapshot>,
     throughput: Sender<Throughput>,
+    urls: Sender<String>,
 }
 
 impl FacadeObserver for Observed {
@@ -23,6 +24,10 @@ impl FacadeObserver for Observed {
     fn on_throughput(&self, throughput: Throughput) {
         let _ = self.throughput.send(throughput);
     }
+
+    fn on_open_url(&self, url: String) {
+        let _ = self.urls.send(url);
+    }
 }
 
 /// A fachada sobre um diretório próprio: Profiles, settings, Keychain em arquivo e socket do Helper.
@@ -31,6 +36,7 @@ struct Shell {
     facade: Arc<Facade>,
     snapshots: Receiver<Snapshot>,
     throughput: Receiver<Throughput>,
+    urls: Receiver<String>,
     /// O que a janela mostra agora.
     shown: RefCell<Option<Snapshot>>,
 }
@@ -56,14 +62,15 @@ impl Shell {
     fn open_with_passwords(dir: PathBuf, password: impl Fn(&str) -> Result<Option<String>, String> + Send + 'static) -> Self {
         let (tx, snapshots) = mpsc::channel();
         let (samples, throughput) = mpsc::channel();
+        let (opens, urls) = mpsc::channel();
         let home = Home {
             profiles: Ok(ProfileStore::with_path(dir.join("profiles.json"))),
             settings: Ok(SettingsStore::with_path(dir.join("settings.json"))),
             password: Box::new(password),
             socket: dir.join("helper.sock"),
         };
-        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples }));
-        Self { dir, facade, snapshots, throughput, shown: RefCell::default() }
+        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens }));
+        Self { dir, facade, snapshots, throughput, urls, shown: RefCell::default() }
     }
 
     fn next(&self) -> Snapshot {
@@ -92,6 +99,16 @@ impl Shell {
     /// A próxima leitura da banda.
     fn reading(&self) -> Throughput {
         self.throughput.recv_timeout(Duration::from_secs(5)).expect("no throughput")
+    }
+
+    /// O próximo endereço que a casca manda abrir.
+    fn opened(&self) -> String {
+        self.urls.recv_timeout(Duration::from_secs(5)).expect("nothing to open")
+    }
+
+    /// Nenhum endereço foi mandado abrir até o último snapshot lido: o efeito sai antes dele.
+    fn assert_nothing_opened(&self) {
+        assert_eq!(self.urls.try_recv().ok(), None);
     }
 
     /// Aciona o botão que o painel mostra, como a casca.
@@ -1393,18 +1410,18 @@ fn every_state_of_a_login_has_words_and_a_way_out() {
         body
     };
     let table = [
-        (state("connecting", json!({})), "Connecting…", "Connecting…", "Cancel"),
-        (state("waiting-saml", json!({"url": "https://alpha.example/saml"})), "Waiting for sign-in…", "Waiting for sign-in", "Cancel"),
-        (state("waiting-push", json!({})), "Waiting for approval…", "Waiting for approval on your phone", "Cancel"),
-        (state("waiting-otp", json!({"prompt": "Code?"})), "Waiting for code…", "Connecting…", "Cancel"),
-        (connected("alpha"), "Connected", "Connected", "Disconnect"),
-        (state("connecting", json!({"resuming": true})), "Reconnecting…", "Reconnecting…", "Disconnect"),
+        (state("connecting", json!({})), "Connecting…", "Connecting…", vec!["Cancel"]),
+        (state("waiting-saml", json!({"url": "https://alpha.example/saml"})), "Waiting for sign-in…", "Waiting for sign-in", vec!["Open Browser Again", "Cancel"]),
+        (state("waiting-push", json!({})), "Waiting for approval…", "Waiting for approval on your phone", vec!["Cancel"]),
+        (state("waiting-otp", json!({"prompt": "Code?"})), "Waiting for code…", "Connecting…", vec!["Cancel"]),
+        (connected("alpha"), "Connected", "Connected", vec!["Disconnect"]),
+        (state("connecting", json!({"resuming": true})), "Reconnecting…", "Reconnecting…", vec!["Disconnect"]),
     ];
-    for (state, row, title, button) in table {
+    for (state, row, title, buttons) in table {
         helper.emit(state);
         let s = shell.next();
         let tone = if row == "Connected" { Tone::Connected } else { Tone::Busy };
-        assert_eq!((status(&s, "alpha"), face(&s)), (Some((row, tone)), (title, tone, vec![button])));
+        assert_eq!((status(&s, "alpha"), face(&s)), (Some((row, tone)), (title, tone, buttons)));
         assert!(!header(&s).subtitle.is_empty(), "{row}");
     }
 }
@@ -1537,4 +1554,179 @@ fn the_late_answer_of_an_old_attempt_does_not_touch_the_new_one() {
     // A resposta velha já passou pela fachada, e nada mudou na tela até a Sessão subir.
     helper.emit(connected("alpha"));
     assert_eq!(header(&shell.next()).title, "Connected");
+}
+
+const LOGIN_URL: &str = "https://alpha.example/remote/saml/start?redirect=1";
+
+fn waiting_saml(id: &str, url: &str) -> Value {
+    json!({"state": "waiting-saml", "profile_id": id, "url": url})
+}
+
+fn waiting_push(id: &str) -> Value {
+    json!({"state": "waiting-push", "profile_id": id})
+}
+
+/// Um Connect desta janela que chegou ao login no navegador, ainda sem ler o snapshot.
+fn sign_in_here(shell: &Shell, helper: &FakeHelper) {
+    shell.press("Connect");
+    shell.until_title("Connecting…");
+    wait_for_requests(helper, "connect", 1);
+    helper.emit(waiting_saml("alpha", LOGIN_URL));
+}
+
+#[test]
+fn a_browser_login_asks_the_shell_to_open_the_address_once() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    shell.next();
+    sign_in_here(&shell, &helper);
+    let s = shell.until_title("Waiting for sign-in");
+    assert_eq!(shell.opened(), LOGIN_URL);
+    assert_eq!(face(&s), ("Waiting for sign-in", Tone::Busy, vec!["Open Browser Again", "Cancel"]));
+    assert_eq!(header(&s).subtitle, "Finish signing in to alpha in your browser.");
+    assert_eq!(status(&s, "alpha"), Some(("Waiting for sign-in…", Tone::Busy)));
+
+    // O estado repetido, no mesmo canal ou num reaberto, não reabre. A Sessão no ar é o marco.
+    helper.emit(waiting_saml("alpha", LOGIN_URL));
+    helper.drop_connections();
+    wait_for_requests(&helper, "status", 2);
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    shell.assert_nothing_opened();
+}
+
+#[test]
+fn open_browser_again_asks_for_the_same_address() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    shell.next();
+    sign_in_here(&shell, &helper);
+    shell.until_title("Waiting for sign-in");
+    assert_eq!(shell.opened(), LOGIN_URL);
+    shell.press("Open Browser Again");
+    assert_eq!(shell.opened(), LOGIN_URL);
+    // O botão de um login que já não é o deste Profile não abre nada.
+    shell.facade.perform(Command::OpenBrowser { profile_id: "mike".into() });
+    shell.next();
+    shell.next();
+    shell.assert_nothing_opened();
+}
+
+#[test]
+fn a_new_address_or_a_new_login_opens_again() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    shell.next();
+    sign_in_here(&shell, &helper);
+    assert_eq!(shell.opened(), LOGIN_URL);
+    let second = "https://idp.example/second";
+    helper.emit(waiting_saml("alpha", second));
+    assert_eq!(shell.opened(), second);
+
+    shell.until_title("Waiting for sign-in");
+    shell.press("Cancel");
+    shell.until_title("Disconnecting…");
+    helper.wait_for("disconnect");
+    helper.emit(idle());
+    shell.until_title("Not connected");
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 2);
+    helper.emit(waiting_saml("alpha", second));
+    assert_eq!(shell.opened(), second);
+}
+
+#[test]
+fn a_login_of_the_cli_is_opened_only_on_request() {
+    // A janela aberta no meio do login, e o login que começa com ela aberta: a CLI abre o dela.
+    for started in [waiting_saml("alpha", LOGIN_URL), idle()] {
+        let late = started == idle();
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], started);
+        if late {
+            shell.until_title("Not connected");
+            helper.emit(connecting("alpha"));
+            helper.emit(waiting_saml("alpha", LOGIN_URL));
+        }
+        shell.until_title("Waiting for sign-in");
+        shell.assert_nothing_opened();
+        shell.press("Open Browser Again");
+        assert_eq!(shell.opened(), LOGIN_URL);
+    }
+}
+
+#[test]
+fn a_connect_the_helper_refused_does_not_own_the_login_that_follows() {
+    let dir = home(&[browser("alpha")]);
+    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), |r| match r["cmd"].as_str() {
+        Some("connect") => vec![refusal("A session is already active")],
+        _ => vec![current_state()],
+    });
+    let shell = Shell::open_in(dir);
+    shell.next();
+    shell.press("Connect");
+    shell.until_title("Couldn’t connect");
+    helper.emit(waiting_saml("alpha", LOGIN_URL));
+    shell.until_title("Waiting for sign-in");
+    shell.assert_nothing_opened();
+}
+
+#[test]
+fn a_reconnection_never_opens_the_browser() {
+    // Com a Sessão vista no ar, e com o canal tendo perdido esse estado.
+    for seen_up in [true, false] {
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+        shell.next();
+        sign_in_here(&shell, &helper);
+        assert_eq!(shell.opened(), LOGIN_URL);
+        if seen_up {
+            helper.emit(connected("alpha"));
+        }
+        helper.emit(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
+        shell.until_title("Reconnecting…");
+        helper.emit(waiting_saml("alpha", "https://idp.example/again"));
+        shell.until_title("Waiting for sign-in");
+        shell.assert_nothing_opened();
+    }
+}
+
+#[test]
+fn only_web_addresses_cross_the_bridge() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    shell.next();
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(waiting_saml("alpha", "file:///etc/passwd"));
+    let s = shell.until_title("Waiting for sign-in");
+    assert_eq!(face(&s).2, ["Cancel"]);
+    assert_eq!(header(&s).subtitle, "The gateway sent a sign-in address that is not a web page, so it was not opened.");
+    shell.facade.perform(Command::OpenBrowser { profile_id: "alpha".into() });
+    shell.next();
+    shell.assert_nothing_opened();
+}
+
+#[test]
+fn a_switch_to_a_browser_login_opens_it() {
+    let (shell, helper) = Shell::with_helper(&[browser("mike"), browser("alpha")], connected("mike"));
+    shell.until_title("Connected");
+    select(&shell, "alpha");
+    shell.press("Connect");
+    helper.wait_for("disconnect");
+    helper.emit(idle());
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(waiting_saml("alpha", LOGIN_URL));
+    assert_eq!(shell.opened(), LOGIN_URL);
+}
+
+#[test]
+fn cancel_ends_a_login_waiting_for_the_browser_or_the_phone() {
+    for (state, title, row) in [
+        (waiting_saml("alpha", LOGIN_URL), "Waiting for sign-in", "Waiting for sign-in…"),
+        (waiting_push("alpha"), "Waiting for approval on your phone", "Waiting for approval…"),
+    ] {
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], state);
+        let s = shell.until_title(title);
+        assert_eq!(status(&s, "alpha"), Some((row, Tone::Busy)));
+        shell.press("Cancel");
+        shell.until_title("Disconnecting…");
+        helper.wait_for("disconnect");
+        helper.emit(failed("Login failed: cancelled"));
+        let s = shell.until_title("Not connected");
+        assert_eq!(status(&s, "alpha"), None);
+    }
 }
