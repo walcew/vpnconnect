@@ -13,7 +13,7 @@ O daemon privilegiado que roda como root. É o dono da sessão: hospeda o Engine
 _Avoid_: Daemon, service, agent
 
 **Sessão**:
-A conexão viva de um Profile com o seu gateway, do login até o Disconnect, a expiração ou a queda do túnel. Existe no máximo uma por vez, e o Helper é o dono dela. Na GUI e na CLI, _session_.
+A conexão viva de um Profile com o seu gateway, do login até o Disconnect, ou até uma expiração ou queda do túnel que a Reconexão automática não recupera. Existe no máximo uma por vez, e o Helper é o dono dela. Na GUI e na CLI, _session_.
 _Avoid_: Conexão, connection, túnel (o túnel é só a parte de rede da sessão)
 
 **Engine**:
@@ -37,8 +37,8 @@ Opção do Profile com as redes, em CIDR IPv4, que passam pelo túnel. Preenchid
 _Avoid_: Split routes, rotas customizadas
 
 **Reconexão automática**:
-Quando o túnel de uma sessão conectada cai, o Helper o reabre com a sessão que o gateway já deu no login, sem login novo e sem ação do usuário. Se o gateway não aceita mais a sessão, ou não é alcançado dentro do prazo, a sessão termina com o motivo e o usuário decide se conecta de novo. É uma configuração do app, ligada por padrão. No código, `auto_reconnect`.
-_Avoid_: Relogin, retry, reconectar (sozinho: é o Connect manual, com login novo)
+Quando o túnel de uma Sessão cai ou a autenticação dela expira no gateway, o Helper traz a Sessão de volta sem pedir nada ao usuário: reabre o túnel com a autenticação que o gateway ainda aceita ou, num Profile com senha, refaz o login em silêncio. Se o gateway exige navegador, código ou aprovação, a Sessão termina com o motivo e o usuário decide se conecta de novo. É uma configuração do app, ligada por padrão. No código, `auto_reconnect`.
+_Avoid_: Relogin, retry, reconectar (sozinho: é o Connect manual do usuário)
 
 **OTP**:
 Código de uso único que o usuário digita para concluir o segundo fator de um Profile com senha. No Fortinet vai no `connect` (`--otp`); no Check Point o gateway o pede no meio do login (estado `waiting-otp`) e o usuário o manda com o comando `otp` (na CLI, `vpnconnect otp`).

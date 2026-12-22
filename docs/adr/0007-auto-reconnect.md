@@ -1,0 +1,43 @@
+# A Reconexão automática reabre o túnel e, sem isso, refaz o login em silêncio só com senha
+
+**Status:** aceito em 2026-12-22. Substitui, no [ADR 0002](0002-own-engine-replaces-openfortivpn.md), o trecho do escopo do MVP que deixava de fora a reconexão automática; o resto do 0002 continua valendo.
+
+Quando o túnel de uma Sessão caía (troca de rede, wake, perda de sinal) ou a autenticação dela expirava, a Sessão terminava e o usuário conectava de novo. Decidimos que o Helper a traz de volta sozinho. O princípio: reconectar em silêncio quando dá; quando precisa de gente, ficar desconectado com o motivo, sem abrir nada sozinho.
+
+Medimos em gateways reais antes de decidir, em 2026-12-22: dois FortiGate e dois Check Point, com login por senha e por SSO, e o Helper fechando o túnel sem avisar o gateway.
+
+| Gateway | Reabrir o túnel com a autenticação do login |
+|---|---|
+| FortiGate (os dois) | recusa já aos 2 s, com HTTP 302 no pedido da configuração do túnel |
+| Check Point (os dois) | aceita aos 2 s e aos 45 s; recusa aos 150 s, com `code 201: Authentication failed` |
+
+O método de login não mudou o resultado. No FortiOS, a opção que guardaria a autenticação depois da queda (`tunnel-connect-without-reauth`) vem desligada. Só reabrir o túnel, portanto, não entregaria nada no FortiGate.
+
+- **Primeiro o túnel, depois o login.** Nos dois Engines, o Helper tenta reabrir o túnel com a autenticação que já tem. Se o gateway a recusa, refaz o login.
+- **Login em silêncio só com senha.** Vale para o Profile com senha que conectou sem OTP. O Helper usa as credenciais que recebeu no `connect`, que já ficam em memória enquanto a Sessão existe; nada vai para disco. SSO, OTP e push nunca refazem o login sozinhos.
+- **Se precisa de gente, desiste.** No Profile sem login silencioso, ou quando o gateway pede navegador, código ou aprovação no meio dele, a Sessão termina com `cause: expired` e o motivo. O Helper não abre o navegador nem espera código.
+- **Login recusado não se repete.** A recusa do gateway encerra a reconexão na hora, para não bloquear a conta. São no máximo três logins silenciosos por janela.
+- **Queda do túnel e expiração disparam**, numa Sessão que chegou a `connected`. Desconexão pedida e falha do primeiro login ficam como estavam.
+- **Janela de 5 minutos de Mac acordado.** A primeira tentativa sai na hora, as seguintes esperam de 1 s a 15 s, e uma troca de rede dispara outra de imediato. Sem alcançar o gateway na janela, a Sessão termina com `tunnel-dropped`. A janela só recomeça depois de o túnel ficar 1 minuto de pé, para um túnel que volta e cai não girar para sempre.
+- **A rede é desfeita no intervalo.** Rotas e DNS saem na queda, como antes, e voltam com o túnel. O usuário continua com internet enquanto o Helper tenta.
+- **O estado é `connecting` com `resuming: true`**, sem estado novo no contrato: os clientes já desenham `connecting`. O nome evita `reconnecting`, que no `vpnconnect watch` é o socket do Helper fora do ar.
+- **É uma configuração do app, `auto_reconnect`, ligada por padrão**, entregue ao Helper no `connect`, como o DNS fallback. A GUI só notifica quando a reconexão desiste.
+
+## Considered Options
+
+- **Só reabrir o túnel, nunca refazer o login** (a primeira versão desta decisão): os testes mostraram que não entregaria nada no FortiGate e só cobriria quedas de 1 a 2 minutos no Check Point.
+- **Abrir o navegador sozinho no Profile com SSO**: o navegador abrindo sem ninguém pedir, depois de um wake, assusta. Quem precisa do navegador decide quando conectar.
+- **O cliente reenviar a senha do Keychain**: não funciona com a janela fechada nem numa Sessão aberta pela CLI.
+- **Manter rotas e DNS durante a reconexão**: nada sairia por fora da VPN, mas em Full tunnel o Mac ficaria sem internet por até 5 minutos. Isso é um kill switch, outra feature.
+- **Tentar sem limite**: cobre ficar muito tempo sem rede, mas deixa o app em `connecting` para sempre com o gateway fora do ar e religa a VPN sozinha horas depois.
+- **Sempre ligado, sem configuração**: nem todo mundo quer a VPN voltando sozinha. **Opção por Profile**: granularidade que ninguém pediu.
+- **Estado `reconnecting` no contrato**: mais explícito, mas mexe na GUI React, congelada pelo [ADR 0006](0006-native-swiftui-shell.md), e colide com o evento do `watch`.
+
+## Consequences
+
+- No intervalo da reconexão, o tráfego das redes da VPN (todo o tráfego, em Full tunnel) sai pela rede local, como já saía numa queda.
+- O login silencioso é uma autenticação nova: o gateway registra um login a cada reconexão desse tipo, e o `expires_at` recomeça.
+- A senha continua em memória no Helper enquanto a Sessão existe, como já ficava, e passa a ser usada de novo depois do primeiro login.
+- `cause: expired` passa a dizer "precisa de um login que o Helper não faz sozinho": a autenticação expirou ou foi recusada num Profile sem login silencioso, ou o gateway recusou a senha salva. `tunnel-dropped` fica para a janela que estourou sem alcançar o gateway.
+- O Engine passa a distinguir, na abertura do túnel, a recusa do gateway da falha de rede.
+- Os testes fecharam o túnel pelo lado do cliente. A perda silenciosa de rede, em que o gateway não vê o túnel fechar, não foi medida, e a decisão não depende dela: se a autenticação ainda valer, o túnel reabre; se não, vale o login.
