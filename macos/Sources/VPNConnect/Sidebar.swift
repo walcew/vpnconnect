@@ -4,6 +4,8 @@ import VPNConnectCore
 struct Sidebar: View {
     let snapshot: Snapshot
     let onSelect: (String) -> Void
+    /// Duplo clique ou Return numa linha.
+    let onConnect: (String) -> Void
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -14,6 +16,11 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        // A ação primária da lista: duplo clique, ou Return com o foco nela. O clique simples segue
+        // selecionando na hora. O menu de contexto fica vazio.
+        .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { ids in
+            if let id = ids.first { onConnect(id) }
+        }
         // As setas percorrem os Profiles assim que a janela abre.
         .focused($focused)
         .onAppear { focused = true }

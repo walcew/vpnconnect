@@ -7,7 +7,7 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView {
             if let snapshot = model.snapshot {
-                Sidebar(snapshot: snapshot, onSelect: model.select)
+                Sidebar(snapshot: snapshot, onSelect: model.select, onConnect: { model.perform(.connect(profileId: $0)) })
                     .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 360)
             }
         } detail: {
