@@ -282,7 +282,7 @@ fn parse_state(v: &Value) -> Option<ConnectionState> {
     })
 }
 
-pub(crate) fn parse_frame(frame: &Value) -> Option<Incoming> {
+pub fn parse_frame(frame: &Value) -> Option<Incoming> {
     match (frame["type"].as_str()?, frame["event"].as_str()) {
         ("event", Some("state")) | ("response", _) => {
             let cert_digest = frame["cert_digest"].as_str().filter(|d| is_sha256_hex(d)).map(str::to_string);

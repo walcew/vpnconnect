@@ -75,9 +75,9 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 
 Uma feature da GUI só está pronta quando a CLI a cobre. Toda feature que mexe em Profiles, sessão, settings ou Helper entrega, no mesmo PR:
 
-1. o comando em `src-tauri/src/cli/`, com a flag `--json` e o help em `args.rs` explicando como as flags se combinam;
-2. o código de saída e o `code` de cada erro novo na tabela de `src-tauri/src/cli/output.rs`;
+1. o comando em `src-tauri/core/src/cli/`, com a flag `--json` e o help em `args.rs` explicando como as flags se combinam;
+2. o código de saída e o `code` de cada erro novo na tabela de `src-tauri/core/src/cli/output.rs`;
 3. o teste e2e em `src-tauri/tests/cli.rs`;
-4. a skill atualizada em `src-tauri/src/cli/skill/SKILL.md`: o comando, o que é decisão humana e os códigos de erro novos.
+4. a skill atualizada em `src-tauri/core/src/cli/skill/SKILL.md`: o comando, o que é decisão humana e os códigos de erro novos.
 
 Fica de fora da CLI só o que existe por ser janela: tray, notificações nativas e preferências visuais. `src-tauri/tests/skill.rs` falha se a skill citar comando ou flag que não existe, ou esquecer um código da tabela de saída.

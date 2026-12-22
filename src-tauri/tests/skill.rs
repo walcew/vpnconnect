@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_vpnconnect");
-const SKILL: &str = include_str!("../src/cli/skill/SKILL.md");
-const OUTPUT_RS: &str = include_str!("../src/cli/output.rs");
+const SKILL: &str = include_str!("../core/src/cli/skill/SKILL.md");
+const OUTPUT_RS: &str = include_str!("../core/src/cli/output.rs");
 
 /// Um HOME temporário, apagado no fim.
 struct Home(PathBuf);

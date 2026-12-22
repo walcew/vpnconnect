@@ -4924,12 +4924,8 @@ name = "vpnconnect"
 version = "0.9.0"
 dependencies = [
  "chrono",
- "clap",
- "dirs",
  "libc",
  "log",
- "security-framework",
- "serde",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -4937,7 +4933,23 @@ dependencies = [
  "tauri-plugin-opener",
  "tokio",
  "uuid",
+ "vpnconnect-core",
  "window-vibrancy",
+]
+
+[[package]]
+name = "vpnconnect-core"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "dirs",
+ "libc",
+ "log",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

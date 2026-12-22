@@ -1,0 +1,17 @@
+[package]
+name = "vpnconnect-core"
+version.workspace = true
+description = "What the VPN Connect GUIs and the CLI share, free of any GUI toolkit"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+security-framework = "3"
+log = "0.4"
+dirs = "6"
+# Modo CLI do executável (`vpnconnect`).
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
