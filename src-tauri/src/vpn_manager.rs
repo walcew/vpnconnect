@@ -256,8 +256,7 @@ impl VpnManager {
         Ok(saved)
     }
 
-    /// Único ponto de exclusão, da GUI e da CLI. Recusa o Profile da Sessão, que ficaria viva sem
-    /// Profile; sem resposta do Helper não há Sessão conhecida e a exclusão segue.
+    /// Recusa o Profile da Sessão, que ficaria viva sem Profile; sem resposta do Helper não há Sessão conhecida e a exclusão segue.
     pub fn delete_profile(&self, profile_id: &str) -> Result<(), DeleteProfileError> {
         let has_session = crate::helper_client::status_frame(&crate::helper_client::socket_path())
             .is_ok_and(|s| s["state"] != "disconnected" && s["profile_id"] == profile_id);
@@ -270,7 +269,6 @@ impl VpnManager {
     }
 }
 
-/// Por que o `delete_profile` não excluiu.
 #[derive(Debug)]
 pub enum DeleteProfileError {
     /// O Profile tem a Sessão, conectada ou em login.

@@ -214,10 +214,10 @@ pub enum ProfileCmd {
         fields: Fields,
     },
     /// Delete a Profile and its saved password; asks nothing
-    ///
-    /// Refused with SESSION_ACTIVE while that Profile has the session, connected or signing in:
-    /// run `vpnconnect disconnect` first. Other Profiles can be deleted during a session. If the
-    /// Helper does not answer, no session is known and the Profile is deleted.
+    #[command(long_about = "Delete a Profile and its saved password; asks nothing. Refused with SESSION_ACTIVE \
+        while that Profile has the session, connected or signing in: run `vpnconnect disconnect` first. Other \
+        Profiles can be deleted during a session. If the Helper does not answer or refuses this user, no session \
+        is known and the Profile is deleted.")]
     Rm {
         /// Profile id or exact name
         profile: String,
