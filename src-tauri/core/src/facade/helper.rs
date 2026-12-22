@@ -2,7 +2,7 @@
 //! Helper.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Instant;
@@ -86,6 +86,9 @@ pub(super) struct Requests {
     keychain: Sender<KeychainJob>,
     /// `None` só confere o Helper.
     installer: Sender<Option<HelperJob>>,
+    /// Há uma checagem na fila do instalador, ainda não começada: outra seria a mesma, e uma instalação
+    /// esperaria todas.
+    check_queued: Arc<AtomicBool>,
     /// O id da sheet cujo Save ou exclusão ainda pode ser desistido, ou 0. Quem o troca por 0 primeiro
     /// decide: o Cancel ou a thread do Keychain, que então entrega a senha gravada (desistido, ela a
     /// desfaz) ou apaga a senha.
@@ -104,8 +107,14 @@ impl Requests {
         let (installer_queue, jobs_of_installer) = mpsc::channel::<Option<HelperJob>>();
         let checked = answers.clone();
         let helper_socket = requester.socket.clone();
+        let check_queued = Arc::new(AtomicBool::new(false));
+        let queued = check_queued.clone();
         std::thread::spawn(move || {
             for job in jobs_of_installer {
+                // Uma pedida daqui em diante pode ver o que esta já não vê.
+                if job.is_none() {
+                    queued.store(false, SeqCst);
+                }
                 let done = job.map(|job| {
                     let step = match job {
                         HelperJob::Install => &installer.install,
@@ -200,11 +209,13 @@ impl Requests {
                 let _ = answers.send(answer);
             }
         });
-        Self { queue, keychain: keychain_queue, installer: installer_queue, cancellable, unsent }
+        Self { queue, keychain: keychain_queue, installer: installer_queue, check_queued, cancellable, unsent }
     }
 
     pub fn check_helper(&self) {
-        let _ = self.installer.send(None);
+        if !self.check_queued.swap(true, SeqCst) {
+            let _ = self.installer.send(None);
+        }
     }
 
     /// Instala ou remove o Helper, e confere o que ficou.

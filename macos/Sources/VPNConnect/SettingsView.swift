@@ -17,9 +17,7 @@ struct SettingsView: View {
         .frame(width: 540, height: 440)
         .navigationTitle(model.snapshot?.settings.title ?? "")
         // Ao abrir e ao voltar para ela: a CLI também grava os ajustes e troca o Helper.
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            model.reload()
-        }
+        .onWindowKey { model.reload() }
     }
 
     @ViewBuilder

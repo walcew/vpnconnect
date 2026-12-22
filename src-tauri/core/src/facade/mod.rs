@@ -98,6 +98,8 @@ enum Action {
     PushHintDue(u64),
     /// O estado do Helper e, no fim de uma instalação ou remoção, como ela terminou.
     HelperChecked { done: Option<Result<(), String>>, status: HelperStatus },
+    /// Venceu o prazo para conferir de novo um Helper que não respondeu.
+    RecheckHelper,
 }
 
 /// Onde a fachada lê os dados do usuário e com que Helper fala. Os testes trocam tudo por um
@@ -124,6 +126,8 @@ type Clock = Box<dyn Fn() -> DateTime<FixedOffset> + Send>;
 
 /// Um login sem push costuma acabar antes disso.
 const PUSH_HINT_AFTER: Duration = Duration::from_secs(5);
+/// Uma checagem que venceu o prazo é repetida depois disto.
+const RECHECK_AFTER: Duration = Duration::from_secs(5);
 
 /// Um login em `Connecting` que pode receber um push do FortiToken: passado o prazo, o painel manda olhar o
 /// telefone.
@@ -489,7 +493,17 @@ impl State {
                     self.helper.check_helper();
                 }
             }
-            Action::HelperChecked { done, status } => self.settings.on_checked(done, status),
+            Action::HelperChecked { done, status } => {
+                self.settings.on_checked(done, status);
+                if self.settings.wants_recheck() {
+                    let actions = self.actions.clone();
+                    let recheck = move || {
+                        let _ = actions.send(Action::RecheckHelper);
+                    };
+                    (self.after)(RECHECK_AFTER, Box::new(recheck));
+                }
+            }
+            Action::RecheckHelper => self.helper.check_helper(),
             Action::Expiring(expires_at) => {
                 // shortcut: o fuso é o de agora; uma mudança de horário nos minutos do aviso erraria a hora.
                 let notice = expiring_notice(&expires_at, (self.clock)().offset());

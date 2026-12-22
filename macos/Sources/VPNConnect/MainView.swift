@@ -38,9 +38,7 @@ struct MainView: View {
             .loginSheet(model, shown: true)
         }
         // A CLI também grava Profiles: relê quando a janela volta a ficar ativa.
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            model.reload()
-        }
+        .onWindowKey { model.reload() }
     }
 
     @ViewBuilder

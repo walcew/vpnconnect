@@ -99,11 +99,13 @@ pub(super) struct Settings {
     helper_error: Option<String>,
     /// A confirmação do Uninstall está aberta.
     confirming: bool,
+    /// A última checagem achou o Helper instalado e calado.
+    was_stopped: bool,
 }
 
 impl Settings {
     pub fn new(store: Result<SettingsStore, String>) -> Self {
-        let mut settings = Self { store, dns_fallback: true, error: None, helper: None, job: None, helper_error: None, confirming: false };
+        let mut settings = Self { store, dns_fallback: true, error: None, helper: None, job: None, helper_error: None, confirming: false, was_stopped: false };
         settings.read();
         settings
     }
@@ -194,6 +196,13 @@ impl Settings {
             None => {}
         }
         self.helper = Some(status);
+    }
+
+    /// Instalado e calado pode ser só uma checagem que venceu o prazo: vale perguntar de novo, uma vez, sem
+    /// esperar a pessoa voltar à janela.
+    pub fn wants_recheck(&mut self) -> bool {
+        let stopped = matches!(self.health(), Health::Stopped);
+        stopped & !std::mem::replace(&mut self.was_stopped, stopped)
     }
 
     /// O aviso do painel; `holder` é a Sessão no ar.

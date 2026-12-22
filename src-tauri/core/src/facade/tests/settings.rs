@@ -105,6 +105,8 @@ fn missing() -> HelperStatus {
 struct Mac {
     status: Arc<Mutex<HelperStatus>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
+    /// Um sinal por leitura do estado.
+    reads: Receiver<()>,
     answers: Sender<Result<(), AdminError>>,
 }
 
@@ -123,8 +125,14 @@ impl Mac {
         };
         let (install, uninstall) = (step("install"), step("uninstall"));
         let shared = status.clone();
-        let installer = Installer { status: Box::new(move || shared.lock().unwrap().clone()), install, uninstall };
-        (Self { status, calls, answers }, installer)
+        let (read, reads) = mpsc::channel();
+        let check = move || {
+            let now = shared.lock().unwrap().clone();
+            let _ = read.send(());
+            now
+        };
+        let installer = Installer { status: Box::new(check), install, uninstall };
+        (Self { status, calls, reads, answers }, installer)
     }
 
     fn set(&self, status: HelperStatus) {
@@ -135,6 +143,11 @@ impl Mac {
     fn answer(&self, result: Result<(), AdminError>, status: HelperStatus) {
         self.set(status);
         self.answers.send(result).unwrap();
+    }
+
+    /// Espera a próxima leitura do estado.
+    fn read(&self) {
+        self.reads.recv_timeout(Duration::from_secs(5)).expect("no check");
     }
 
     fn calls(&self) -> Vec<&'static str> {
@@ -432,14 +445,25 @@ fn the_helper_is_checked_again_when_it_comes_and_goes_outside_the_app() {
     until_helper(&shell, "Not installed");
 }
 
+/// Um instalador cuja checagem avisa que começou e só responde quando o teste manda.
+fn slow_checks() -> (Installer, Receiver<()>, Sender<HelperStatus>) {
+    let (start, started) = mpsc::channel();
+    let (answers, inbox) = mpsc::channel::<HelperStatus>();
+    let status = move || {
+        let _ = start.send(());
+        inbox.recv().unwrap_or_else(|_| missing())
+    };
+    (Installer { status: Box::new(status), ..unanswered_installer() }, started, answers)
+}
+
 #[test]
 fn an_old_check_that_answers_late_does_not_cover_a_newer_one() {
     let dir = home(&[profile("alpha")]);
-    let (answers, inbox) = mpsc::channel::<HelperStatus>();
-    let installer = Installer { status: Box::new(move || inbox.recv().unwrap_or_else(|_| missing())), ..unanswered_installer() };
+    let (installer, started, answers) = slow_checks();
     let keychain = file_keychain(&dir);
     let shell = Shell::open_with(dir, keychain, installer);
     assert_eq!(shell.next().settings.helper.state, CHECKING);
+    started.recv_timeout(Duration::from_secs(5)).expect("the first check");
     // A segunda checagem é pedida com a primeira ainda sem resposta.
     shell.facade.reload();
     assert_eq!(shell.next().settings.helper.state, CHECKING);
@@ -548,4 +572,65 @@ fn the_event_channel_does_not_wait_out_its_backoff_after_an_install() {
     // Só o canal de eventos conta a Sessão.
     helper.emit(connected("alpha"));
     shell.reached("the session", |s| header(s).title == "Connected");
+}
+
+#[test]
+fn checks_do_not_pile_up_ahead_of_an_install() {
+    let (installer, started, answers) = slow_checks();
+    let (install, installed) = mpsc::channel();
+    let step = move || {
+        let _ = install.send(());
+        Ok(())
+    };
+    let installer = Installer { install: Box::new(step), ..installer };
+    let dir = home(&[profile("alpha")]);
+    let keychain = file_keychain(&dir);
+    let shell = Shell::open_with(dir, keychain, installer);
+    let check = || started.recv_timeout(Duration::from_secs(5)).expect("a check");
+    check();
+    answers.send(missing()).unwrap();
+    until_helper(&shell, "Not installed");
+
+    // Uma checagem em curso e três voltas à janela.
+    shell.facade.reload();
+    check();
+    for _ in 0..3 {
+        shell.facade.reload();
+    }
+    shell.facade.perform(Command::InstallHelper);
+    shell.until("the install to be asked", |s| s.settings.helper.progress.is_some());
+    // A instalação passa depois da que corre e de uma só à espera.
+    answers.send(missing()).unwrap();
+    check();
+    answers.send(missing()).unwrap();
+    installed.recv_timeout(Duration::from_secs(5)).expect("the install waited behind a queue of checks");
+    answers.send(running()).unwrap();
+    until_helper(&shell, "Running");
+}
+
+#[test]
+fn a_check_that_found_no_answer_is_repeated_once() {
+    let (shell, mac) = open_on(home(&[profile("alpha")]), stopped());
+    mac.read();
+    assert!(!connect_button(&shown(&shell)));
+    // A checagem pode só ter vencido o prazo: sem a pessoa fazer nada, pergunta de novo.
+    let (wait, expire) = shell.timer();
+    assert_eq!(wait, Duration::from_secs(5));
+    mac.set(running());
+    expire();
+    mac.read();
+    assert!(connect_button(&until_helper(&shell, "Running")));
+
+    mac.set(stopped());
+    shell.facade.reload();
+    mac.read();
+    until_helper(&shell, "Installed, but not running");
+    let (_, expire) = shell.timer();
+    expire();
+    mac.read();
+    // A repetição não pede outra. O marco é a checagem seguinte, que já vê o Helper de volta.
+    mac.set(running());
+    shell.facade.reload();
+    until_helper(&shell, "Running");
+    shell.assert_no_timer();
 }
