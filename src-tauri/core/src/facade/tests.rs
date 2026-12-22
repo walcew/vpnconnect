@@ -2049,7 +2049,7 @@ fn the_code_the_gateway_asks_for_goes_to_the_helper() {
     let request = s.request.unwrap();
     assert_eq!(
         (request.title.as_str(), request.message.as_str(), request.cancel.as_str(), request.confirm.as_str()),
-        ("Enter the code from the gateway", format!("Signing in to alpha.\n{PROMPT}").as_str(), "Cancel", "Continue")
+        ("Enter the code from the gateway", format!("{PROMPT}\nSigning in to alpha.").as_str(), "Cancel", "Continue")
     );
 
     // O canal que reabre com o mesmo estado mantém o pedido.
@@ -2180,7 +2180,8 @@ fn an_untrusted_certificate_is_shown_whole_and_trusted_only_on_request() {
             "Trust and Connect",
         )
     );
-    let fingerprint = ["9F"; 32].join(":");
+    let line = ["9F"; 8].join(":");
+    let fingerprint = [line.as_str(); 4].join(":\n");
     assert_eq!(request.input, LoginInput::Certificate { label: "SHA-256 fingerprint".into(), fingerprint });
     assert!(trusted(&shell, "alpha").is_empty());
 
@@ -2261,7 +2262,7 @@ fn another_certificate_after_trusting_is_asked_again() {
     let second = shell.until_request();
     assert_ne!(second.id, first.id);
     let LoginInput::Certificate { fingerprint, .. } = second.input else { panic!("not a certificate") };
-    assert_eq!(fingerprint, ["BB"; 32].join(":"));
+    assert_eq!(fingerprint.replace('\n', ""), ["BB"; 32].join(":"));
     assert_eq!(trusted(&shell, "alpha"), [digest("aa")]);
 }
 

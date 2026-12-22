@@ -235,19 +235,25 @@ fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {
         }
         Asking::Code { profile_id, prompt, error, .. } => {
             let name = profiles.iter().find(|p| p.id == profile_id).map_or("this Profile", |p| &p.name);
-            let message = format!("Signing in to {name}.\n{prompt}");
+            // O texto do gateway primeiro: um nome comprido não o empurra para fora da vista.
+            let message = format!("{prompt}\nSigning in to {name}.");
             ("Enter the code from the gateway", message, error.map(str::to_string), code(), "Continue")
         }
         Asking::Certificate { profile_id, digest, .. } => {
             let profile = profiles.iter().find(|p| p.id == profile_id);
             let message = certificate_message(profile, digest);
-            let pairs: Vec<_> = digest.as_bytes().chunks(2).map(String::from_utf8_lossy).collect();
-            let fingerprint = pairs.join(":").to_uppercase();
-            let input = LoginInput::Certificate { label: "SHA-256 fingerprint".into(), fingerprint };
+            let input = LoginInput::Certificate { label: "SHA-256 fingerprint".into(), fingerprint: fingerprint(digest) };
             ("Trust this gateway’s certificate?", message, None, input, "Trust and Connect")
         }
     };
     LoginRequest { id, title: title.into(), message, error, input, cancel: "Cancel".into(), confirm: confirm.into() }
+}
+
+/// Em pares, oito por linha: a quebra automática cortaria um par ao meio, ruim de conferir.
+fn fingerprint(digest: &str) -> String {
+    let pairs: Vec<_> = digest.as_bytes().chunks(2).map(String::from_utf8_lossy).collect();
+    let lines: Vec<_> = pairs.chunks(8).map(|line| line.join(":")).collect();
+    lines.join(":\n").to_uppercase()
 }
 
 /// Quem já confia num certificado precisa saber que este é outro.
