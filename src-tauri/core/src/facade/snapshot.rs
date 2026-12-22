@@ -18,7 +18,7 @@ pub struct Snapshot {
     pub request: Option<LoginRequest>,
 }
 
-/// O que um login pede à pessoa, que a casca desenha numa sheet.
+/// O que um login pede à pessoa antes de seguir.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct LoginRequest {
     /// Volta em cada resposta: a de um pedido que já passou é ignorada.

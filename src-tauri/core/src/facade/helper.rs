@@ -54,7 +54,8 @@ impl Requests {
         let prepared = answers.clone();
         std::thread::spawn(move || {
             for (id, profile) in profiles {
-                let _ = prepared.send(Action::Prepared { id, result: credentials(&profile, &password) });
+                // As mesmas checagens da CLI e da GUI em Tauri. O OTP a fachada pede depois.
+                let _ = prepared.send(Action::Prepared { id, result: preconnect::resolve_credentials(&profile, &password) });
             }
         });
         let (queue, requests) = mpsc::channel();
@@ -124,11 +125,6 @@ impl Requests {
 /// Só um dos lados consegue: ou o `connect` sai, ou é cancelado.
 fn take(unsent: &AtomicU64, id: u64) -> bool {
     unsent.compare_exchange(id, 0, SeqCst, SeqCst).is_ok()
-}
-
-/// As mesmas checagens da CLI e da GUI em Tauri. O OTP a fachada pede depois.
-fn credentials(profile: &VpnProfile, password: &PasswordLookup) -> Result<Credentials, String> {
-    preconnect::resolve_credentials(profile, password)
 }
 
 /// O que um pedido precisa para falar com o Helper.
