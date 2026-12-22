@@ -1,17 +1,24 @@
 import SwiftUI
 import VPNConnectCore
 
-/// Os dados do Profile selecionado.
+/// O Profile selecionado: o estado e os dados dele.
 struct ProfilePanel: View {
+    let header: PanelHeader
     let section: InfoSection
+    let onPerform: (Command) -> Void
 
     var body: some View {
         Form {
-            Section(section.title) {
+            Section {
                 ForEach(section.fields, id: \.label) { field in
                     LabeledContent(field.label) {
                         Text(field.value).textSelection(.enabled)
                     }
+                }
+            } header: {
+                VStack(alignment: .leading, spacing: 18) {
+                    PanelHeaderView(header: header, onPerform: onPerform)
+                    Text(section.title)
                 }
             }
         }

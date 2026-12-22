@@ -5,13 +5,17 @@ import VPNConnectCore
 /// São desenhos do app, e não os logos das marcas.
 struct EngineTile: View {
     let engine: Engine
+    let connected: Bool
 
     var body: some View {
         EngineGlyph(engine: engine)
-            .fill(Color.primary.opacity(0.8), style: FillStyle(eoFill: true))
+            .fill(connected ? .white : Color.primary.opacity(0.8), style: FillStyle(eoFill: true))
             .frame(width: 18, height: 18)
             .frame(width: 28, height: 28)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(
+                connected ? AnyShapeStyle(Tone.connected.color) : AnyShapeStyle(.quaternary),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
     }
 }
 

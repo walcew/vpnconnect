@@ -25,11 +25,17 @@ private struct ProfileRowView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            EngineTile(engine: row.engine)
+            EngineTile(engine: row.engine, connected: row.status?.tone == .connected)
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.name).fontWeight(.medium)
                 // O `.secondary` fica em 3:1 de contraste sobre o material da barra, pouco para esta letra.
-                Text(row.host).font(.subheadline).foregroundStyle(Color.primary.opacity(0.7))
+                HStack(spacing: 5) {
+                    if let status = row.status {
+                        Circle().fill(status.tone.color).frame(width: 7, height: 7)
+                    }
+                    Text(row.status?.text ?? row.host).foregroundStyle(Color.primary.opacity(0.7))
+                }
+                .font(.subheadline)
             }
             .lineLimit(1)
             .truncationMode(.tail)
