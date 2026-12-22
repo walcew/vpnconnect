@@ -160,6 +160,7 @@ pub struct SessionPanel {
 pub struct Notice {
     pub title: String,
     pub text: String,
+    pub button: PanelButton,
 }
 
 /// Um texto que muda só com o passar do tempo, em Unix segundos. Em vez de um snapshot por minuto, a
@@ -443,6 +444,7 @@ fn session_panel(p: &VpnProfile, session: &Session) -> Option<SessionPanel> {
     let notice = up.full_tunnel.then(|| Notice {
         title: "Full tunnel: all of this Mac's traffic goes through the VPN".into(),
         text: "The organization behind the VPN can see all of it.".into(),
+        button: button("Choose Networks…", Command::EditProfile { profile_id: p.id.clone(), networks: true }),
     });
     Some(SessionPanel { notice, section: session_section(&up) })
 }

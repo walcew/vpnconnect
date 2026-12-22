@@ -559,3 +559,14 @@ fn edit_is_for_the_selected_profile() {
     let editor = shell.next().editor.unwrap();
     assert_eq!((editor.draft.name.as_str(), editor.networks), ("mike", false));
 }
+
+#[test]
+fn the_full_tunnel_notice_opens_the_networks_of_the_profile() {
+    let mut state = connected("alpha");
+    state["full_tunnel"] = json!(true);
+    let (shell, _helper) = Shell::with_helper(&[browser("alpha")], state);
+    let s = shell.until_title("Connected");
+    shell.facade.perform(session(&s).unwrap().notice.as_ref().unwrap().button.command.clone());
+    let editor = shell.next().editor.unwrap();
+    assert_eq!((editor.draft.name.as_str(), editor.networks, editor.notice.is_some()), ("alpha", true, true));
+}

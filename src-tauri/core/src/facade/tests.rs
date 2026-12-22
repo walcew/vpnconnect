@@ -529,6 +529,11 @@ fn a_full_tunnel_session_is_announced_in_the_panel() {
         Some(Notice {
             title: "Full tunnel: all of this Mac's traffic goes through the VPN".into(),
             text: "The organization behind the VPN can see all of it.".into(),
+            button: PanelButton {
+                label: "Choose Networks…".into(),
+                enabled: true,
+                command: Command::EditProfile { profile_id: "alpha".into(), networks: true },
+            },
         })
     );
     let fields = session_fields(&s);

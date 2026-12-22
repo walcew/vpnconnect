@@ -20,7 +20,7 @@ struct ProfilePanel: View {
                 VStack(alignment: .leading, spacing: 18) {
                     PanelHeaderView(header: header, onPerform: onPerform)
                     if let notice = session?.notice {
-                        NoticeBanner(notice: notice)
+                        NoticeBanner(notice: notice, onPerform: onPerform)
                     }
                     Text(first.title)
                 }
@@ -64,26 +64,32 @@ struct LiveText: View {
 
 private struct NoticeBanner: View {
     let notice: Notice
+    let onPerform: (Command) -> Void
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Color(nsColor: .systemOrange))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(notice.title).fontWeight(.semibold)
-                Text(notice.text).fontWeight(.regular)
+        HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color(nsColor: .systemOrange))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(notice.title).fontWeight(.semibold)
+                    Text(notice.text).fontWeight(.regular)
+                }
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .foregroundStyle(.primary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            Button(notice.button.label) { onPerform(notice.button.command) }
+                .disabled(!notice.button.enabled)
+                .fixedSize()
         }
         .font(.body)
         .padding(10)
         .background(Color(nsColor: .systemOrange).opacity(0.15), in: shape)
         .overlay(shape.strokeBorder(Color(nsColor: .systemOrange).opacity(0.6)))
-        .accessibilityElement(children: .combine)
     }
 }
 
