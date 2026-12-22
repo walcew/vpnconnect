@@ -1,0 +1,9 @@
+[package]
+name = "vpnconnect-fake-helper"
+version.workspace = true
+description = "Scripted fake Helper shared by the test suites; never part of a build"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = "1"

@@ -5194,6 +5194,7 @@ dependencies = [
  "tokio",
  "uuid",
  "vpnconnect-core",
+ "vpnconnect-fake-helper",
  "window-vibrancy",
 ]
 
@@ -5211,6 +5212,14 @@ dependencies = [
  "serde_json",
  "uniffi",
  "uuid",
+ "vpnconnect-fake-helper",
+]
+
+[[package]]
+name = "vpnconnect-fake-helper"
+version = "0.9.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

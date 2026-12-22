@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "core", "helper"]
+members = [".", "core", "fake-helper", "helper"]
 
 # Os crates saem sempre na mesma versão: a do app é a que ele espera do Helper.
 [workspace.package]
@@ -38,3 +38,4 @@ log = "0.4"
 [dev-dependencies]
 libc = "0.2"
 uuid = { version = "1", features = ["v4"] }
+vpnconnect-fake-helper = { path = "fake-helper" }

@@ -1,14 +1,15 @@
-//! Helper falso roteirizado para os testes de ponta a ponta da CLI.
+//! Helper falso roteirizado, dos testes de ponta a ponta da CLI e dos testes da fachada. Só entra
+//! como `dev-dependency`: não faz parte de nenhum build.
 //!
 //! Escuta no socket do diretório de teste e fala o protocolo v2 como o Helper real: cada
 //! conexão recebe primeiro o evento `state` com o estado atual e depois, a cada request, os
 //! quadros que o roteiro do teste devolver (a `response` e os eventos que vierem depois).
+//! Com [`FakeHelper::emit`] o teste muda o estado, e todas as conexões abertas recebem o evento.
 //! Os requests recebidos ficam registrados para o teste conferir.
 
-#![allow(dead_code)]
-
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +19,13 @@ type Script = dyn Fn(&Value) -> Vec<Value> + Send + Sync;
 
 pub struct FakeHelper {
     requests: Arc<Mutex<Vec<Value>>>,
+    live: Arc<Mutex<Live>>,
+}
+
+/// O estado atual e as conexões que já o receberam, sob o mesmo lock: nenhuma perde uma mudança.
+struct Live {
+    state: Value,
+    streams: Vec<UnixStream>,
 }
 
 impl FakeHelper {
@@ -25,13 +33,14 @@ impl FakeHelper {
     /// `{"state": "disconnected"}`). `script` responde a cada request com a lista de quadros.
     pub fn start(socket: &Path, state: Value, script: impl Fn(&Value) -> Vec<Value> + Send + Sync + 'static) -> Self {
         let listener = UnixListener::bind(socket).unwrap();
+        let live = Arc::new(Mutex::new(Live { state, streams: Vec::new() }));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let script: Arc<Script> = Arc::new(script);
-        let log = requests.clone();
+        let helper = Self { requests: requests.clone(), live: live.clone() };
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
-                let (state, script, log) = (state.clone(), script.clone(), log.clone());
+                let (live, script, log) = (live.clone(), script.clone(), requests.clone());
                 std::thread::spawn(move || {
                     let reader = BufReader::new(stream.try_clone().unwrap());
                     let mut greeted = false;
@@ -40,31 +49,54 @@ impl FakeHelper {
                         // Como o Helper real: o estado atual sai antes da primeira resposta.
                         if !greeted {
                             greeted = true;
-                            let _ = writeln!(stream, "{}", event(state_event(&state)));
+                            let mut live = live.lock().unwrap();
+                            write(&mut stream, &event(state_event(&live.state)));
+                            live.streams.push(stream.try_clone().unwrap());
                         }
                         log.lock().unwrap().push(request.clone());
                         for frame in script(&request) {
                             // `hang_up()` fecha a conexão, como um Helper que reinicia.
                             if frame.is_null() {
+                                let _ = stream.shutdown(Shutdown::Both);
                                 return;
                             }
-                            let _ = writeln!(stream, "{}", frame);
+                            if frame == current_state() {
+                                let live = live.lock().unwrap();
+                                write(&mut stream, &response(live.state.clone()));
+                                continue;
+                            }
+                            write(&mut stream, &frame);
                         }
                     }
                 });
             }
         });
-        Self { requests }
+        helper
     }
 
-    /// Helper que responde `status` com `state`, `version` com a versão e o resto com ok.
+    /// Helper que responde `status` com o estado atual, `version` com a versão e o resto com ok.
     pub fn with_state(socket: &Path, state: Value) -> Self {
-        let status = state.clone();
-        Self::start(socket, state, move |req| match req["cmd"].as_str() {
-            Some("status") => vec![response(status.clone())],
+        Self::start(socket, state, |req| match req["cmd"].as_str() {
+            Some("status") => vec![current_state()],
             Some("version") => vec![response(json!({"version": env!("CARGO_PKG_VERSION")}))],
             _ => vec![response(json!({}))],
         })
+    }
+
+    /// Muda o estado e manda o evento a todas as conexões abertas.
+    pub fn emit(&self, new: Value) {
+        let mut live = self.live.lock().unwrap();
+        for stream in &mut live.streams {
+            write(stream, &state(new.clone()));
+        }
+        live.state = new;
+    }
+
+    /// Fecha as conexões abertas, como um Helper que reinicia; quem reabrir recebe o estado atual.
+    pub fn drop_connections(&self) {
+        for stream in self.live.lock().unwrap().streams.drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 
     /// Helper sem sessão, na versão do app: `status` responde `disconnected` e o `connect`
@@ -98,6 +130,11 @@ impl FakeHelper {
         }
         panic!("no {cmd} request; got {:?}", self.commands());
     }
+}
+
+/// Um quadro numa escrita só, para o de outra thread não entrar no meio.
+fn write(stream: &mut UnixStream, frame: &Value) {
+    let _ = stream.write_all(format!("{frame}\n").as_bytes());
 }
 
 fn state_event(state: &Value) -> Value {
@@ -138,4 +175,10 @@ pub fn unauthorized() -> Value {
 /// Um quadro especial do roteiro: o Helper fecha esta conexão ao chegar nele.
 pub fn hang_up() -> Value {
     Value::Null
+}
+
+/// Um quadro especial do roteiro: a resposta com o estado atual, escrita sob o lock dele para não
+/// chegar depois de uma mudança mais nova.
+pub fn current_state() -> Value {
+    json!("current state")
 }

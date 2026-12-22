@@ -27,3 +27,6 @@ clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 # A ponte com as cascas nativas. Versão exata: os bindings gerados conferem a da biblioteca.
 uniffi = { version = "=0.31.0", default-features = false }
+
+[dev-dependencies]
+vpnconnect-fake-helper = { path = "../fake-helper" }

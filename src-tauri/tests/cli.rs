@@ -3,13 +3,11 @@
 //! e o socket do Helper pelos de um diretório temporário, diante de um Helper falso. Confere
 //! stdout, stderr, código de saída e os requests que chegaram ao socket.
 
-mod fake_helper;
-
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use fake_helper::{event, hang_up, refusal, response, state, unauthorized, FakeHelper};
 use serde_json::{json, Value};
+use vpnconnect_fake_helper::{event, hang_up, refusal, response, state, unauthorized, FakeHelper};
 
 const BIN: &str = env!("CARGO_BIN_EXE_vpnconnect");
 
