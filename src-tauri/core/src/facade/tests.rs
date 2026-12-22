@@ -2116,8 +2116,8 @@ fn cancel_on_the_code_cancels_the_login() {
 
 #[test]
 fn the_code_request_ends_with_the_login_or_with_an_answer_from_elsewhere() {
-    // A CLI respondeu (`vpnconnect otp`), o login falhou, outra Sessão começou.
-    for state in [connecting("alpha"), failed("Login failed: wrong code"), connected("alpha"), waiting_otp("mike", "Code?")] {
+    // A CLI respondeu (`vpnconnect otp`), o login falhou, a Sessão subiu.
+    for state in [connecting("alpha"), failed("Login failed: wrong code"), connected("alpha")] {
         let (shell, helper) = asked_for_a_code(accepts_the_code());
         shell.until_request();
         helper.emit(state);
@@ -2132,12 +2132,40 @@ fn the_code_request_ends_with_the_login_or_with_an_answer_from_elsewhere() {
 }
 
 #[test]
-fn the_code_of_a_login_started_elsewhere_is_left_to_where_it_started() {
-    let (shell, _helper) = Shell::with_helper(&[browser("alpha")], waiting_otp("alpha", PROMPT));
-    let s = shell.until_title("Connecting…");
-    assert_eq!((&s.request, status(&s, "alpha")), (&None, Some(("Waiting for code…", Tone::Busy))));
-    assert_eq!(header(&s).subtitle, "alpha.example is waiting for a code. Enter it where this login was started.");
-    assert_eq!(face(&s).2, ["Cancel"]);
+fn the_code_of_a_login_the_window_did_not_start_is_asked_here_too() {
+    // A CLI conectou, ou o app reabriu no meio do login.
+    let dir = home(&[browser("alpha")]);
+    let helper = FakeHelper::start(&dir.join("helper.sock"), waiting_otp("alpha", PROMPT), |r| match r["cmd"].as_str() {
+        Some("otp") => accepts_the_code(),
+        _ => vec![current_state()],
+    });
+    let shell = Shell::open_in(dir);
+    let s = shell.until("a request", |s| s.request.is_some());
+    assert_eq!(header(&s).subtitle, "alpha.example is waiting for a code.");
+    let request = s.request.unwrap();
+    assert_eq!(request.message, format!("{PROMPT}\nSigning in to alpha."));
+
+    shell.facade.submit_code(request.id, "9876".into());
+    wait_for_requests(&helper, "otp", 1);
+    assert_eq!(codes(&helper), ["9876"]);
+}
+
+#[test]
+fn a_cancel_the_helper_refused_brings_the_code_back_with_the_reason() {
+    let dir = home(&[browser("alpha")]);
+    let helper = FakeHelper::start(&dir.join("helper.sock"), waiting_otp("alpha", PROMPT), |r| match r["cmd"].as_str() {
+        Some("disconnect") => vec![refusal("Not now")],
+        _ => vec![current_state()],
+    });
+    let shell = Shell::open_in(dir);
+    let first = shell.until_request().id;
+    shell.facade.cancel_request(first);
+    // Com o Disconnect pendente não há o que responder.
+    assert_eq!(shell.next().request, None);
+    let again = shell.until_request();
+    assert_eq!(again.error.as_deref(), Some("Couldn’t disconnect: Not now"));
+    assert_ne!(again.id, first);
+    wait_for_requests(&helper, "disconnect", 1);
 }
 
 /// Um sha256 de mentira: o byte repetido.
@@ -2369,7 +2397,7 @@ fn each_request_asks_the_shell_to_show_the_window_once() {
 }
 
 #[test]
-fn every_kind_of_request_shows_the_window_and_a_login_from_elsewhere_does_not() {
+fn every_kind_of_request_shows_the_window_and_so_does_the_code_of_a_login_from_elsewhere() {
     let (shell, _helper) = with_otp_profile(idle());
     shell.next();
     shell.connect("mike");
@@ -2381,6 +2409,6 @@ fn every_kind_of_request_shows_the_window_and_a_login_from_elsewhere_does_not() 
     assert_eq!(shell.raised(), 1);
 
     let (shell, _helper) = Shell::with_helper(&[browser("alpha")], waiting_otp("alpha", PROMPT));
-    shell.until_title("Connecting…");
-    assert_eq!(shell.raised(), 0);
+    shell.until_request();
+    assert_eq!(shell.raised(), 1);
 }

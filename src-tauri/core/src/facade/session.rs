@@ -266,9 +266,10 @@ impl Session {
         if let Some(attempt) = self.attempt.as_ref().filter(|a| a.asks_otp()) {
             return Some(Asking::Otp(attempt.id, &attempt.to));
         }
+        let disconnecting = self.pending.as_ref().is_some_and(|p| p.kind == RequestKind::Disconnect);
         match (&self.code, &self.helper) {
-            // O código de um login de outro cliente fica com ele: a CLI já o pede no terminal.
-            (Some(code), ConnectionState::WaitingOtp { profile_id, prompt }) if !code.sent && self.is_own(profile_id) => {
+            // De qualquer cliente: a CLI não pergunta o código no terminal (ADR 0005).
+            (Some(code), ConnectionState::WaitingOtp { profile_id, prompt }) if !code.sent && !disconnecting => {
                 Some(Asking::Code { id: code.id, profile_id, prompt, error: code.error.as_deref() })
             }
             _ => {
@@ -277,11 +278,6 @@ impl Session {
                 Some(Asking::Certificate { id: cert.id, profile_id: &end.profile_id, digest: &cert.digest })
             }
         }
-    }
-
-    /// O login em curso deste Profile é o que esta janela pediu.
-    pub fn is_own(&self, profile_id: &str) -> bool {
-        self.own.as_ref().is_some_and(|own| own.profile_id == profile_id)
     }
 
     /// A resposta ao pedido `id`, já conferida; a de um pedido que passou não faz nada.
@@ -437,6 +433,11 @@ impl Session {
             // A Sessão continua: a troca para aqui.
             (RequestKind::Disconnect, Err(reason)) => {
                 let asked_on = self.attempt.take().map_or_else(|| p.profile_id.clone(), |a| a.to.id);
+                // O login continua esperando o código: a sheet volta, com o motivo.
+                if let Some(code) = &mut self.code {
+                    self.last_request += 1;
+                    *code = CodeAsk { id: self.last_request, sent: false, error: Some(format!("Couldn’t disconnect: {reason}")) };
+                }
                 self.disconnect_error = Some(DisconnectError { asked_on, owner: p.profile_id, reason });
             }
         }

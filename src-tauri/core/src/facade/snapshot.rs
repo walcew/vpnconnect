@@ -344,11 +344,7 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
                     ("Waiting for sign-in", subtitle)
                 }
                 Status::WaitingApproval => ("Waiting for approval on your phone", format!("Approve the FortiToken push to sign in to {}.", p.name)),
-                Status::WaitingCode => {
-                    let waiting = format!("{} is waiting for a code.", p.host);
-                    let elsewhere = || format!("{waiting} Enter it where this login was started.");
-                    ("Connecting…", if session.is_own(&p.id) { waiting } else { elsewhere() })
-                }
+                Status::WaitingCode => ("Connecting…", format!("{} is waiting for a code.", p.host)),
                 Status::Connected(up) => {
                     let since = TimeText::Since { at: up.since.timestamp() };
                     subtitle_time = Some(since);
