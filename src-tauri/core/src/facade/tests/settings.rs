@@ -4,6 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 use crate::helper_installer::{AdminError, HelperStatus};
+use vpnconnect_fake_helper::{change_to, hang_up, refusal};
 
 fn dns(s: &Snapshot) -> (bool, Option<&str>) {
     (s.settings.dns_fallback.on, s.settings.dns_fallback.error.as_deref())
@@ -459,4 +460,67 @@ fn an_enormous_name_of_the_session_owner_does_not_stretch_the_notice() {
     let s = shell.until("mike", |s| s.title == "mike");
     let text = notice(&s).expect("a notice").1;
     assert!(text.len() < 300 && text.contains('…'), "{text}");
+}
+
+#[test]
+fn a_session_the_window_does_not_list_is_disconnected_from_the_notice() {
+    // Excluído por fora (a 0.9.0 deixava), ou um profiles.json que não dá para ler.
+    for unreadable in [false, true] {
+        let dir = home(&[browser("alpha")]);
+        if unreadable {
+            std::fs::write(dir.join("profiles.json"), "{").unwrap();
+        }
+        let refused = std::sync::atomic::AtomicBool::new(true);
+        let helper = FakeHelper::start(&dir.join("helper.sock"), connected("gone"), move |req| match req["cmd"].as_str() {
+            Some("status") => vec![current_state()],
+            Some("disconnect") if refused.swap(false, std::sync::atomic::Ordering::SeqCst) => vec![refusal("busy")],
+            Some("disconnect") => vec![change_to(idle()), response(json!({}))],
+            _ => vec![response(json!({}))],
+        });
+        let (shell, _mac) = open_on(dir, outdated());
+        let disconnect = |s: &Snapshot| s.helper_notice.as_ref().is_some_and(|n| n.button.command == Command::Disconnect && n.button.enabled);
+        let s = shell.until("the way out", disconnect);
+        let (title, text, label, _) = notice(&s).unwrap();
+        assert_eq!((title, label), ("The Helper is out of date", "Disconnect"));
+        assert!(text.ends_with("\nDisconnect the session before changing the Helper."), "{text}");
+
+        // Recusado, o motivo aparece no próprio aviso: não há painel desse Profile.
+        shell.facade.perform(Command::Disconnect);
+        shell.until("the reason", |s| disconnect(s) && notice(s).unwrap().1.contains("\nCouldn’t disconnect: busy"));
+
+        shell.facade.perform(Command::Disconnect);
+        shell.until("the update", |s| notice(s).is_some_and(|n| (n.2, n.3) == ("Update Helper…", true)));
+        assert_eq!(helper.commands().iter().filter(|c| *c == "disconnect").count(), 2);
+    }
+}
+
+#[test]
+fn a_helper_that_stopped_answering_can_be_replaced_even_with_a_session_known() {
+    let dir = home(&[browser("alpha"), browser("mike")]);
+    // Travado: o canal segue aberto com a Sessão, e as perguntas novas ficam sem resposta.
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let helper = FakeHelper::start(&dir.join("helper.sock"), connected("alpha"), move |req| match req["cmd"].as_str() {
+        Some("status") if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 => vec![hang_up()],
+        Some("status") => vec![current_state()],
+        _ => vec![response(json!({}))],
+    });
+    let (shell, mac) = open_on(dir, stopped());
+    wait_for_requests(&helper, "status", 1);
+    let s = shell.until("the session", |s| header(s).title == "Connected");
+    let h = &s.settings.helper;
+    assert_eq!((labels(&h.buttons), h.hint.as_deref()), (vec![("Reinstall…", true), ("Uninstall…", true)], None));
+
+    let s = select(&shell, "mike");
+    let (_, text, label, enabled) = notice(&s).expect("a notice");
+    assert_eq!((label, enabled), ("Reinstall Helper…", true));
+    assert!(!text.contains("Disconnect"), "{text}");
+
+    perform(&shell, Command::InstallHelper);
+    mac.answer(Ok(()), stopped());
+    shell.until("the install to end", |s| s.settings.helper.progress.is_none());
+    assert!(perform(&shell, Command::AskUninstallHelper).settings.helper.confirmation.is_some());
+    perform(&shell, Command::UninstallHelper);
+    mac.answer(Ok(()), missing());
+    until_helper(&shell, "Not installed");
+    assert_eq!(mac.calls(), ["install", "uninstall"]);
 }

@@ -75,6 +75,14 @@ enum Health<'a> {
     Missing,
 }
 
+/// A Sessão ou o login no ar, para o aviso dizer o que fazer com eles.
+pub(super) enum Holder<'a> {
+    /// Um Profile da lista, que tem o Disconnect dele.
+    Listed(&'a str),
+    /// Excluído por fora, ou a lista não foi lida: só o aviso pode oferecer o Disconnect.
+    Unlisted { leaving: bool, error: Option<&'a str> },
+}
+
 /// Os números da versão, sem o sufixo de pré-release.
 fn release(version: &str) -> Vec<u64> {
     let core = version.split('-').next().unwrap_or_default();
@@ -137,6 +145,12 @@ impl Settings {
         self.job.is_some() || !matches!(self.health(), Health::Unknown | Health::Running(_))
     }
 
+    /// A Sessão no ar impede trocar o Helper, a não ser que ele não responda: aí trocá-lo é a única saída,
+    /// e a instalação ainda pergunta a ele antes.
+    pub fn locked(&self, in_session: bool) -> bool {
+        in_session && !matches!(self.health(), Health::Stopped)
+    }
+
     /// Começa a instalação ou a remoção, se não há outra; quem chama já conferiu a Sessão.
     pub fn start(&mut self, job: HelperJob) -> bool {
         if self.job.is_some() {
@@ -168,7 +182,7 @@ impl Settings {
 
     /// Uma Sessão que começou, ou um Helper que sumiu, fecha a pergunta: ela não volta sozinha.
     pub fn watch_confirmation(&mut self, in_session: bool) {
-        self.confirming &= !in_session && self.removable();
+        self.confirming &= !self.locked(in_session) && self.removable();
     }
 
     /// O estado conferido e, no fim de uma instalação ou remoção, como ela terminou.
@@ -182,8 +196,8 @@ impl Settings {
         self.helper = Some(status);
     }
 
-    /// O aviso do painel; `owner` é o Profile da Sessão no ar, que impede trocar o Helper.
-    pub fn notice(&self, owner: Option<&str>) -> Option<Notice> {
+    /// O aviso do painel; `holder` é a Sessão no ar.
+    pub fn notice(&self, holder: Option<Holder>) -> Option<Notice> {
         let dialog = "Type your administrator password in the system dialog.";
         let versions = |v: &str| format!("Installed {v}, this app includes {APP}.");
         let (title, mut text, label) = match (self.job, self.health()) {
@@ -210,23 +224,35 @@ impl Settings {
                 "Install Helper…",
             ),
         };
-        if let Some(owner) = owner {
-            text = format!("{text}\nDisconnect {} before changing the Helper.", shortened(owner));
+        let mut button = PanelButton {
+            label: label.into(),
+            enabled: self.job.is_none(),
+            command: Command::InstallHelper,
+        };
+        match holder.filter(|_| self.locked(true)) {
+            Some(Holder::Listed(owner)) => {
+                button.enabled = false;
+                text = format!("{text}\nDisconnect {} before changing the Helper.", shortened(owner));
+            }
+            Some(Holder::Unlisted { leaving, error }) => {
+                button = PanelButton { label: "Disconnect".into(), enabled: !leaving, command: Command::Disconnect };
+                text = format!("{text}\nDisconnect the session before changing the Helper.");
+                if let Some(error) = error {
+                    text = format!("{text}\nCouldn’t disconnect: {}", shortened(error));
+                }
+            }
+            None => {}
         }
         if let Some(error) = &self.helper_error {
             let short = shortened(error);
             let more = if short == *error { "" } else { "\nOpen Settings to read the whole message." };
             text = format!("{text}\n{short}{more}");
         }
-        let button = PanelButton {
-            label: label.into(),
-            enabled: self.job.is_none() && owner.is_none(),
-            command: Command::InstallHelper,
-        };
         Some(Notice { title: title.into(), text, button })
     }
 
     fn helper_panel(&self, in_session: bool) -> HelperPanel {
+        let locked = self.locked(in_session);
         let health = self.health();
         let (tone, state, detail, action) = match health {
             Health::Unknown => (Tone::Off, "Checking…", None, None),
@@ -240,7 +266,7 @@ impl Settings {
             Health::Stopped => (Tone::Failed, "Installed, but not running", Some("Reinstalling usually fixes it".into()), Some("Reinstall…")),
             Health::Missing => (Tone::Off, "Not installed", Some("VPN Connect can’t connect without it".into()), Some("Install…")),
         };
-        let button = |label: &str, command| PanelButton { label: label.into(), enabled: self.job.is_none() && !in_session, command };
+        let button = |label: &str, command| PanelButton { label: label.into(), enabled: self.job.is_none() && !locked, command };
         let mut buttons: Vec<_> = action.map(|label| button(label, Command::InstallHelper)).into_iter().collect();
         if !matches!(health, Health::Unknown | Health::Missing) {
             buttons.push(button("Uninstall…", Command::AskUninstallHelper));
@@ -256,7 +282,7 @@ impl Settings {
             buttons,
             attention: !matches!(health, Health::Unknown | Health::Running(_)),
             progress: self.job.map(|job| job.progress().into()),
-            hint: (in_session && action.is_some() && self.job.is_none()).then(|| "Disconnect to change the Helper.".into()),
+            hint: (locked && action.is_some() && self.job.is_none()).then(|| "Disconnect to change the Helper.".into()),
             error: self.helper_error.clone(),
             confirmation: self.confirming.then(|| Confirmation {
                 title: "Uninstall the Helper?".into(),

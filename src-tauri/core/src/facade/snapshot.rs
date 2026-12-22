@@ -4,7 +4,7 @@ use chrono::{DateTime, Local};
 
 use super::editor::{Editor, ProfileEditor};
 use super::session::{Asking, Session, Status, Up};
-use super::settings::{Settings, SettingsPanel};
+use super::settings::{Holder, Settings, SettingsPanel};
 use crate::models::{is_web_url, AuthType, Engine, VpnProfile};
 
 /// Tudo o que a janela desenha.
@@ -235,7 +235,13 @@ pub(super) fn snapshot(
     let edit = Command::EditProfile { profile_id: selected.map(|p| p.id.clone()).unwrap_or_default(), focus_networks: false };
     let blocked = settings.blocks_connect();
     let holder = session.holder();
-    let owner = holder.map(|id| list.iter().find(|p| p.id == id).map_or("the other Profile", |p| &p.name));
+    let held_by = holder.map(|id| match list.iter().find(|p| p.id == id) {
+        Some(p) => Holder::Listed(&p.name),
+        None => Holder::Unlisted {
+            leaving: session.live().is_some_and(|(_, status)| matches!(status, Status::Disconnecting)),
+            error: session.disconnect_error().filter(|e| e.owner == id).map(|e| e.reason.as_str()),
+        },
+    });
     let panel = match (selected, profiles) {
         (Some(p), _) => {
             let header = header(p, list, session, push_hint == Some(p.id.as_str()), blocked);
@@ -262,7 +268,7 @@ pub(super) fn snapshot(
         selected_id: selected.map(|p| p.id.clone()),
         panel,
         new_profile,
-        helper_notice: settings.notice(owner).filter(|_| explains),
+        helper_notice: settings.notice(held_by).filter(|_| explains),
         settings: settings.view(holder.is_some()),
         edit: PanelButton { enabled: sheet_opens && selected.is_some(), ..button("Edit", edit) },
     }

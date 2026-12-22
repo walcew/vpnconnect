@@ -388,18 +388,18 @@ impl State {
             }
             Action::Perform(Command::SetDnsFallback { on }) => self.settings.set_dns_fallback(on),
             Action::Perform(Command::InstallHelper) => {
-                if self.session.holder().is_none() && self.settings.start(HelperJob::Install) {
+                if !self.helper_locked() && self.settings.start(HelperJob::Install) {
                     self.helper.change_helper(HelperJob::Install);
                 }
             }
             Action::Perform(Command::AskUninstallHelper) => {
-                if self.session.holder().is_none() {
+                if !self.helper_locked() {
                     self.settings.ask_uninstall();
                 }
             }
             Action::Perform(Command::CancelUninstallHelper) => self.settings.cancel_uninstall(),
             Action::Perform(Command::UninstallHelper) => {
-                if self.session.holder().is_none() && self.settings.confirm_uninstall() {
+                if !self.helper_locked() && self.settings.confirm_uninstall() {
                     self.helper.change_helper(HelperJob::Uninstall);
                 }
             }
@@ -562,6 +562,10 @@ impl State {
             self.session.drop_request();
         }
         cancelled
+    }
+
+    fn helper_locked(&self) -> bool {
+        self.settings.locked(self.session.holder().is_some())
     }
 
     fn connect(&mut self, profile_id: &str) {
