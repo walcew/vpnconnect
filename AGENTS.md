@@ -7,7 +7,7 @@ Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login
 A GUI vai deixar o Tauri e virar uma casca SwiftUI nativa ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)). Enquanto a casca não substitui a GUI publicada:
 
 - `src/` (React) e a camada Tauri recebem só correções. Tela nova ou redesenho nasce na casca SwiftUI.
-- Regra nova vai para um módulo Rust sem dependência do Tauri, como `profile_store` e `helper_client`, para servir à CLI, à GUI atual e à casca.
+- Regra nova vai para o crate `vpnconnect-core` (`src-tauri/core`), sem dependência do Tauri, para servir à CLI, à GUI atual e à casca.
 
 ## Portabilidade
 
@@ -48,6 +48,7 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 - Toolchain: rustup. Rode com `PATH=$HOME/.cargo/bin:$PATH`; o cargo do Homebrew quebra o `tauri-build`.
 - Testes: `cd src-tauri && cargo test --workspace`. Os e2e da CLI rodam o executável de debug com `VPNCONNECT_TEST_HOME` (só vale em debug) diante de um Helper falso.
 - Build do front: `npm run build` na raiz. O `prebuild` compila o Helper.
+- Casca SwiftUI: `macos/build.sh debug` (ou `release`) gera os bindings e monta `macos/.build/app/debug/VPN Connect.app`. Para abri-la com Profiles fictícios, crie-os com a CLI do próprio bundle e rode `Contents/MacOS/vpnconnect` com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ela abre os seus Profiles.
 - Num build limpo, rode `cd src-tauri && cargo build --release -p vpnconnect-helper` antes do `cargo test` ou do `cargo build`: o `tauri.conf.json` empacota `target/release/vpnconnect-helper` e o `tauri-build` falha sem ele.
 
 ## Idioma
@@ -57,7 +58,7 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 
 ## Contribuição
 
-- Trabalhe numa branch e abra um PR para a `main`. O CI compila o front e roda `cargo test --workspace`; os dois precisam passar.
+- Trabalhe numa branch e abra um PR para a `main`. O CI compila o front e a casca e roda `cargo test --workspace`; tudo precisa passar.
 - Um PR trata de um assunto só. Comportamento novo ou corrigido leva teste.
 - Commit: prefixo Conventional Commits e título em PT-BR no presente, com até 72 caracteres (`feat: Adiciona login por senha com OTP no Check Point`). No corpo, um item `-` por mudança.
 - Decisão que muda a arquitetura entra como ADR em `docs/adr/`, no mesmo PR.

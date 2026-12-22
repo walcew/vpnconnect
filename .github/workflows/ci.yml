@@ -40,3 +40,10 @@ jobs:
       - name: Test Rust workspace
         run: cargo test --workspace
         working-directory: src-tauri
+
+      # Com as Command Line Tools, como em quem contribui sem o Xcode: as macros do SwiftUI que só
+      # ele compila quebram aqui.
+      - name: Build native shell
+        run: macos/build.sh debug
+        env:
+          DEVELOPER_DIR: /Library/Developer/CommandLineTools

@@ -1,6 +1,6 @@
 # A GUI passa a ser uma casca nativa sobre o Rust, em SwiftUI no macOS
 
-**Status:** aceito em 2026-12-22, migração ainda não iniciada. Até ela terminar, a GUI publicada é a de Tauri e React em `src/`.
+**Status:** aceito em 2026-12-22, migração em andamento. Até ela terminar, a GUI publicada é a de Tauri e React em `src/`.
 
 A janela desenha os próprios controles em HTML sobre uma webview. Foco, teclado, acessibilidade, menus e materiais do macOS precisam ser imitados um a um. Decidimos que **cada sistema tem a sua casca nativa** sobre o mesmo Rust. A primeira, e a única por enquanto, é a do macOS: **SwiftUI**, com AppKit onde o SwiftUI não chega, no **macOS 13 ou mais novo**. O mesmo cliente deve chegar depois ao Windows e ao Linux, e as fronteiras já são desenhadas para isso.
 
