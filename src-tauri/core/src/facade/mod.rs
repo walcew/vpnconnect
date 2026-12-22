@@ -1,0 +1,219 @@
+//! A fachada da ponte (ADR 0006): o que uma casca nativa enxerga do Rust. A casca cria a
+//! [`Facade`] com um observador, desenha cada [`Snapshot`] que chega nele e devolve ações. Nada
+//! aqui é de um toolkit, e todo texto já vem pronto.
+
+mod helper;
+mod session;
+mod snapshot;
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
+
+use crate::models::{ConnectionState, VpnProfile};
+use crate::profile_store::ProfileStore;
+use crate::settings_store::SettingsStore;
+use crate::{cli, helper_client, keychain};
+use helper::{Requester, Requests};
+use session::Session;
+pub use snapshot::*;
+
+/// Quem desenha. É chamado sempre da mesma thread do Rust, nunca a da casca, que leva o snapshot
+/// para a thread dela.
+#[uniffi::export(callback_interface)]
+pub trait FacadeObserver: Send {
+    fn on_snapshot(&self, snapshot: Snapshot);
+}
+
+/// O que muda o estado: as ações da casca e o que o Helper conta.
+enum Action {
+    SelectProfile(String),
+    Reload,
+    Perform(Command),
+    /// Um estado do canal de eventos do Helper.
+    HelperState(ConnectionState),
+    /// O fim do pedido `id` ao Helper.
+    Answer { id: u64, result: Result<(), String> },
+}
+
+/// Onde a fachada lê os dados do usuário e com que Helper fala. Os testes trocam tudo por um
+/// diretório próprio.
+struct Home {
+    profiles: Result<ProfileStore, String>,
+    settings: Result<SettingsStore, String>,
+    password: Password,
+    socket: PathBuf,
+}
+
+/// Busca a senha de um Profile, pelo id.
+type Password = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>;
+
+/// As ações voltam na hora: quem as aplica é a thread da fachada, dona do estado. O que bloqueia (o
+/// Keychain, o socket do Helper) roda em outras duas, que devolvem o resultado como ação.
+///
+/// A casca cria uma só e fica com ela o tempo todo: as threads vivem até o processo sair, porque a
+/// que ouve o Helper não tem como ser interrompida.
+#[derive(uniffi::Object)]
+pub struct Facade {
+    actions: Sender<Action>,
+}
+
+#[uniffi::export]
+impl Facade {
+    /// Abre os Profiles deste usuário; o primeiro snapshot chega em seguida ao observador.
+    #[uniffi::constructor]
+    pub fn new(observer: Box<dyn FacadeObserver>) -> Arc<Self> {
+        let home = Home {
+            profiles: ProfileStore::new(),
+            settings: SettingsStore::new(),
+            password: Box::new(keychain::get_password),
+            socket: helper_client::socket_path(),
+        };
+        Self::start(home, observer)
+    }
+
+    pub fn select_profile(&self, id: String) {
+        let _ = self.actions.send(Action::SelectProfile(id));
+    }
+
+    /// Aciona um botão do snapshot. O que não cabe mais no estado atual é ignorado.
+    pub fn perform(&self, command: Command) {
+        let _ = self.actions.send(Action::Perform(command));
+    }
+
+    /// Relê os Profiles, que a CLI também grava.
+    pub fn reload(&self) {
+        let _ = self.actions.send(Action::Reload);
+    }
+}
+
+impl Facade {
+    fn start(home: Home, observer: Box<dyn FacadeObserver>) -> Arc<Self> {
+        let (actions, inbox) = mpsc::channel();
+        let events = actions.clone();
+        let socket = home.socket.clone();
+        let answers = actions.clone();
+        std::thread::spawn(move || {
+            let mut state = State::new(home, answers);
+            let mut shown = state.snapshot();
+            observer.on_snapshot(shown.clone());
+            helper::listen(socket, events);
+            for action in inbox {
+                let from_helper = matches!(action, Action::HelperState(_) | Action::Answer { .. });
+                state.apply(action);
+                let snapshot = state.snapshot();
+                // O estado repetido do Helper não é uma transição. Já a ação da casca sempre tem
+                // resposta: é por ela que a lista volta ao que o snapshot diz.
+                if from_helper && snapshot == shown {
+                    continue;
+                }
+                shown = snapshot;
+                observer.on_snapshot(shown.clone());
+            }
+        });
+        Arc::new(Self { actions })
+    }
+}
+
+/// O estado, só da thread da fachada: ela aplica uma ação por vez, na ordem em que chegam.
+struct State {
+    store: Result<ProfileStore, String>,
+    profiles: Result<Vec<VpnProfile>, String>,
+    selected_id: Option<String>,
+    /// A seleção inicial já foi decidida, pelo primeiro estado do Helper ou pelo usuário.
+    settled: bool,
+    session: Session,
+    helper: Requests,
+}
+
+impl State {
+    fn new(home: Home, answers: Sender<Action>) -> Self {
+        let mut state = Self {
+            helper: Requests::start(Requester { settings: home.settings, password: home.password, socket: home.socket }, answers),
+            store: home.profiles,
+            profiles: Ok(Vec::new()),
+            selected_id: None,
+            settled: false,
+            session: Session::new(),
+        };
+        state.reload();
+        state
+    }
+
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::SelectProfile(id) => {
+                // Clicar na linha que já é a selecionada não escolhe nada. E a clicada pode ter sumido
+                // numa releitura: fica a seleção de antes.
+                if self.selected_id.as_ref() != Some(&id) && self.has(&id) {
+                    self.selected_id = Some(id);
+                    self.settled = true;
+                }
+            }
+            Action::Reload => self.reload(),
+            Action::Perform(Command::Connect { profile_id }) => self.connect(&profile_id),
+            Action::Perform(Command::Disconnect) => {
+                if let Some(id) = self.session.disconnect() {
+                    self.helper.disconnect(id);
+                }
+            }
+            Action::HelperState(state) => {
+                self.session.on_state(state);
+                // A Sessão pode ser de um Profile que a CLI acabou de criar.
+                self.reload();
+                if !std::mem::replace(&mut self.settled, true) {
+                    let owner = self.session.status().map(|(id, _)| id.to_string());
+                    self.selected_id = owner.filter(|id| self.has(id)).or(self.selected_id.take());
+                }
+            }
+            Action::Answer { id, result } => self.session.on_answer(id, result),
+        }
+    }
+
+    fn connect(&mut self, profile_id: &str) {
+        self.settled = true;
+        // O Profile como está gravado agora, que a CLI pode ter mudado.
+        self.reload();
+        let Some(profile) = self.list().iter().find(|p| p.id == profile_id).cloned() else { return };
+        if let Some(id) = self.session.connect(profile_id) {
+            self.helper.connect(id, profile);
+        }
+    }
+
+    fn reload(&mut self) {
+        self.profiles = self.store.as_ref().map_err(Clone::clone).and_then(ProfileStore::get_all);
+        // Uma leitura que falhou não diz que o Profile sumiu.
+        if self.profiles.is_ok() && !self.selected_id.as_ref().is_some_and(|id| self.has(id)) {
+            self.selected_id = self.list().first().map(|p| p.id.clone());
+        }
+    }
+
+    fn list(&self) -> &[VpnProfile] {
+        self.profiles.as_deref().unwrap_or_default()
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.list().iter().any(|p| p.id == id)
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        snapshot::snapshot(self.profiles.as_deref(), self.selected_id.as_deref(), &self.session)
+    }
+}
+
+/// O executável foi chamado como CLI. A casca pergunta antes de criar a aplicação (ADR 0003).
+#[uniffi::export]
+pub fn wants_cli() -> bool {
+    cli::wants_cli()
+}
+
+/// Roda a CLI e encerra o processo com o código de saída dela.
+#[uniffi::export]
+pub fn run_cli() {
+    // O pânico (stdout fechada no meio da saída, por exemplo) já se explicou na stderr. Sai com 101
+    // como num executável Rust; atravessando a ponte, derrubaria o processo com um crash report.
+    let code = std::panic::catch_unwind(cli::main).unwrap_or(101);
+    std::process::exit(code.into())
+}

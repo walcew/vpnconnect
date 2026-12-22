@@ -40,6 +40,11 @@ impl SettingsStore {
         })
     }
 
+    #[cfg(test)]
+    pub fn with_path(settings_path: PathBuf) -> Self {
+        Self { settings_path }
+    }
+
     pub fn get(&self) -> Result<AppSettings, String> {
         if !self.settings_path.exists() {
             return Ok(AppSettings::default());

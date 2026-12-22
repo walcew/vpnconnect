@@ -143,6 +143,18 @@ pub enum ConnectionState {
 pub const FULL_TUNNEL_NOTICE: &str = "Full tunnel: all traffic goes through the VPN";
 
 impl ConnectionState {
+    /// O Profile da Sessão ou do login em curso.
+    pub fn profile_id(&self) -> Option<&str> {
+        match self {
+            Self::Connecting { profile_id, .. }
+            | Self::WaitingSaml { profile_id, .. }
+            | Self::WaitingPush { profile_id }
+            | Self::WaitingOtp { profile_id, .. }
+            | Self::Connected { profile_id, .. } => Some(profile_id),
+            Self::Disconnected | Self::Disconnecting | Self::Error { .. } => None,
+        }
+    }
+
     pub fn is_full_tunnel(&self) -> bool {
         matches!(self, ConnectionState::Connected { full_tunnel: true, .. })
     }
