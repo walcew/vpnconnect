@@ -236,6 +236,11 @@ impl Session {
         Some((self.helper.profile_id()?, status))
     }
 
+    /// O Profile tem a Sessão, ou o Connect que espera para começá-la.
+    pub fn uses(&self, profile_id: &str) -> bool {
+        self.live().is_some_and(|(owner, _)| owner == profile_id) || self.waiting().is_some_and(|to| to.id == profile_id)
+    }
+
     /// O endereço a abrir sozinho agora: o do login desta janela, uma vez cada.
     pub fn take_url_to_open(&mut self) -> Option<String> {
         let ConnectionState::WaitingSaml { profile_id, url } = &self.helper else { return None };

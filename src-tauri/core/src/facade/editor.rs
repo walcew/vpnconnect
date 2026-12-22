@@ -1,0 +1,319 @@
+//! A sheet de Profile: os campos que ela mostra, o rascunho que a casca guarda e o que sai dele para
+//! o arquivo.
+
+use crate::models::{AuthType, Engine, VpnProfile};
+use crate::profile_store::ProfileStore;
+
+use super::snapshot::{browser_label, engine_label, fingerprint};
+
+/// O que a pessoa digita, do jeito que está nos campos. Fica na casca até o Save. A senha vai à parte,
+/// em `Facade::save_profile`, para nunca passar por um snapshot.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProfileDraft {
+    pub engine: Engine,
+    pub name: String,
+    pub host: String,
+    pub port: String,
+    pub auth_type: AuthType,
+    pub username: String,
+    pub otp_required: bool,
+    pub login_option: String,
+    /// Separados por vírgula ou espaço.
+    pub dns_domains: String,
+    /// Separadas por vírgula ou espaço.
+    pub networks: String,
+    /// Os digests confiados que a pessoa tirou.
+    pub removed_certs: Vec<String>,
+    pub auto_trust: bool,
+}
+
+impl ProfileDraft {
+    fn of(p: &VpnProfile) -> Self {
+        Self {
+            engine: p.engine,
+            name: p.name.clone(),
+            host: p.host.clone(),
+            port: p.port.to_string(),
+            auth_type: p.auth_type.clone(),
+            username: p.username.clone().unwrap_or_default(),
+            otp_required: p.otp_required,
+            login_option: p.realm.clone().unwrap_or_default(),
+            dns_domains: p.dns_match_domains.join(", "),
+            networks: p.tunnel_routes.join(", "),
+            removed_certs: Vec::new(),
+            auto_trust: p.ignore_cert_errors,
+        }
+    }
+}
+
+/// O rascunho com outro Engine: a porta acompanha o padrão dele, a não ser que a pessoa tenha digitado
+/// outra, e o Check Point começa pelo navegador.
+#[uniffi::export]
+pub fn change_engine(draft: ProfileDraft, engine: Engine) -> ProfileDraft {
+    if draft.engine == engine {
+        return draft;
+    }
+    let port = draft.port.trim();
+    let untouched = port.is_empty() || port == draft.engine.default_port().to_string();
+    ProfileDraft {
+        engine,
+        port: if untouched { engine.default_port().to_string() } else { draft.port },
+        auth_type: match engine {
+            Engine::Fortinet => AuthType::Password,
+            Engine::Checkpoint => AuthType::Saml,
+        },
+        ..draft
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FormField {
+    pub label: String,
+    pub placeholder: String,
+    pub help: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EngineOption {
+    pub engine: Engine,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SignInOption {
+    pub auth_type: AuthType,
+    pub label: String,
+}
+
+/// Os campos da sheet, com os textos. Os que são `None` não valem para o Engine e a forma de login.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProfileForm {
+    pub engine_label: String,
+    /// Vazio na edição: o Engine não muda, e `fixed_engine` diz qual é.
+    pub engines: Vec<EngineOption>,
+    pub fixed_engine: Option<String>,
+    pub name: FormField,
+    pub host: FormField,
+    pub port: FormField,
+    pub sign_in_label: String,
+    pub sign_ins: Vec<SignInOption>,
+    pub sign_in_help: Option<String>,
+    pub username: Option<FormField>,
+    pub password: Option<FormField>,
+    pub otp: Option<String>,
+    pub advanced: String,
+    pub login_option: FormField,
+    pub dns_domains: FormField,
+    pub networks: FormField,
+    pub certificates_label: String,
+    pub no_certificates: String,
+    pub remove_certificate: String,
+    pub auto_trust: FormField,
+}
+
+/// A casca chama a cada troca de Engine ou de forma de login.
+#[uniffi::export]
+pub fn profile_form(engine: Engine, auth_type: AuthType, is_new: bool) -> ProfileForm {
+    let field = |label: &str, placeholder: &str, help: Option<&str>| FormField {
+        label: label.into(),
+        placeholder: placeholder.into(),
+        help: help.map(Into::into),
+    };
+    let by_password = auth_type == AuthType::Password;
+    let engines = [Engine::Fortinet, Engine::Checkpoint].map(|engine| EngineOption { engine, label: engine_label(engine).into() });
+    let password_hint = if is_new { "Stored in the Keychain" } else { "Leave empty to keep the current one" };
+    ProfileForm {
+        engine_label: "Engine".into(),
+        engines: if is_new { engines.into() } else { Vec::new() },
+        fixed_engine: (!is_new).then(|| format!("{} · fixed after creation", engine_label(engine))),
+        name: field("Name", "My VPN", None),
+        host: field("Gateway", "vpn.example.com", None),
+        port: field("Port", &engine.default_port().to_string(), None),
+        sign_in_label: "Sign-in".into(),
+        sign_ins: vec![
+            SignInOption { auth_type: AuthType::Password, label: "Password".into() },
+            SignInOption { auth_type: AuthType::Saml, label: browser_label(engine).into() },
+        ],
+        sign_in_help: match (engine, &auth_type) {
+            (Engine::Fortinet, _) => None,
+            (Engine::Checkpoint, AuthType::Saml) => Some("Signs in through your identity provider, in the browser.".into()),
+            (Engine::Checkpoint, AuthType::Password) => {
+                Some("If the gateway asks for a code (for example, sent by e-mail), the app asks for it while connecting.".into())
+            }
+        },
+        username: by_password.then(|| field("User name", "john.doe", None)),
+        password: by_password.then(|| field("Password", password_hint, None)),
+        otp: (by_password && engine == Engine::Fortinet).then(|| "Ask for a one-time password (OTP) on connect".into()),
+        advanced: "Advanced: DNS, networks, certificates".into(),
+        login_option: match engine {
+            Engine::Fortinet => field("Realm", "Optional", None),
+            Engine::Checkpoint => field("Login option", "Optional", Some("Leave empty when the gateway offers a single option.")),
+        },
+        dns_domains: field(
+            "DNS domains",
+            "corp.example.com, intranet.local",
+            Some(
+                "Only these domains use the VPN DNS; everything else keeps your normal DNS. Leave empty to use the \
+                 gateway’s DNS suffixes. In full tunnel the VPN DNS resolves every name.",
+            ),
+        ),
+        networks: field(
+            "Networks",
+            "10.0.0.0/8, 172.16.0.0/12",
+            Some(
+                "Only these networks go through the VPN, even if the gateway asks for all traffic (full tunnel). \
+                 Leave empty to use the gateway’s routes.",
+            ),
+        ),
+        certificates_label: "Certificates".into(),
+        no_certificates: "No trusted certificates".into(),
+        remove_certificate: "Remove".into(),
+        auto_trust: field(
+            "Auto-trust",
+            "",
+            Some("Trusts whatever certificate the gateway presents. Only use on gateways you control."),
+        ),
+    }
+}
+
+/// A sheet aberta.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProfileEditor {
+    /// Volta em cada resposta: a de uma sheet que já fechou é ignorada.
+    pub id: u64,
+    pub title: String,
+    pub is_new: bool,
+    /// Como a sheet abre. O que a pessoa digita depois fica na casca.
+    pub draft: ProfileDraft,
+    /// Os confiados no Profile agora, inclusive os que entraram com a sheet aberta.
+    pub certificates: Vec<TrustedCertificate>,
+    /// Aberta para escolher as redes: o Advanced já vem aberto, com o foco nelas.
+    pub networks: bool,
+    pub notice: Option<String>,
+    /// Por que o último Save não gravou.
+    pub error: Option<String>,
+    /// O Save espera o Keychain.
+    pub saving: bool,
+    pub cancel: String,
+    pub save: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TrustedCertificate {
+    pub digest: String,
+    /// O começo e o fim da impressão digital, que cabem numa linha.
+    pub short: String,
+    pub fingerprint: String,
+}
+
+impl TrustedCertificate {
+    fn of(digest: &str) -> Self {
+        let pairs = fingerprint(digest).replace('\n', "");
+        let short = match (pairs.get(..23), pairs.get(pairs.len().saturating_sub(11)..)) {
+            (Some(start), Some(end)) if pairs.len() > 34 => format!("{start} … {end}"),
+            _ => pairs,
+        };
+        Self { digest: digest.into(), short, fingerprint: fingerprint(digest) }
+    }
+}
+
+/// A sheet do lado do Rust: o que ela mostrou ao abrir e o Save em curso.
+pub(super) struct Editor {
+    pub id: u64,
+    /// Na criação, o id que o Profile terá: a senha é gravada antes dele.
+    pub profile_id: String,
+    pub is_new: bool,
+    networks: bool,
+    /// O que a sheet mostrou ao abrir: só o que ficou diferente disso é gravado.
+    base: ProfileDraft,
+    /// O que espera o Keychain para ser gravado.
+    pub saving: Option<ProfileDraft>,
+    pub error: Option<String>,
+}
+
+impl Editor {
+    pub fn create(id: u64) -> Self {
+        let profile_id = uuid::Uuid::new_v4().to_string();
+        Self { id, profile_id, is_new: true, networks: false, base: ProfileDraft::of(&VpnProfile::default()), saving: None, error: None }
+    }
+
+    pub fn edit(id: u64, profile: &VpnProfile, networks: bool) -> Self {
+        Self { id, profile_id: profile.id.clone(), is_new: false, networks, base: ProfileDraft::of(profile), saving: None, error: None }
+    }
+
+    /// O Profile a gravar, ou o que o impede. Na edição, parte do que está no arquivo agora: a CLI pode
+    /// tê-lo mudado com a sheet aberta, e só o que a pessoa mudou nela passa por cima.
+    pub fn merge(&self, draft: &ProfileDraft, store: &ProfileStore) -> Result<VpnProfile, String> {
+        let base = &self.base;
+        let changed = |new: &str, old: &str| self.is_new || new != old;
+        let optional = |text: &str| Some(text.trim().to_string()).filter(|t| !t.is_empty());
+        let mut p = if self.is_new {
+            VpnProfile { id: self.profile_id.clone(), engine: draft.engine, ..VpnProfile::default() }
+        } else {
+            store.get_by_id(&self.profile_id)?.ok_or("This Profile was removed while you were editing it.")?
+        };
+        let old_name = p.name.clone();
+        if changed(&draft.name, &base.name) {
+            p.name = optional(&draft.name).ok_or("Enter a name for this Profile.")?;
+        }
+        if changed(&draft.host, &base.host) {
+            p.host = optional(&draft.host).ok_or("Enter the gateway address.")?;
+        }
+        if changed(&draft.port, &base.port) {
+            p.port = match draft.port.trim() {
+                "" => p.engine.default_port(),
+                port => port.parse().ok().filter(|p| *p != 0).ok_or("Enter a port from 1 to 65535.")?,
+            };
+        }
+        if changed(&draft.username, &base.username) {
+            p.username = optional(&draft.username);
+        }
+        if changed(&draft.login_option, &base.login_option) {
+            p.realm = optional(&draft.login_option);
+        }
+        if changed(&draft.dns_domains, &base.dns_domains) {
+            p.dns_match_domains = items(&draft.dns_domains);
+        }
+        if changed(&draft.networks, &base.networks) {
+            p.tunnel_routes = items(&draft.networks);
+        }
+        if draft.otp_required != base.otp_required {
+            p.otp_required = draft.otp_required;
+        }
+        if draft.auto_trust != base.auto_trust {
+            p.ignore_cert_errors = draft.auto_trust;
+        }
+        if draft.auth_type != base.auth_type {
+            p.auth_type = draft.auth_type.clone();
+            // O login no navegador não tem OTP.
+            p.otp_required &= p.auth_type == AuthType::Password;
+        }
+        p.trusted_certs.retain(|digest| !draft.removed_certs.contains(digest));
+        // Um nome repetido de antes não impede de mudar o resto.
+        if p.name != old_name && store.name_taken(&p)? {
+            return Err(format!("Another Profile is already named “{}”.", p.name));
+        }
+        store.validated(p)
+    }
+
+    pub fn view(&self, profile: Option<&VpnProfile>, in_use: bool) -> ProfileEditor {
+        let saving = self.saving.is_some();
+        ProfileEditor {
+            id: self.id,
+            title: if self.is_new { "New Profile" } else { "Edit Profile" }.into(),
+            is_new: self.is_new,
+            draft: self.base.clone(),
+            certificates: profile.map(|p| p.trusted_certs.iter().map(|d| TrustedCertificate::of(d)).collect()).unwrap_or_default(),
+            networks: self.networks,
+            notice: in_use.then(|| "This Profile is in use. Changes apply the next time you connect.".into()),
+            error: self.error.clone(),
+            saving,
+            cancel: "Cancel".into(),
+            save: if saving { "Saving…" } else { "Save" }.into(),
+        }
+    }
+}
+
+fn items(text: &str) -> Vec<String> {
+    text.split(|c: char| c == ',' || c.is_whitespace()).filter(|item| !item.is_empty()).map(Into::into).collect()
+}

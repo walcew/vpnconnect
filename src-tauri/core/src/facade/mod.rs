@@ -2,6 +2,7 @@
 //! [`Facade`] com um observador, desenha cada [`Snapshot`] que chega nele e devolve ações. Nada
 //! aqui é de um toolkit, e todo texto já vem pronto.
 
+mod editor;
 mod helper;
 mod session;
 mod snapshot;
@@ -17,12 +18,14 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::helper_client::{Cause, Credentials, Totals};
-use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
+use crate::models::{encode_invalid, is_web_url, AuthType, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices};
 use crate::profile_store::ProfileStore;
 use crate::settings_store::SettingsStore;
 use crate::{cli, helper_client, keychain};
-use helper::{Requester, Requests};
+use editor::Editor;
+pub use editor::*;
+use helper::{Requester, Requests, SavedPassword};
 use session::{CertAsk, Ending, Session, Status, Step};
 pub use snapshot::*;
 use throughput::History;
@@ -53,6 +56,11 @@ enum Action {
     SubmitCode(u64, String),
     CancelRequest(u64),
     Trust(u64),
+    /// O Save da sheet `id`, com a senha digitada.
+    SaveProfile { id: u64, draft: ProfileDraft, password: String },
+    CloseEditor(u64),
+    /// O fim da gravação da senha da sheet `id`.
+    PasswordSaved { id: u64, result: Result<SavedPassword, String> },
     /// O fim do envio do código do pedido `id`.
     CodeSent { id: u64, result: Result<(), String> },
     /// Um estado do canal de eventos do Helper, o digest do certificado recusado, se foi o caso, e o
@@ -81,7 +89,7 @@ enum Action {
 struct Home {
     profiles: Result<ProfileStore, String>,
     settings: Result<SettingsStore, String>,
-    password: PasswordLookup,
+    keychain: Keychain,
     socket: PathBuf,
     after: Timer,
     clock: Clock,
@@ -105,8 +113,12 @@ struct PushHint {
     due: bool,
 }
 
-/// Busca a senha de um Profile, pelo id.
-type PasswordLookup = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>;
+/// O cofre de senhas, pelo id do Profile. Cada chamada pode esperar pelo usuário, num diálogo do sistema.
+struct Keychain {
+    get: Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>,
+    set: Box<dyn Fn(&str, &str) -> Result<(), String> + Send>,
+    delete: Box<dyn Fn(&str) -> Result<(), String> + Send>,
+}
 
 /// As ações voltam na hora: quem as aplica é a thread da fachada, dona do estado. O que bloqueia roda
 /// fora dela (o Keychain numa thread, o socket do Helper em outras duas) e devolve o resultado como ação.
@@ -126,7 +138,11 @@ impl Facade {
         let home = Home {
             profiles: ProfileStore::new(),
             settings: SettingsStore::new(),
-            password: Box::new(keychain::get_password),
+            keychain: Keychain {
+                get: Box::new(keychain::get_password),
+                set: Box::new(keychain::set_password),
+                delete: Box::new(keychain::delete_password),
+            },
             socket: helper_client::socket_path(),
             after: Box::new(|wait, expire| {
                 std::thread::spawn(move || {
@@ -163,6 +179,17 @@ impl Facade {
         let _ = self.actions.send(Action::CancelRequest(id));
     }
 
+    /// Grava o que está na sheet `id`: ela fecha, ou o snapshot diz o que impediu. A senha vazia mantém a
+    /// que está no Keychain.
+    pub fn save_profile(&self, id: u64, draft: ProfileDraft, password: String) {
+        let _ = self.actions.send(Action::SaveProfile { id, draft, password });
+    }
+
+    /// Fecha a sheet `id` sem gravar.
+    pub fn close_editor(&self, id: u64) {
+        let _ = self.actions.send(Action::CloseEditor(id));
+    }
+
     /// Relê os Profiles, que a CLI também grava.
     pub fn reload(&self) {
         let _ = self.actions.send(Action::Reload);
@@ -193,6 +220,8 @@ impl Facade {
                         | Action::SubmitCode(..)
                         | Action::CancelRequest(_)
                         | Action::Trust(_)
+                        | Action::SaveProfile { .. }
+                        | Action::CloseEditor(_)
                 );
                 let sample = matches!(action, Action::HelperTotals(..));
                 state.apply(action);
@@ -248,6 +277,9 @@ struct State {
     /// As notificações que a casca ainda tem de mostrar: título e corpo.
     notify: Vec<(String, String)>,
     push_hint: Option<PushHint>,
+    editor: Option<Editor>,
+    /// O id da última sheet aberta.
+    last_editor: u64,
     /// O id do último prazo pedido.
     last_timer: u64,
     after: Timer,
@@ -262,8 +294,10 @@ impl State {
             clock: home.clock,
             actions: answers.clone(),
             push_hint: None,
+            editor: None,
+            last_editor: 0,
             last_timer: 0,
-            helper: Requests::start(home.password, Requester { settings: home.settings, socket: home.socket }, answers),
+            helper: Requests::start(home.keychain, Requester { settings: home.settings, socket: home.socket }, answers),
             store: home.profiles,
             profiles: Ok(Vec::new()),
             selected_id: None,
@@ -304,6 +338,20 @@ impl State {
                     self.disconnect();
                 }
             }
+            Action::Perform(Command::NewProfile) => self.open_editor(|id, _| Some(Editor::create(id))),
+            Action::Perform(Command::EditProfile { profile_id, networks }) => {
+                self.reload();
+                self.open_editor(|id, profiles| profiles.iter().find(|p| p.id == profile_id).map(|p| Editor::edit(id, p, networks)));
+            }
+            Action::SaveProfile { id, draft, password } => self.save(id, draft, password),
+            Action::CloseEditor(id) => {
+                // Com a senha já gravada, o resto do Save está na fila: ele termina e fecha a sheet.
+                let saving = self.editor.as_ref().is_some_and(|e| e.saving.is_some());
+                if !saving || self.helper.cancel_password(id) {
+                    self.editor.take_if(|e| e.id == id);
+                }
+            }
+            Action::PasswordSaved { id, result } => self.on_password_saved(id, result),
             Action::SubmitCode(id, code) => {
                 if check_code(code.clone()).ready {
                     self.reload();
@@ -456,6 +504,70 @@ impl State {
         self.connect(&profile_id);
     }
 
+    /// Uma sheet por vez, e nunca por baixo de um pedido de login.
+    fn open_editor(&mut self, open: impl FnOnce(u64, &[VpnProfile]) -> Option<Editor>) {
+        if self.editor.is_some() || self.session.asking().is_some() {
+            return;
+        }
+        self.last_editor += 1;
+        self.editor = open(self.last_editor, self.list());
+    }
+
+    /// Primeiro o que pode ser recusado, depois a senha e por último o Profile: assim ele nunca fica
+    /// gravado sem a senha que a pessoa digitou.
+    fn save(&mut self, id: u64, draft: ProfileDraft, password: String) {
+        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && e.saving.is_none()) else { return };
+        editor.error = None;
+        let checked = self.store.as_ref().map_err(Clone::clone).and_then(|store| editor.merge(&draft, store));
+        match checked {
+            Err(reason) => editor.error = Some(reason),
+            Ok(profile) if password.is_empty() || profile.auth_type != AuthType::Password => {
+                self.write(&draft);
+            }
+            Ok(profile) => {
+                self.helper.save_password(id, profile.id, password, editor.is_new);
+                editor.saving = Some(draft);
+            }
+        }
+    }
+
+    fn on_password_saved(&mut self, id: u64, result: Result<SavedPassword, String>) {
+        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id) else { return };
+        let Some(draft) = editor.saving.take() else { return };
+        match result {
+            Err(reason) => editor.error = Some(reason),
+            Ok(mut saved) => {
+                if !self.write(&draft) {
+                    if self.profiles.is_ok() && !self.has(&saved.profile_id) {
+                        saved.previous = Ok(None);
+                    }
+                    self.helper.undo_password(saved);
+                }
+            }
+        }
+    }
+
+    /// Grava o Profile da sheet e a fecha, ou mostra nela o que impediu, e devolve `false`.
+    fn write(&mut self, draft: &ProfileDraft) -> bool {
+        let Some(editor) = &mut self.editor else { return false };
+        let store = self.store.as_ref().map_err(Clone::clone);
+        // De novo a partir do arquivo: a CLI pode tê-lo mudado enquanto o Keychain esperava.
+        let result = store.and_then(|store| store.save_profile(editor.merge(draft, store)?, None));
+        let (is_new, saved) = (editor.is_new, result.is_ok());
+        match result {
+            Err(reason) => editor.error = Some(reason),
+            Ok(profile) => {
+                self.editor = None;
+                if is_new {
+                    self.selected_id = Some(profile.id);
+                    self.settled = true;
+                }
+            }
+        }
+        self.reload();
+        saved
+    }
+
     fn disconnect(&mut self) {
         if self.cancel_unsent() {
             return;
@@ -503,7 +615,7 @@ impl State {
 
     fn snapshot(&self) -> Snapshot {
         let hinted = self.push_hint.as_ref().filter(|h| h.due).map(|h| h.profile_id.as_str());
-        snapshot::snapshot(self.profiles.as_deref(), self.selected_id.as_deref(), &self.session, hinted)
+        snapshot::snapshot(self.profiles.as_deref(), self.selected_id.as_deref(), &self.session, hinted, self.editor.as_ref())
     }
 }
 

@@ -1,3 +1,5 @@
+mod editor;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -73,11 +75,16 @@ impl Shell {
     }
 
     fn open_in(dir: PathBuf) -> Self {
-        let keychain = dir.clone();
-        Self::open_with_passwords(dir, move |id| Ok(std::fs::read_to_string(keychain.join(format!("vpn-{id}"))).ok()))
+        let keychain = file_keychain(&dir);
+        Self::open_with_keychain(dir, keychain)
     }
 
     fn open_with_passwords(dir: PathBuf, password: impl Fn(&str) -> Result<Option<String>, String> + Send + 'static) -> Self {
+        let keychain = Keychain { get: Box::new(password), ..file_keychain(&dir) };
+        Self::open_with_keychain(dir, keychain)
+    }
+
+    fn open_with_keychain(dir: PathBuf, keychain: Keychain) -> Self {
         let (tx, snapshots) = mpsc::channel();
         let (samples, throughput) = mpsc::channel();
         let (opens, urls) = mpsc::channel();
@@ -89,7 +96,7 @@ impl Shell {
         let home = Home {
             profiles: Ok(ProfileStore::with_path(dir.join("profiles.json"))),
             settings: Ok(SettingsStore::with_path(dir.join("settings.json"))),
-            password: Box::new(password),
+            keychain,
             socket: dir.join("helper.sock"),
             after: Box::new(move |wait, expire| {
                 let _ = deadlines.send((wait, expire));
@@ -171,6 +178,23 @@ impl Shell {
 impl Drop for Shell {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Cada senha num arquivo `vpn-<id>` do diretório.
+fn file_keychain(dir: &Path) -> Keychain {
+    let file = |dir: &Path| {
+        let dir = dir.to_path_buf();
+        move |id: &str| dir.join(format!("vpn-{id}"))
+    };
+    let (get, set, delete) = (file(dir), file(dir), file(dir));
+    Keychain {
+        get: Box::new(move |id| Ok(std::fs::read_to_string(get(id)).ok())),
+        set: Box::new(move |id, password| std::fs::write(set(id), password).map_err(|e| e.to_string())),
+        delete: Box::new(move |id| {
+            let _ = std::fs::remove_file(delete(id));
+            Ok(())
+        }),
     }
 }
 

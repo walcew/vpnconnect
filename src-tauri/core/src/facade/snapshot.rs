@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Local};
 
+use super::editor::{Editor, ProfileEditor};
 use super::session::{Asking, Session, Status, Up};
 use crate::models::{is_web_url, AuthType, Engine, VpnProfile};
 
@@ -16,6 +17,8 @@ pub struct Snapshot {
     pub panel: Panel,
     /// Só existe um por vez, e é do login em curso.
     pub request: Option<LoginRequest>,
+    /// A sheet de Profile aberta. Um login pode pedir algo com ela aberta: o pedido vai por cima.
+    pub editor: Option<ProfileEditor>,
 }
 
 /// O que um login pede à pessoa antes de seguir.
@@ -123,6 +126,9 @@ pub enum Command {
     CancelConnect { profile_id: String },
     /// Abre de novo o navegador no login deste Profile.
     OpenBrowser { profile_id: String },
+    NewProfile,
+    /// `networks`: para escolher as redes que passam pela VPN.
+    EditProfile { profile_id: String, networks: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -202,6 +208,7 @@ pub(super) fn snapshot(
     selected_id: Option<&str>,
     session: &Session,
     push_hint: Option<&str>,
+    editor: Option<&Editor>,
 ) -> Snapshot {
     let list = profiles.unwrap_or_default();
     let selected = list.iter().find(|p| Some(p.id.as_str()) == selected_id);
@@ -210,6 +217,7 @@ pub(super) fn snapshot(
         sidebar_title: "Profiles".into(),
         profiles: list.iter().map(|p| row(p, session)).collect(),
         request: session.asking().map(|asking| login_request(asking, list)),
+        editor: editor.map(|e| e.view(list.iter().find(|p| p.id == e.profile_id), session.uses(&e.profile_id))),
         selected_id: selected.map(|p| p.id.clone()),
         panel: match (selected, profiles) {
             (Some(p), _) => {
@@ -250,7 +258,7 @@ fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {
 }
 
 /// Em pares, oito por linha: a quebra automática cortaria um par ao meio, ruim de conferir.
-fn fingerprint(digest: &str) -> String {
+pub(super) fn fingerprint(digest: &str) -> String {
     let pairs: Vec<_> = digest.as_bytes().chunks(2).map(String::from_utf8_lossy).collect();
     let lines: Vec<_> = pairs.chunks(8).map(|line| line.join(":")).collect();
     lines.join(":\n").to_uppercase()
@@ -459,10 +467,17 @@ fn field(label: &str, value: String) -> InfoField {
     InfoField { label: label.into(), value, time: None }
 }
 
-fn engine_label(engine: Engine) -> &'static str {
+pub(super) fn engine_label(engine: Engine) -> &'static str {
     match engine {
         Engine::Fortinet => "Fortinet SSL VPN",
         Engine::Checkpoint => "Check Point",
+    }
+}
+
+pub(super) fn browser_label(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Fortinet => "Browser (SAML)",
+        Engine::Checkpoint => "Browser (identity provider)",
     }
 }
 
@@ -488,8 +503,7 @@ fn profile_section(p: &VpnProfile) -> InfoSection {
 /// A forma de login e o usuário, que só a senha usa.
 fn sign_in(p: &VpnProfile) -> String {
     let method = match (&p.auth_type, p.engine) {
-        (AuthType::Saml, Engine::Fortinet) => return "Browser (SAML)".into(),
-        (AuthType::Saml, Engine::Checkpoint) => return "Browser (identity provider)".into(),
+        (AuthType::Saml, engine) => return browser_label(engine).into(),
         (AuthType::Password, _) if p.needs_otp() => "Password + OTP",
         (AuthType::Password, _) => "Password",
     };

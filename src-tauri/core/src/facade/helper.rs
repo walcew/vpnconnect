@@ -1,5 +1,5 @@
-//! O que a fachada faz fora da thread do estado: ouve os eventos, lê as credenciais e manda os pedidos
-//! ao Helper.
+//! O que a fachada faz fora da thread do estado: ouve os eventos, usa o Keychain e manda os pedidos ao
+//! Helper.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{Action, PasswordLookup};
+use super::{Action, Keychain};
 use crate::helper_client::{self, Cause, Credentials, Incoming, SessionEnd, Watched};
 use crate::models::{ConnectionState, VpnProfile};
 use crate::preconnect;
@@ -38,25 +38,82 @@ enum HelperRequest {
     Status,
 }
 
+/// O que vai para a thread do Keychain, que faz um por vez e na ordem.
+enum KeychainJob {
+    Prepare(u64, Box<VpnProfile>),
+    Save { id: u64, profile_id: String, password: String, is_new: bool },
+    Undo(SavedPassword),
+}
+
+/// Uma senha que acabou de entrar no Keychain, e o que havia no lugar dela, se deu para ler.
+pub(super) struct SavedPassword {
+    pub profile_id: String,
+    pub previous: Result<Option<String>, String>,
+}
+
+impl SavedPassword {
+    fn undo(self, keychain: &Keychain) {
+        // Se o Keychain recusar também isto, não há mais o que fazer.
+        let _ = match self.previous {
+            Ok(Some(password)) => (keychain.set)(&self.profile_id, &password),
+            Ok(None) => (keychain.delete)(&self.profile_id),
+            Err(_) => Ok(()),
+        };
+    }
+}
+
 /// Os pedidos ao Helper, feitos um por vez e na ordem por uma thread própria: um Cancel nunca
 /// chega ao Helper antes do `connect` que ele cancela. As senhas são lidas em outra, porque o Keychain
 /// pode esperar pelo usuário e não pode segurar essa fila.
 pub(super) struct Requests {
     queue: Sender<(u64, HelperRequest)>,
-    lookups: Sender<(u64, Box<VpnProfile>)>,
+    keychain: Sender<KeychainJob>,
+    /// O id da sheet cuja senha ainda pode ser desistida, ou 0. Quem o troca por 0 primeiro decide: a
+    /// thread do Keychain, que então entrega a senha gravada, ou o Cancel, e ela a desfaz.
+    saving: Arc<AtomicU64>,
     /// O id do pedido (`connect` ou `disconnect`) que ainda pode ser desistido, ou 0. Quem o troca por 0
     /// primeiro decide: a thread dos pedidos, que então o manda, ou a desistência.
     unsent: Arc<AtomicU64>,
 }
 
 impl Requests {
-    pub fn start(password: PasswordLookup, requester: Requester, answers: Sender<Action>) -> Self {
-        let (lookups, profiles) = mpsc::channel::<(u64, Box<VpnProfile>)>();
-        let prepared = answers.clone();
+    pub fn start(keychain: Keychain, requester: Requester, answers: Sender<Action>) -> Self {
+        let (keychain_queue, jobs) = mpsc::channel();
+        let saving = Arc::new(AtomicU64::new(0));
+        let wanted = saving.clone();
+        let done = answers.clone();
         std::thread::spawn(move || {
-            for (id, profile) in profiles {
-                // As mesmas checagens da CLI e da GUI em Tauri. O OTP a fachada pede depois.
-                let _ = prepared.send(Action::Prepared { id, result: preconnect::resolve_credentials(&profile, &password) });
+            for job in jobs {
+                let action = match job {
+                    // As mesmas checagens da CLI e da GUI em Tauri. O OTP a fachada pede depois.
+                    KeychainJob::Prepare(id, profile) => {
+                        Action::Prepared { id, result: preconnect::resolve_credentials(&profile, &keychain.get) }
+                    }
+                    KeychainJob::Save { id, profile_id, password, is_new } => {
+                        if wanted.load(SeqCst) != id {
+                            continue;
+                        }
+                        let previous = if is_new { Ok(None) } else { (keychain.get)(&profile_id) };
+                        let result = (keychain.set)(&profile_id, &password);
+                        let saved = SavedPassword { profile_id, previous };
+                        let kept = take(&wanted, id);
+                        let result = match result {
+                            Ok(()) if kept => Ok(saved),
+                            result => {
+                                // Uma gravação recusada pode já ter apagado a senha de antes.
+                                saved.undo(&keychain);
+                                let Err(e) = result else { continue };
+                                Err(e)
+                            }
+                        };
+                        Action::PasswordSaved { id, result }
+                    }
+                    KeychainJob::Undo(saved) => {
+                        saved.undo(&keychain);
+                        continue;
+                    }
+                };
+                let _ = done.send(action);
             }
         });
         let (queue, requests) = mpsc::channel();
@@ -82,11 +139,26 @@ impl Requests {
                 let _ = answers.send(answer);
             }
         });
-        Self { queue, lookups, unsent }
+        Self { queue, keychain: keychain_queue, saving, unsent }
     }
 
     pub fn prepare(&self, id: u64, profile: VpnProfile) {
-        let _ = self.lookups.send((id, Box::new(profile)));
+        let _ = self.keychain.send(KeychainJob::Prepare(id, Box::new(profile)));
+    }
+
+    /// Grava a senha digitada na sheet `id`.
+    pub fn save_password(&self, id: u64, profile_id: String, password: String, is_new: bool) {
+        self.saving.store(id, SeqCst);
+        let _ = self.keychain.send(KeychainJob::Save { id, profile_id, password, is_new });
+    }
+
+    /// Desiste da senha da sheet `id`: o Keychain fica como estava. `false` se ela já foi gravada.
+    pub fn cancel_password(&self, id: u64) -> bool {
+        take(&self.saving, id)
+    }
+
+    pub fn undo_password(&self, saved: SavedPassword) {
+        let _ = self.keychain.send(KeychainJob::Undo(saved));
     }
 
     pub fn connect(&self, id: u64, profile: VpnProfile, creds: Credentials, otp: Option<String>) {
@@ -123,9 +195,9 @@ impl Requests {
     }
 }
 
-/// Só um dos lados consegue: ou o `connect` sai, ou é cancelado.
-fn take(unsent: &AtomicU64, id: u64) -> bool {
-    unsent.compare_exchange(id, 0, SeqCst, SeqCst).is_ok()
+/// Só um dos lados consegue: ou o pedido sai, ou é cancelado.
+fn take(pending: &AtomicU64, id: u64) -> bool {
+    pending.compare_exchange(id, 0, SeqCst, SeqCst).is_ok()
 }
 
 /// O que um pedido precisa para falar com o Helper.
