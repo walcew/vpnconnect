@@ -133,7 +133,7 @@ fn a_new_profile_is_saved_with_its_password_and_selected() {
     shell.next();
     let editor = shell.create();
     assert_eq!((editor.title.as_str(), &editor.saved_auth_type, &editor.draft), ("New Profile", &None, &blank()));
-    assert_eq!((editor.notice, editor.error, editor.saving), (None, None, false));
+    assert_eq!((editor.notice, editor.error, editor.busy), (None, None, false));
 
     let draft = ProfileDraft {
         name: " Acme ".into(),
@@ -405,12 +405,12 @@ fn a_keychain_that_refuses_keeps_the_sheet_open_and_saves_no_profile() {
     let editor = shell.create();
     shell.facade.save_profile(editor.id, acme(), "s3cret".into());
     let s = shell.next();
-    assert_eq!(s.editor.as_ref().map(|e| (e.saving, e.save.as_str())), Some((true, "Saving…")));
+    assert_eq!(s.editor.as_ref().map(|e| (e.busy, e.save.as_str())), Some((true, "Saving…")));
     // Sem Profile gravado enquanto o Keychain não responde, e a janela segue respondendo.
     assert_eq!(select(&shell, "alpha").profiles.len(), 1);
 
     answer.send(false).unwrap();
-    let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| !e.saving));
+    let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| !e.busy));
     assert_eq!((error(&s), s.editor.as_ref().unwrap().save.as_str()), ("Failed to save password to Keychain: denied", "Save"));
     assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
 

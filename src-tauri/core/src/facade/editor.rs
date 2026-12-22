@@ -209,8 +209,8 @@ pub struct ProfileEditor {
     pub notice: Option<String>,
     /// Por que o último Save não gravou.
     pub error: Option<Refusal>,
-    /// O Save espera o Keychain.
-    pub saving: bool,
+    /// Um Save em curso: nada na sheet muda.
+    pub busy: bool,
     pub cancel: String,
     pub save: String,
 }
@@ -333,7 +333,7 @@ impl Editor {
             focus_networks: self.focus_networks,
             notice: in_use.then(|| "This Profile is in use. Changes apply the next time you connect.".into()),
             error: self.error.clone(),
-            saving,
+            busy: saving,
             cancel: "Cancel".into(),
             save: if saving { "Saving…" } else { "Save" }.into(),
         }

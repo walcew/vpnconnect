@@ -70,7 +70,7 @@ struct ProfileSheet: View {
                 }
             }
             // Enquanto o Keychain não responde, o que vai ser gravado não muda.
-            .disabled(editor.saving)
+            .disabled(editor.busy)
             if let error = editor.error?.reason {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     // Uma lista colada com outro separador vira um erro enorme: os botões seguem à vista.
@@ -86,7 +86,7 @@ struct ProfileSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(editor.save) { onSave(typed.draft, typed.password) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(editor.saving)
+                    .disabled(editor.busy)
             }
             .padding(.horizontal, 20)
         }
