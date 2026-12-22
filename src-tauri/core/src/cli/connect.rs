@@ -11,7 +11,7 @@ use super::{status, target, CliError, Out};
 use crate::helper_client::{self, Cause, Channel, HelperError};
 use crate::models::Engine;
 use crate::settings_store::SettingsStore;
-use crate::{helper_installer, paths, preconnect};
+use crate::{helper_installer, keychain, paths, preconnect};
 
 const INSTALL_HINT: &str = "run `vpnconnect helper install`";
 
@@ -25,7 +25,7 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
     if let Some(notice) = preconnect::extra_args_notice(&profile) {
         eprintln!("warning: {notice}");
     }
-    let creds = preconnect::resolve_credentials(&profile).map_err(|m| CliError::refused("CREDENTIALS_MISSING", m))?;
+    let creds = preconnect::resolve_credentials(&profile, keychain::get_password).map_err(|m| CliError::refused("CREDENTIALS_MISSING", m))?;
     let socket = helper_client::socket_path();
     check_helper(&socket)?;
     let settings = SettingsStore::new().and_then(|s| s.get()).unwrap_or_default();

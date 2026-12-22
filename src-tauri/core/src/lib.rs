@@ -5,7 +5,7 @@ mod dns_manager;
 pub mod facade;
 pub mod helper_client;
 pub mod helper_installer;
-mod keychain;
+pub mod keychain;
 pub mod models;
 mod paths;
 pub mod preconnect;

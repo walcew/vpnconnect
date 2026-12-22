@@ -112,7 +112,7 @@ impl VpnManager {
         check_otp_provided(&profile, otp)?;
         let otp = profile.otp_to_send(otp);
         let fallback_dns = fallback_dns_servers(dns_fallback);
-        let result = resolve_credentials(&profile).and_then(|creds| {
+        let result = resolve_credentials(&profile, vpnconnect_core::keychain::get_password).and_then(|creds| {
             self.set_state(
                 ConnectionState::Connecting { profile_id: profile_id.to_string(), resuming: false },
                 app_handle,

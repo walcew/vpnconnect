@@ -7,7 +7,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -229,6 +229,40 @@ pub fn send_otp(path: &Path, otp: &str) -> Result<(), HelperError> {
 
 pub fn disconnect(path: &Path) -> Result<(), HelperError> {
     request(path, &json!({"v": 2, "cmd": "disconnect"})).map(|_| ())
+}
+
+/// Quanto [`end_session`] espera pelo `disconnected` depois de pedir o `disconnect`.
+const END_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// O estado final de um [`end_session`], como o Helper o mandou.
+pub enum End {
+    /// Não havia Sessão nem login.
+    NoSession(Value),
+    Ended(Value),
+    /// O prazo venceu e a Sessão continua: a mensagem.
+    StillActive(String),
+}
+
+/// Encerra a Sessão conectada ou o login pendente, venha de onde vier, e espera o fim.
+pub fn end_session(path: &Path) -> Result<End, HelperError> {
+    let mut channel = Channel::open(path)?;
+    let current = channel.request(&status_request())?;
+    if current["state"] == "disconnected" {
+        return Ok(End::NoSession(current));
+    }
+    channel.request(&json!({"v": 2, "cmd": "disconnect"}))?;
+    let deadline = Instant::now() + END_TIMEOUT;
+    while let Some(frame) = channel.next(deadline.saturating_duration_since(Instant::now()))? {
+        if frame["event"] == "state" && frame["state"] == "disconnected" {
+            return Ok(End::Ended(frame));
+        }
+    }
+    // O `disconnected` pode ter saído antes da resposta ao `disconnect`, e aí foi descartado.
+    let current = channel.request(&status_request())?;
+    if current["state"] == "disconnected" {
+        return Ok(End::Ended(current));
+    }
+    Ok(End::StillActive(format!("The session is still {} after {} s", current["state"], END_TIMEOUT.as_secs())))
 }
 
 /// Versão do Helper instalado; `Err` se ele não está rodando.

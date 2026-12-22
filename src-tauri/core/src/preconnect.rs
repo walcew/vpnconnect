@@ -1,12 +1,11 @@
 //! O que a CLI e a GUI conferem e leem antes de pedir o `connect` ao Helper.
 
 use crate::helper_client::Credentials;
-use crate::keychain;
 use crate::models::{AuthType, VpnProfile};
 
-/// Busca o usuário e a senha (no Keychain) de um Profile com senha. Os dois são
+/// Busca o usuário e a senha (em `get_password`) de um Profile com senha. Os dois são
 /// obrigatórios: sem eles o login não começa.
-fn resolve_password_creds(profile: &VpnProfile) -> Result<(String, String), String> {
+fn resolve_password_creds(profile: &VpnProfile, get_password: impl Fn(&str) -> Result<Option<String>, String>) -> Result<(String, String), String> {
     let username = profile
         .username
         .as_deref()
@@ -20,7 +19,7 @@ fn resolve_password_creds(profile: &VpnProfile) -> Result<(String, String), Stri
             )
         })?;
 
-    let password = keychain::get_password(&profile.id)?
+    let password = get_password(&profile.id)?
         .filter(|p| !p.is_empty())
         .ok_or_else(|| {
             format!(
@@ -33,10 +32,11 @@ fn resolve_password_creds(profile: &VpnProfile) -> Result<(String, String), Stri
     Ok((username.to_string(), password))
 }
 
-/// As credenciais do `connect`: usuário e senha do Keychain, ou nenhuma no SAML.
-pub fn resolve_credentials(profile: &VpnProfile) -> Result<Credentials, String> {
+/// As credenciais do `connect`: o usuário e a senha, ou nenhuma no SAML. `get_password` é o
+/// `keychain::get_password` fora dos testes.
+pub fn resolve_credentials(profile: &VpnProfile, get_password: impl Fn(&str) -> Result<Option<String>, String>) -> Result<Credentials, String> {
     match profile.auth_type {
-        AuthType::Password => resolve_password_creds(profile).map(|(username, password)| Credentials::Password { username, password }),
+        AuthType::Password => resolve_password_creds(profile, get_password).map(|(username, password)| Credentials::Password { username, password }),
         AuthType::Saml => Ok(Credentials::Saml),
     }
 }
@@ -74,20 +74,22 @@ mod tests {
         }
     }
 
+    fn no_password(_: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
     #[test]
     fn test_password_creds_require_username() {
         for profile in [password_profile(None), password_profile(Some("   "))] {
-            let err = resolve_password_creds(&profile).unwrap_err();
+            let err = resolve_password_creds(&profile, no_password).unwrap_err();
             assert!(err.contains("no username"), "unexpected error: {}", err);
         }
     }
 
     #[test]
     fn test_password_creds_require_stored_password() {
-        // The profile id is a fresh uuid, so nothing is stored in the keychain.
-        let mut profile = password_profile(Some("john.doe"));
-        profile.id = uuid::Uuid::new_v4().to_string();
-        let err = resolve_password_creds(&profile).unwrap_err();
+        let profile = password_profile(Some("john.doe"));
+        let err = resolve_password_creds(&profile, no_password).unwrap_err();
         assert!(err.contains("No password stored"), "unexpected error: {}", err);
     }
 
@@ -103,10 +105,10 @@ mod tests {
     #[test]
     fn test_checkpoint_profile_follows_its_auth_type() {
         let saml = VpnProfile { engine: Engine::Checkpoint, auth_type: AuthType::Saml, ..password_profile(None) };
-        assert!(matches!(resolve_credentials(&saml), Ok(Credentials::Saml)));
+        assert!(matches!(resolve_credentials(&saml, no_password), Ok(Credentials::Saml)));
         // Por senha, o usuário é obrigatório como no Fortinet.
         let password = VpnProfile { engine: Engine::Checkpoint, ..password_profile(None) };
-        assert!(resolve_credentials(&password).err().unwrap().contains("no username"));
+        assert!(resolve_credentials(&password, no_password).err().unwrap().contains("no username"));
     }
 
     #[test]
