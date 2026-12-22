@@ -1,0 +1,32 @@
+import SwiftUI
+import VPNConnectCore
+
+struct MainView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        NavigationSplitView {
+            if let snapshot = model.snapshot {
+                Sidebar(snapshot: snapshot, onSelect: model.select)
+                    .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 360)
+            }
+        } detail: {
+            if let snapshot = model.snapshot {
+                detail(snapshot.panel)
+                    .navigationTitle(snapshot.title)
+            }
+        }
+        // A CLI também grava Profiles: relê quando a janela volta a ficar ativa.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            model.reload()
+        }
+    }
+
+    @ViewBuilder
+    private func detail(_ panel: Panel) -> some View {
+        switch panel {
+        case .profile(let section): ProfilePanel(section: section)
+        case .message(let title, let text): MessagePanel(title: title, text: text)
+        }
+    }
+}

@@ -1,0 +1,26 @@
+import Foundation
+import VPNConnectCore
+
+/// O snapshot que a casca desenha e as ações que ela devolve ao Rust.
+final class AppModel: ObservableObject {
+    @Published private(set) var snapshot: Snapshot?
+    private var facade: Facade?
+
+    init() {
+        facade = Facade(observer: Observer(model: self))
+    }
+
+    func select(_ id: String) { facade?.selectProfile(id: id) }
+    func reload() { facade?.reload() }
+
+    /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a principal.
+    private final class Observer: FacadeObserver, @unchecked Sendable {
+        private weak var model: AppModel?
+
+        init(model: AppModel) { self.model = model }
+
+        func onSnapshot(snapshot: Snapshot) {
+            DispatchQueue.main.async { self.model?.snapshot = snapshot }
+        }
+    }
+}

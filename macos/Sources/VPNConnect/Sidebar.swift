@@ -1,0 +1,43 @@
+import SwiftUI
+import VPNConnectCore
+
+struct Sidebar: View {
+    let snapshot: Snapshot
+    let onSelect: (String) -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        List(selection: Binding(get: { snapshot.selectedId }, set: { if let id = $0 { onSelect(id) } })) {
+            Section(snapshot.sidebarTitle) {
+                ForEach(snapshot.profiles, id: \.id) { ProfileRowView(row: $0) }
+            }
+        }
+        .listStyle(.sidebar)
+        // As setas percorrem os Profiles assim que a janela abre.
+        .focused($focused)
+        .onAppear { focused = true }
+    }
+}
+
+private struct ProfileRowView: View {
+    let row: ProfileRow
+
+    var body: some View {
+        HStack(spacing: 10) {
+            EngineTile(engine: row.engine)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(row.name).fontWeight(.medium)
+                // O `.secondary` fica em 3:1 de contraste sobre o material da barra, pouco para esta letra.
+                Text(row.host).font(.subheadline).foregroundStyle(Color.primary.opacity(0.7))
+            }
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+        .padding(.vertical, 4)
+        // O nome e o host podem estar cortados na linha.
+        .help("\(row.name)\n\(row.host)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(row.name), \(row.engineLabel), \(row.host)")
+        .accessibilityAddTraits(.isStaticText)
+    }
+}
