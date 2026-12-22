@@ -46,6 +46,9 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async { self.model?.throughput.value = throughput }
         }
 
+        /// Ainda não há quem desenhe o log.
+        func onLogChanged() {}
+
         /// Antes do snapshot com o pedido: a sheet precisa da janela à vista.
         func onShowWindow() {
             DispatchQueue.main.async { showMainWindow() }

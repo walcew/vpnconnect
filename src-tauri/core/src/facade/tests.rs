@@ -1,4 +1,5 @@
 mod editor;
+mod log_buffer;
 mod settings;
 
 use std::cell::RefCell;
@@ -21,6 +22,7 @@ struct Observed {
     urls: Sender<String>,
     windows: Sender<()>,
     notices: Sender<(String, String)>,
+    logs: Sender<()>,
 }
 
 impl FacadeObserver for Observed {
@@ -43,6 +45,10 @@ impl FacadeObserver for Observed {
     fn on_notify(&self, title: String, body: String) {
         let _ = self.notices.send((title, body));
     }
+
+    fn on_log_changed(&self) {
+        let _ = self.logs.send(());
+    }
 }
 
 /// A fachada sobre um diretório próprio: Profiles, settings, Keychain em arquivo e socket do Helper.
@@ -54,6 +60,8 @@ struct Shell {
     urls: Receiver<String>,
     windows: Receiver<()>,
     notices: Receiver<(String, String)>,
+    /// Os avisos de que o log mudou.
+    logs: Receiver<()>,
     /// Os prazos pedidos ao relógio, que só vencem quando o teste manda.
     timers: Receiver<(Duration, Expire)>,
     /// A hora e o fuso do Mac, que o teste escolhe.
@@ -101,6 +109,7 @@ impl Shell {
         let (deadlines, timers) = mpsc::channel();
         let (raises, windows) = mpsc::channel();
         let (notifies, notices) = mpsc::channel();
+        let (logged, logs) = mpsc::channel();
         let now = Arc::new(Mutex::new(local("14:32")));
         let clock = now.clone();
         let home = Home {
@@ -115,8 +124,8 @@ impl Shell {
             }),
             clock: Box::new(move || *clock.lock().unwrap()),
         };
-        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens, windows: raises, notices: notifies }));
-        Self { dir, facade, snapshots, throughput, urls, windows, notices, timers, now, shown: RefCell::default() }
+        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens, windows: raises, notices: notifies, logs: logged }));
+        Self { dir, facade, snapshots, throughput, urls, windows, notices, logs, timers, now, shown: RefCell::default() }
     }
 
     fn set_time(&self, time: &str) {
@@ -156,6 +165,11 @@ impl Shell {
     /// A próxima leitura da banda.
     fn reading(&self) -> Throughput {
         self.throughput.recv_timeout(Duration::from_secs(5)).expect("no throughput")
+    }
+
+    /// O próximo aviso de que o log mudou.
+    fn log_changed(&self) {
+        self.logs.recv_timeout(Duration::from_secs(5)).expect("the log did not change")
     }
 
     /// O próximo endereço que a casca manda abrir.

@@ -4,6 +4,7 @@
 
 mod editor;
 mod helper;
+mod log_buffer;
 mod session;
 mod settings;
 mod snapshot;
@@ -13,7 +14,7 @@ mod tests;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, Utc};
@@ -28,6 +29,8 @@ use crate::{cli, helper_client, keychain};
 use editor::{Editor, Phase};
 pub use editor::*;
 use helper::{Requester, Requests, SavedPassword};
+use log_buffer::Log;
+pub use log_buffer::{log_texts, LogLine, LogPage, LogTexts};
 use session::{CertAsk, Ending, Session, Status, Step};
 use settings::{HelperJob, Settings};
 pub use settings::{HelperPanel, SettingsPanel, Switch};
@@ -49,6 +52,8 @@ pub trait FacadeObserver: Send {
     fn on_show_window(&self);
     /// Mostrar esta notificação do sistema, uma vez. Vem antes do snapshot do que a causou.
     fn on_notify(&self, title: String, body: String);
+    /// O log mudou: ler com [`Facade::log_since`]. Até essa leitura não chega outro aviso.
+    fn on_log_changed(&self);
 }
 
 /// O que muda o estado: as ações da casca e o que o Helper conta.
@@ -88,6 +93,9 @@ enum Action {
     HelperGone,
     /// Os totais da Sessão no ar, com o instante em que chegaram.
     HelperTotals(Totals, Instant),
+    /// Uma linha do log do Helper.
+    HelperLog(String),
+    ClearLog,
     /// As credenciais de uma tentativa, lidas para o pedido `id`.
     Prepared { id: u64, result: Result<Credentials, String> },
     /// O fim do pedido `id` ao Helper.
@@ -153,6 +161,14 @@ struct Keychain {
 #[derive(uniffi::Object)]
 pub struct Facade {
     actions: Sender<Action>,
+    /// Quem escreve é a thread da fachada; a casca só lê, na thread dela.
+    log: SharedLog,
+}
+
+type SharedLog = Arc<Mutex<Log>>;
+
+fn locked(log: &SharedLog) -> MutexGuard<'_, Log> {
+    log.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[uniffi::export]
@@ -236,14 +252,31 @@ impl Facade {
     pub fn reload(&self) {
         let _ = self.actions.send(Action::Reload);
     }
+
+    /// As linhas do log de `after` em diante; `0` traz todas as guardadas.
+    pub fn log_since(&self, after: u64) -> LogPage {
+        locked(&self.log).since(after)
+    }
+
+    /// O log inteiro, como o Copy o leva.
+    pub fn log_text(&self) -> String {
+        locked(&self.log).text()
+    }
+
+    /// Apaga as linhas guardadas. Como a linha nova, chega pelo aviso do log.
+    pub fn clear_log(&self) {
+        let _ = self.actions.send(Action::ClearLog);
+    }
 }
 
 impl Facade {
     fn start(home: Home, observer: Box<dyn FacadeObserver>) -> Arc<Self> {
         let (actions, inbox) = mpsc::channel();
         let answers = actions.clone();
+        let log = SharedLog::default();
+        let written = log.clone();
         std::thread::spawn(move || {
-            let mut state = State::new(home, answers);
+            let mut state = State::new(home, answers, written);
             let mut shown = state.snapshot();
             let mut throughput = state.throughput();
             observer.on_throughput(throughput.clone());
@@ -264,9 +297,18 @@ impl Facade {
                         | Action::AskDelete(_)
                         | Action::CancelDelete(_)
                         | Action::Delete(_)
+                        | Action::ClearLog
                 );
                 let sample = matches!(action, Action::HelperTotals(..));
+                let line = matches!(action, Action::HelperLog(_));
                 state.apply(action);
+                if std::mem::take(&mut state.log_changed) {
+                    observer.on_log_changed();
+                }
+                // Uma linha do log chega em rajada e não muda o resto da janela.
+                if line {
+                    continue;
+                }
                 state.watch_delete_confirmation();
                 state.settings.watch_confirmation(state.session.holder().is_some());
                 state.watch_push_hint();
@@ -299,7 +341,7 @@ impl Facade {
                 observer.on_snapshot(shown.clone());
             }
         });
-        Arc::new(Self { actions })
+        Arc::new(Self { actions, log })
     }
 }
 
@@ -314,6 +356,9 @@ struct State {
     settings: Settings,
     helper: Requests,
     history: History,
+    log: SharedLog,
+    /// A casca ainda tem de ser avisada de que o log mudou.
+    log_changed: bool,
     /// O endereço que a casca ainda tem de abrir.
     open_url: Option<String>,
     notices: SessionNotices,
@@ -335,7 +380,7 @@ struct State {
 }
 
 impl State {
-    fn new(home: Home, answers: Sender<Action>) -> Self {
+    fn new(home: Home, answers: Sender<Action>, log: SharedLog) -> Self {
         let (wake, woken) = mpsc::channel();
         let (socket, events) = (home.socket.clone(), answers.clone());
         let mut state = Self {
@@ -355,6 +400,8 @@ impl State {
             settled: false,
             session: Session::new(),
             history: History::default(),
+            log,
+            log_changed: false,
             open_url: None,
             notices: SessionNotices::default(),
             read: false,
@@ -514,6 +561,8 @@ impl State {
                     self.history.push(since, totals, at);
                 }
             }
+            Action::HelperLog(text) => self.log_changed |= locked(&self.log).push((self.clock)(), &text),
+            Action::ClearLog => self.log_changed |= locked(&self.log).clear(),
             Action::Prepared { id, result } => {
                 let step = self.session.on_prepared(id, result);
                 self.run(step);

@@ -35,7 +35,7 @@ pub(super) fn listen(socket: PathBuf, woken: Receiver<()>, patience: Patience, a
                 Watched::Frame(Incoming::State { state, cert_digest, cause }) => Action::HelperState(state, cert_digest, cause),
                 Watched::Frame(Incoming::Bandwidth(totals)) => Action::HelperTotals(totals, Instant::now()),
                 Watched::Frame(Incoming::Expiring(expires_at)) => Action::Expiring(expires_at),
-                Watched::Frame(Incoming::Log(_)) => return,
+                Watched::Frame(Incoming::Log(line)) => Action::HelperLog(line),
                 Watched::Gone => Action::HelperGone,
             };
             let _ = actions.send(action);
