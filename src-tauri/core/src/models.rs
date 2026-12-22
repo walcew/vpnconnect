@@ -103,8 +103,8 @@ impl VpnProfile {
         self.engine == Engine::Fortinet && self.auth_type == AuthType::Password && self.otp_required
     }
 
-    /// Só num login Fortinet por senha sem OTP o gateway pode responder com um push do FortiToken: o
-    /// critério da dica de olhar o telefone, o mesmo da GUI em Tauri.
+    /// Só num login Fortinet por senha sem OTP o gateway pode responder com um push do FortiToken: é o
+    /// critério da dica de olhar o telefone.
     pub fn may_push(&self) -> bool {
         self.engine == Engine::Fortinet && self.auth_type == AuthType::Password && !self.otp_required
     }
@@ -151,6 +151,24 @@ pub enum ConnectionState {
 /// O endereço de login vem do gateway: só http(s) é aberto, nunca um caminho ou outro esquema.
 pub fn is_web_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// O endereço com os caracteres que uma URL não aceita codificados, e o que já veio codificado intacto.
+pub fn encode_invalid(url: &str) -> String {
+    let bytes = url.as_bytes();
+    let mut out = String::with_capacity(url.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        let valid = match b {
+            b'%' => bytes.get(i + 1..i + 3).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit)),
+            _ => b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=".contains(&b),
+        };
+        if valid {
+            out.push(b.into());
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// O aviso de full tunnel na tray e na notificação.

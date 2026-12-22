@@ -161,7 +161,7 @@ impl Session {
     }
 
     /// O endereço a abrir sozinho agora: o do login desta janela, uma vez cada.
-    pub fn url_to_open(&mut self) -> Option<String> {
+    pub fn take_url_to_open(&mut self) -> Option<String> {
         let ConnectionState::WaitingSaml { profile_id, url } = &self.helper else { return None };
         let own = self.own.as_mut().filter(|own| own.profile_id == *profile_id)?;
         if own.opened.as_ref() == Some(url) {

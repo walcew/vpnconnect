@@ -1737,6 +1737,17 @@ fn only_web_addresses_cross_the_bridge() {
     shell.assert_nothing_opened();
 }
 
+/// Um caractere inválido faria a casca recusar o endereço ou codificar de novo os `%XX` dele.
+#[test]
+fn an_address_reaches_the_shell_already_encoded() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    shell.next();
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(waiting_saml("alpha", "https://idp.example/a?u=https%3A%2F%2Fx|y z&p=100%&n=ção"));
+    assert_eq!(shell.opened(), "https://idp.example/a?u=https%3A%2F%2Fx%7Cy%20z&p=100%25&n=%C3%A7%C3%A3o");
+}
+
 #[test]
 fn a_switch_to_a_browser_login_opens_it() {
     let (shell, helper) = Shell::with_helper(&[browser("mike"), browser("alpha")], connected("mike"));

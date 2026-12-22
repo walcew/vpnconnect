@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 
 use crate::helper_client::{Credentials, Totals};
-use crate::models::{is_web_url, ConnectionState, VpnProfile};
+use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
 use crate::profile_store::ProfileStore;
 use crate::settings_store::SettingsStore;
 use crate::{cli, helper_client, keychain};
@@ -75,7 +75,7 @@ struct Home {
 type Timer = Box<dyn Fn(Duration, Expire) + Send>;
 type Expire = Box<dyn FnOnce() + Send>;
 
-/// O prazo da GUI em Tauri.
+/// Um login sem push costuma acabar antes disso.
 const PUSH_HINT_AFTER: Duration = Duration::from_secs(5);
 
 /// Um login em `Connecting` que pode receber um push do FortiToken: passado o prazo, o painel manda olhar o
@@ -154,7 +154,7 @@ impl Facade {
                 state.apply(action);
                 state.watch_push_hint();
                 if let Some(url) = state.open_url.take().filter(|url| is_web_url(url)) {
-                    observer.on_open_url(url);
+                    observer.on_open_url(encode_invalid(&url));
                 }
                 let reading = state.throughput();
                 if reading != throughput {
@@ -258,7 +258,7 @@ impl State {
                 if let Some(id) = self.session.on_state(state) {
                     self.helper.status(id);
                 }
-                self.open_url = self.session.url_to_open();
+                self.open_url = self.session.take_url_to_open();
                 // A Sessão pode ser de um Profile que a CLI acabou de criar.
                 self.reload();
                 if !std::mem::replace(&mut self.settled, true) {
