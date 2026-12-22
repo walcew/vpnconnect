@@ -1132,3 +1132,57 @@ fn a_session_the_cli_opens_between_the_two_questions_keeps_the_password() {
     assert_eq!((error(&s), sheet(&s).busy, sheet(&s).can_cancel), (IN_USE, false, true));
     assert_eq!((asked.load(SeqCst), saved_names(&shell), shell.password("alpha").as_deref()), (2, vec!["alpha".into()], Some("old")));
 }
+
+#[test]
+fn deleting_leaves_the_session_and_the_ending_of_other_profiles_alone() {
+    let profiles = [browser("alpha"), browser("mike"), browser("zulu")];
+    let (shell, helper) = refused_certificate(&profiles, &digest("9f"));
+    let request = shell.until_request();
+    shell.facade.cancel_request(request.id);
+    shell.until("no request", |s| s.request.is_none());
+    let editor = asking_to_delete(&shell, "mike");
+    shell.facade.delete_profile(editor.id);
+    let s = shell.until("the sheet to close", |s| s.editor.is_none());
+    // O motivo do alpha, de outro Profile, continua.
+    assert_eq!(status(&s, "alpha"), Some(("Couldn’t connect", Tone::Failed)));
+
+    helper.emit(connected("zulu"));
+    shell.until("zulu connected", |s| status(s, "zulu") == Some(("Connected", Tone::Connected)));
+    let editor = asking_to_delete(&shell, "alpha");
+    shell.facade.delete_profile(editor.id);
+    let s = shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!((names(&s), status(&s, "zulu")), (vec!["zulu"], Some(("Connected", Tone::Connected))));
+    assert!(!helper.commands().iter().any(|c| c == "disconnect"), "{:?}", helper.commands());
+}
+
+#[test]
+fn the_owner_cannot_be_deleted_while_it_waits_for_a_push_or_a_code_or_disconnects() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    std::fs::write(shell.dir.join("vpn-alpha"), "old").unwrap();
+    shell.next();
+    helper.wait_for("status");
+    let editor = shell.edit("alpha");
+    let refused = |state: &str| {
+        shell.facade.delete_profile(editor.id);
+        let s = shell.until("the reason", |s| sheet(s).error.is_some());
+        assert_eq!((error(&s), &sheet(&s).delete), (IN_USE, &delete_button(false, Some("Disconnect to delete"))), "{state}");
+        // O motivo sai com a próxima pergunta, para a recusa seguinte ser a deste estado.
+        shell.facade.ask_delete_profile(editor.id);
+        shell.until("no reason", |s| sheet(s).error.is_none());
+    };
+    helper.emit(json!({"state": "waiting-push", "profile_id": "alpha"}));
+    shell.until_title("Waiting for approval on your phone");
+    refused("waiting-push");
+    helper.emit(waiting_otp("alpha", "Code?"));
+    shell.until("the code request", |s| s.request.is_some());
+    refused("waiting-otp");
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    // O `disconnect` é aceito e a Sessão ainda não acabou.
+    shell.facade.perform(Command::Disconnect);
+    shell.until_title("Disconnecting…");
+    helper.wait_for("disconnect");
+    refused("disconnecting");
+    helper.emit(idle());
+    assert_eq!((saved_names(&shell), shell.password("alpha").as_deref()), (vec!["alpha".into()], Some("old")));
+}
