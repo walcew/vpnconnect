@@ -9,21 +9,23 @@ final class LogModel: ObservableObject {
     @Published var follow = true
     @Published private(set) var isEmpty = true
     var facade: Facade?
-    /// Sem a janela não se lê nada, e o Rust não manda outro aviso.
+    /// Fechar a janela não libera o texto. Fora da tela não se lê, e o Rust não manda outro aviso: quem
+    /// volta a ler é a janela, ao reaparecer.
     weak var text: LogText?
 
     /// Lê o que falta na tela, na thread principal.
     func changed() {
-        guard let facade, let text else { return }
+        guard let facade, let text, text.window?.isVisible == true else { return }
         let page = facade.logSince(after: text.next)
         text.show(page)
         if page.empty != isEmpty { isEmpty = page.empty }
     }
 
     func copy() {
-        guard let facade else { return }
+        // O Clear é assíncrono: um Copy logo depois não pode trocar por nada o que a pessoa já tinha.
+        guard let text = facade?.logText(), !text.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(facade.logText(), forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     func clear() { facade?.clearLog() }
@@ -47,6 +49,7 @@ struct LogView: View {
                 Button(texts.copy, action: model.copy).disabled(model.isEmpty)
                 Button(texts.clear, action: model.clear).disabled(model.isEmpty)
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in model.changed() }
     }
 }
 

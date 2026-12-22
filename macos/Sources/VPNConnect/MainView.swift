@@ -51,7 +51,7 @@ struct MainView: View {
         case .profile(let header, let session, let section):
             ProfilePanel(header: header, helperNotice: model.snapshot?.helperNotice, session: session, section: section, throughput: model.throughput, onPerform: perform)
         case .message(let title, let text, let button):
-            MessagePanel(title: title, text: text, button: button, helperNotice: model.snapshot?.helperNotice, onPerform: model.perform)
+            MessagePanel(title: title, text: text, button: button, helperNotice: model.snapshot?.helperNotice, onPerform: perform)
         }
     }
 
