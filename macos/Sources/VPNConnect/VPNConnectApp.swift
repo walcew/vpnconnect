@@ -1,4 +1,5 @@
 import SwiftUI
+import VPNConnectCore
 
 struct VPNConnectApp: App {
     @StateObject private var model = AppModel()
@@ -15,6 +16,14 @@ struct VPNConnectApp: App {
             // O app não tem livro de ajuda: o item padrão só abriria um aviso de que ele falta.
             CommandGroup(replacing: .help) {}
         }
+
+        // Uma janela só, ao lado da principal; o SwiftUI a põe no menu Window.
+        Window(logTexts().title, id: LogView.id) {
+            LogView(model: model.log)
+                .frame(minWidth: 520, minHeight: 240)
+        }
+        .defaultSize(width: 720, height: 420)
+        .windowResizability(.contentMinSize)
 
         // Dá o item Settings… no menu do app, com ⌘,.
         Settings {

@@ -13,10 +13,12 @@ final class AppModel: ObservableObject {
     }
     /// Fora do `@Published` de cima: uma amostra de banda só redesenha quem a mostra.
     let throughput = ThroughputModel()
+    let log = LogModel()
     private var facade: Facade?
 
     init() {
         facade = Facade(observer: Observer(model: self))
+        log.facade = facade
     }
 
     func select(_ id: String) { facade?.selectProfile(id: id) }
@@ -46,8 +48,9 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async { self.model?.throughput.value = throughput }
         }
 
-        /// Ainda não há quem desenhe o log.
-        func onLogChanged() {}
+        func onLogChanged() {
+            DispatchQueue.main.async { self.model?.log.changed() }
+        }
 
         /// Antes do snapshot com o pedido: a sheet precisa da janela à vista.
         func onShowWindow() {
@@ -77,11 +80,11 @@ func announce(_ text: String?, was old: String? = nil) {
 }
 
 /// Traz a janela principal para a frente, na thread principal.
-// shortcut: conta com a janela fechada seguir em `NSApp.windows` (com Settings aberta o app não encerra) e
-// com o identificador que o SwiftUI dá à cena começar pelo id `main`; a #86 usa `openWindow`.
+// shortcut: conta com a janela fechada seguir em `NSApp.windows` (com duas cenas `Window`, fechá-la não
+// encerra o app) e com o identificador que o SwiftUI dá à cena começar pelo id `main`; a #86 usa `openWindow`.
 func showMainWindow() {
     NSApp.unhide(nil)
-    // Pelo id da cena: a de Settings também pode ser a principal.
+    // Pelo id da cena: a de Settings ou a de Log também podem ser a principal.
     if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)

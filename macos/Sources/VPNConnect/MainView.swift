@@ -3,6 +3,7 @@ import VPNConnectCore
 
 struct MainView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         NavigationSplitView {
@@ -15,6 +16,9 @@ struct MainView: View {
                 detail(snapshot.panel)
                     .navigationTitle(snapshot.title)
                     .toolbar {
+                        Button { openWindow(id: LogView.id) } label: {
+                            Label(logTexts().title, systemImage: "text.alignleft").labelStyle(.titleAndIcon)
+                        }
                         Button { model.perform(snapshot.edit.command) } label: {
                             Label(snapshot.edit.label, systemImage: "pencil").labelStyle(.titleAndIcon)
                         }
@@ -50,6 +54,7 @@ struct MainView: View {
             MessagePanel(title: title, text: text, button: button, helperNotice: model.snapshot?.helperNotice, onPerform: model.perform)
         }
     }
+
 }
 
 private extension View {
