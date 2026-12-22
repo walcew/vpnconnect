@@ -1,4 +1,5 @@
 mod editor;
+mod settings;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};

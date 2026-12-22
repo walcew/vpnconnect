@@ -29,6 +29,7 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Clone)]
 pub struct SettingsStore {
     settings_path: PathBuf,
 }

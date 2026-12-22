@@ -5,6 +5,7 @@
 mod editor;
 mod helper;
 mod session;
+mod settings;
 mod snapshot;
 mod throughput;
 #[cfg(test)]
@@ -27,6 +28,8 @@ use editor::{Editor, Phase};
 pub use editor::*;
 use helper::{Requester, Requests, SavedPassword};
 use session::{CertAsk, Ending, Session, Status, Step};
+use settings::Settings;
+pub use settings::{SettingsPanel, Switch};
 pub use snapshot::*;
 use throughput::History;
 pub use throughput::{ChartPoint, Throughput};
@@ -215,7 +218,7 @@ impl Facade {
         let _ = self.actions.send(Action::CloseEditor(id));
     }
 
-    /// Relê os Profiles, que a CLI também grava.
+    /// Relê os Profiles e os ajustes, que a CLI também grava.
     pub fn reload(&self) {
         let _ = self.actions.send(Action::Reload);
     }
@@ -296,6 +299,7 @@ struct State {
     /// A seleção inicial já foi decidida, pelo primeiro estado do Helper ou pelo usuário.
     settled: bool,
     session: Session,
+    settings: Settings,
     helper: Requests,
     history: History,
     /// O endereço que a casca ainda tem de abrir.
@@ -326,6 +330,7 @@ impl State {
             editor: None,
             last_editor: 0,
             last_timer: 0,
+            settings: Settings::new(home.settings.clone()),
             helper: Requests::start(home.keychain, Requester { settings: home.settings, socket: home.socket }, answers),
             store: home.profiles,
             profiles: Ok(Vec::new()),
@@ -352,7 +357,10 @@ impl State {
                     self.settled = true;
                 }
             }
-            Action::Reload => self.reload(),
+            Action::Reload => {
+                self.reload();
+                self.settings.read();
+            }
             Action::Perform(Command::Connect { profile_id }) => self.connect(&profile_id),
             Action::Perform(Command::Disconnect) => self.disconnect(),
             Action::Perform(Command::OpenBrowser { profile_id }) => {
@@ -367,6 +375,7 @@ impl State {
                     self.disconnect();
                 }
             }
+            Action::Perform(Command::SetDnsFallback { on }) => self.settings.set_dns_fallback(on),
             Action::Perform(Command::NewProfile) => self.open_editor(|id, _| Some(Editor::create(id))),
             Action::Perform(Command::EditProfile { profile_id, focus_networks }) => {
                 self.reload();
@@ -732,7 +741,7 @@ impl State {
 
     fn snapshot(&self) -> Snapshot {
         let hinted = self.push_hint.as_ref().filter(|h| h.due).map(|h| h.profile_id.as_str());
-        snapshot::snapshot(self.profiles.as_deref(), self.selected_id.as_deref(), &self.session, hinted, self.editor.as_ref())
+        snapshot::snapshot(self.profiles.as_deref(), self.selected_id.as_deref(), &self.session, hinted, self.editor.as_ref(), &self.settings)
     }
 }
 

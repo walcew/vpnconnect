@@ -4,6 +4,7 @@ use chrono::{DateTime, Local};
 
 use super::editor::{Editor, ProfileEditor};
 use super::session::{Asking, Session, Status, Up};
+use super::settings::{Settings, SettingsPanel};
 use crate::models::{is_web_url, AuthType, Engine, VpnProfile};
 
 /// Tudo o que a janela desenha.
@@ -22,6 +23,7 @@ pub struct Snapshot {
     pub request: Option<LoginRequest>,
     /// A sheet de Profile aberta. Um login pode pedir algo com ela aberta: o pedido vai por cima.
     pub editor: Option<ProfileEditor>,
+    pub settings: SettingsPanel,
 }
 
 /// O que um login pede à pessoa antes de seguir.
@@ -132,6 +134,8 @@ pub enum Command {
     NewProfile,
     /// `focus_networks`: para escolher as redes que passam pela VPN.
     EditProfile { profile_id: String, focus_networks: bool },
+    /// Liga ou desliga o DNS fallback, gravando na hora.
+    SetDnsFallback { on: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -213,6 +217,7 @@ pub(super) fn snapshot(
     session: &Session,
     push_hint: Option<&str>,
     editor: Option<&Editor>,
+    settings: &Settings,
 ) -> Snapshot {
     let list = profiles.unwrap_or_default();
     let selected = list.iter().find(|p| Some(p.id.as_str()) == selected_id);
@@ -239,6 +244,7 @@ pub(super) fn snapshot(
             },
         },
         new_profile,
+        settings: settings.view(),
         edit: PanelButton { enabled: sheet_opens && selected.is_some(), ..button("Edit", edit) },
     }
 }
