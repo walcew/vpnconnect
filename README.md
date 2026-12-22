@@ -17,7 +17,10 @@ The UI is inspired by [OpenVPN Connect](https://openvpn.net/client/) — simple,
 - **Two engines** — Fortinet SSL VPN and Check Point (SSL tunnel); each Profile picks its engine when it is created
 - **Multiple VPN profiles** — save and switch between different VPN connections
 - **SAML authentication** — full support for SSO/SAML login flows (Fortinet), and the identity provider login in the browser (Check Point)
-- **Password auth** — Fortinet only; credentials stored securely in the macOS Keychain
+- **Password auth** — on both engines, with the password stored in the macOS Keychain
+- **Second factor** — one-time password (OTP) on both engines, and FortiToken push on Fortinet
+- **Networks through the VPN** — limit a Profile to the networks you choose, instead of the routes the gateway sends
+- **Full tunnel warning** — the app and the CLI tell you when all your traffic goes through the VPN
 - **Certificate trust management** — pin server certificates by SHA256 digest
 - **Native macOS look** — vibrancy blur, overlay title bar, system tray integration
 - **System tray** — connect/disconnect and switch profiles without opening the app
@@ -64,6 +67,15 @@ If the internal names live outside the DNS suffixes the gateway announces, set t
 
 The protocol the engines speak is documented in [docs/fortinet-protocol.md](docs/fortinet-protocol.md) and [docs/checkpoint-protocol.md](docs/checkpoint-protocol.md).
 
+## Platforms and Roadmap
+
+| Platform | Status |
+|---|---|
+| macOS | Supported |
+| Windows, Linux | Planned, no date yet |
+
+The window is moving from Tauri and React to a native interface on each system, starting with SwiftUI on macOS. The VPN engines, the Profiles and the rules stay in Rust, shared by every platform and by the CLI. That release will require macOS 13 (Ventura) or later. The published app still uses Tauri; the decision and its trade-offs are in [ADR 0006](docs/adr/0006-native-swiftui-shell.md) (in Portuguese).
+
 ## Prerequisites
 
 - macOS 12 (Monterey) or later
@@ -94,12 +106,12 @@ cargo tauri dev
 
 ## Contributing
 
-Development guidelines, for people and coding agents alike, are in [AGENTS.md](AGENTS.md) (in Portuguese).
+Development guidelines, for people and coding agents alike, are in [AGENTS.md](AGENTS.md) (in Portuguese). Optional skills for coding agents are pinned in `skills-lock.json`; restore them with `npx skills install`.
 
 ## Tech Stack
 
 - **Backend:** [Tauri v2](https://tauri.app/) + Rust
-- **Frontend:** React 19 + TypeScript + Tailwind CSS v4
+- **Frontend:** React 19 + TypeScript + Tailwind CSS v4 (to be replaced by SwiftUI, see [Platforms and Roadmap](#platforms-and-roadmap))
 - **VPN engines:** Fortinet SSL VPN client in Rust (rustls, utun, PPP) and Check Point SSL tunnel client in Rust (rustls, utun), both running in the privileged Helper
 - **Security:** macOS Keychain for credential storage
 - **DNS:** Native macOS `scutil` integration

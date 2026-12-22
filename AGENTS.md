@@ -9,6 +9,15 @@ A GUI vai deixar o Tauri e virar uma casca SwiftUI nativa ([ADR 0006](docs/adr/0
 - `src/` (React) e a camada Tauri recebem só correções. Tela nova ou redesenho nasce na casca SwiftUI.
 - Regra nova vai para um módulo Rust sem dependência do Tauri, como `profile_store` e `helper_client`, para servir à CLI, à GUI atual e à casca.
 
+## Portabilidade
+
+Hoje só o macOS é entregue e testado, mas o cliente será portado para Windows e Linux. O código novo mantém esse caminho aberto:
+
+- **O comum não conhece o sistema.** Engines, protocolo do Helper, Profiles, estado da GUI, validação e textos usam só Rust portável. Caminho, comando ou API de um sistema fica atrás de uma interface.
+- **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`src-tauri/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes.
+- **Cada sistema terá a sua casca nativa** sobre o mesmo Rust. O contrato da ponte (snapshot e ações) fala do domínio; tipo ou conceito de SwiftUI e AppKit fica na casca.
+- **O suporte a outro sistema entra com o port**, junto de quem o compile e teste. Até lá, basta a separação: nada de `cfg` ou implementação vazia para Windows e Linux.
+
 ## Padrão da casca SwiftUI
 
 - **A casca não decide.** Ela desenha o snapshot que vem do Rust e devolve ações. Estado, validação e textos ficam no Rust, com teste lá.
