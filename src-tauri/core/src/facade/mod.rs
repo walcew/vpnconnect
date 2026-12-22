@@ -34,8 +34,12 @@ enum Action {
     Perform(Command),
     /// Um estado do canal de eventos do Helper.
     HelperState(ConnectionState),
+    /// O canal não reabriu: não há Helper no ar.
+    HelperGone,
     /// O fim do pedido `id` ao Helper.
     Answer { id: u64, result: Result<(), String> },
+    /// O estado que o Helper informou à pergunta feita para a tentativa do pedido `id`.
+    Status { id: u64, state: ConnectionState },
 }
 
 /// Onde a fachada lê os dados do usuário e com que Helper fala. Os testes trocam tudo por um
@@ -43,12 +47,12 @@ enum Action {
 struct Home {
     profiles: Result<ProfileStore, String>,
     settings: Result<SettingsStore, String>,
-    password: Password,
+    password: PasswordLookup,
     socket: PathBuf,
 }
 
 /// Busca a senha de um Profile, pelo id.
-type Password = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>;
+type PasswordLookup = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>;
 
 /// As ações voltam na hora: quem as aplica é a thread da fachada, dona do estado. O que bloqueia (o
 /// Keychain, o socket do Helper) roda em outras duas, que devolvem o resultado como ação.
@@ -101,12 +105,12 @@ impl Facade {
             observer.on_snapshot(shown.clone());
             helper::listen(socket, events);
             for action in inbox {
-                let from_helper = matches!(action, Action::HelperState(_) | Action::Answer { .. });
+                let from_shell = matches!(action, Action::SelectProfile(_) | Action::Reload | Action::Perform(_));
                 state.apply(action);
                 let snapshot = state.snapshot();
                 // O estado repetido do Helper não é uma transição. Já a ação da casca sempre tem
                 // resposta: é por ela que a lista volta ao que o snapshot diz.
-                if from_helper && snapshot == shown {
+                if !from_shell && snapshot == shown {
                     continue;
                 }
                 shown = snapshot;
@@ -155,12 +159,21 @@ impl State {
             Action::Reload => self.reload(),
             Action::Perform(Command::Connect { profile_id }) => self.connect(&profile_id),
             Action::Perform(Command::Disconnect) => {
+                if self.cancel_unsent() {
+                    return;
+                }
                 if let Some(id) = self.session.disconnect() {
                     self.helper.disconnect(id);
                 }
             }
             Action::HelperState(state) => {
-                self.session.on_state(state);
+                // Outra Sessão começou: autorizar o Keychain mais tarde não pode conectar esta.
+                if state.profile_id().is_some() {
+                    self.cancel_unsent();
+                }
+                if let Some(id) = self.session.on_state(state) {
+                    self.helper.status(id);
+                }
                 // A Sessão pode ser de um Profile que a CLI acabou de criar.
                 self.reload();
                 if !std::mem::replace(&mut self.settled, true) {
@@ -168,8 +181,19 @@ impl State {
                     self.selected_id = owner.filter(|id| self.has(id)).or(self.selected_id.take());
                 }
             }
+            Action::HelperGone => self.session.on_helper_gone(),
             Action::Answer { id, result } => self.session.on_answer(id, result),
+            Action::Status { id, state } => self.session.on_status(id, state),
         }
+    }
+
+    /// Desiste do `connect` que ainda não saiu para o Helper; `false` se não há um.
+    fn cancel_unsent(&mut self) -> bool {
+        let cancelled = self.session.connect_request().is_some_and(|id| self.helper.cancel(id));
+        if cancelled {
+            self.session.drop_request();
+        }
+        cancelled
     }
 
     fn connect(&mut self, profile_id: &str) {

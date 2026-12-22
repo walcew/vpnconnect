@@ -28,6 +28,15 @@ struct Live {
     streams: Vec<UnixStream>,
 }
 
+impl Live {
+    fn change(&mut self, new: Value) {
+        for stream in &mut self.streams {
+            write(stream, &state(new.clone()));
+        }
+        self.state = new;
+    }
+}
+
 impl FakeHelper {
     /// Sobe o Helper em `socket` com o estado `state` (o corpo do evento, ex.
     /// `{"state": "disconnected"}`). `script` responde a cada request com a lista de quadros.
@@ -65,6 +74,10 @@ impl FakeHelper {
                                 write(&mut stream, &response(live.state.clone()));
                                 continue;
                             }
+                            if let Some(new) = frame.get("become") {
+                                live.lock().unwrap().change(new.clone());
+                                continue;
+                            }
                             write(&mut stream, &frame);
                         }
                     }
@@ -75,21 +88,21 @@ impl FakeHelper {
     }
 
     /// Helper que responde `status` com o estado atual, `version` com a versão e o resto com ok.
+    /// Como no real, o `connect` aceito já deixa o estado em `connecting`.
     pub fn with_state(socket: &Path, state: Value) -> Self {
         Self::start(socket, state, |req| match req["cmd"].as_str() {
             Some("status") => vec![current_state()],
             Some("version") => vec![response(json!({"version": env!("CARGO_PKG_VERSION")}))],
+            Some("connect") => {
+                vec![change_to(json!({"state": "connecting", "profile_id": req["profile"]["id"]})), response(json!({}))]
+            }
             _ => vec![response(json!({}))],
         })
     }
 
     /// Muda o estado e manda o evento a todas as conexões abertas.
     pub fn emit(&self, new: Value) {
-        let mut live = self.live.lock().unwrap();
-        for stream in &mut live.streams {
-            write(stream, &state(new.clone()));
-        }
-        live.state = new;
+        self.live.lock().unwrap().change(new);
     }
 
     /// Fecha as conexões abertas, como um Helper que reinicia; quem reabrir recebe o estado atual.
@@ -181,4 +194,9 @@ pub fn hang_up() -> Value {
 /// chegar depois de uma mudança mais nova.
 pub fn current_state() -> Value {
     json!("current state")
+}
+
+/// Um quadro especial do roteiro: muda o estado neste ponto, como [`FakeHelper::emit`].
+pub fn change_to(state: Value) -> Value {
+    json!({"become": state})
 }

@@ -4,7 +4,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use vpnconnect_fake_helper::{refusal, response, FakeHelper};
+use vpnconnect_fake_helper::{change_to, current_state, refusal, response, FakeHelper};
 
 use super::*;
 use crate::models::{AuthType, Engine};
@@ -382,9 +382,10 @@ fn cancel_and_disconnect_ask_the_helper_and_the_row_goes_back_to_the_host() {
     }
 }
 
-#[test]
-fn a_login_cancelled_while_the_keychain_waits_never_reaches_the_helper() {
-    let dir = home(&[VpnProfile { username: Some("j.doe".into()), ..profile("alpha") }]);
+/// Uma fachada em que cada senha pedida ao Keychain espera um envio no canal devolvido.
+fn with_slow_keychain(names: &[&str]) -> (Shell, FakeHelper, Sender<()>) {
+    let profiles: Vec<_> = names.iter().map(|n| VpnProfile { username: Some("j.doe".into()), ..profile(n) }).collect();
+    let dir = home(&profiles);
     let helper = FakeHelper::with_state(&dir.join("helper.sock"), idle());
     let (answer, keychain) = mpsc::channel::<()>();
     let shell = Shell::open_with_passwords(dir, move |_| {
@@ -392,16 +393,107 @@ fn a_login_cancelled_while_the_keychain_waits_never_reaches_the_helper() {
         Ok(Some("s3cret".into()))
     });
     shell.next();
+    (shell, helper, answer)
+}
+
+/// Os `profile.id` dos `connect` que chegaram ao Helper.
+fn connects(helper: &FakeHelper) -> Vec<String> {
+    let requests = helper.requests();
+    requests.iter().filter(|r| r["cmd"] == "connect").map(|r| r["profile"]["id"].as_str().unwrap().into()).collect()
+}
+
+#[test]
+fn a_login_cancelled_while_the_keychain_waits_ends_at_once_and_never_reaches_the_helper() {
+    let (shell, helper, answer) = with_slow_keychain(&["alpha", "mike"]);
     shell.press("Connect");
     shell.until_title("Connecting…");
     shell.press("Cancel");
-    shell.until_title("Disconnecting…");
+    let s = shell.next();
+    assert_eq!((face(&s), status(&s, "alpha")), (("Not connected", Tone::Off, vec!["Connect"]), None));
+
+    // Os pedidos saem em ordem: quando o connect do mike chega, a vez do alpha já passou.
+    shell.facade.perform(Command::Connect { profile_id: "mike".into() });
     answer.send(()).unwrap();
-    // O segundo `status` é o do Disconnect, que sai depois do connect na fila.
-    wait_for_requests(&helper, "status", 2);
-    assert!(!helper.commands().iter().any(|c| c == "connect"), "{:?}", helper.commands());
-    shell.facade.reload();
-    shell.until_title("Not connected");
+    answer.send(()).unwrap();
+    helper.wait_for("connect");
+    assert_eq!(connects(&helper), ["mike"]);
+    assert!(!helper.commands().iter().any(|c| c == "disconnect"), "{:?}", helper.commands());
+}
+
+#[test]
+fn a_cancel_racing_the_connect_never_leaves_a_login_behind() {
+    let dir = home(&[browser("alpha")]);
+    std::fs::write(dir.join("settings.json"), r#"{"dns_fallback": false}"#).unwrap();
+    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), |r| match r["cmd"].as_str() {
+        Some("connect") => vec![change_to(connecting("alpha")), response(json!({}))],
+        Some("disconnect") => vec![change_to(idle()), response(json!({}))],
+        _ => vec![current_state()],
+    });
+    let shell = Shell::open_in(dir);
+    shell.next();
+    for i in 0..200 {
+        shell.facade.perform(Command::Connect { profile_id: "alpha".into() });
+        // De nada a 1 ms, para o Cancel cair dos dois lados do envio.
+        std::thread::sleep(Duration::from_micros(i % 20 * 50));
+        shell.facade.perform(Command::Disconnect);
+        shell.until_title("Connecting…");
+        shell.until_title("Not connected");
+    }
+    let sent: Vec<_> = helper.commands().into_iter().filter(|c| c != "status").collect();
+    assert!(sent.chunks(2).all(|pair| pair == ["connect", "disconnect"]), "{sent:?}");
+}
+
+#[test]
+fn a_login_waiting_for_the_keychain_is_dropped_when_another_session_starts() {
+    let (shell, helper, answer) = with_slow_keychain(&["alpha", "mike"]);
+    shell.press("Connect");
+    shell.until_title("Connecting…");
+    // A CLI conecta o mike, e a Sessão dele acaba antes de o Keychain responder.
+    helper.emit(connected("mike"));
+    shell.until("the other session", |s| status(s, "mike") == Some(("Connected", Tone::Connected)));
+    helper.emit(idle());
+    shell.until("the end", |s| status(s, "mike").is_none());
+
+    // Autorizar só agora não conecta o alpha: dá tempo de o pedido dele sair, se fosse sair.
+    answer.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    shell.facade.perform(Command::Connect { profile_id: "mike".into() });
+    answer.send(()).unwrap();
+    helper.wait_for("connect");
+    assert_eq!(connects(&helper), ["mike"]);
+}
+
+#[test]
+fn a_helper_that_is_gone_ends_the_session_and_the_login() {
+    for (state, title, tone) in [(connected("alpha"), "Not connected", Tone::Off), (connecting("alpha"), "Couldn’t connect", Tone::Failed)] {
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], state);
+        shell.until("the session", |s| status(s, "alpha").is_some());
+        // Sem o socket, a reabertura do canal falha.
+        let socket = shell.dir.join("helper.sock");
+        std::fs::remove_file(&socket).unwrap();
+        helper.drop_connections();
+        let s = shell.next();
+        assert_eq!((face(&s), header(&s).subtitle.as_str()), ((title, tone, vec!["Connect"]), "The Helper stopped responding, so the session ended."));
+
+        // O Helper que volta não tem Sessão: o motivo fica, e dá para conectar.
+        let helper = FakeHelper::with_state(&socket, idle());
+        shell.press("Connect");
+        helper.wait_for("connect");
+        helper.emit(connected("alpha"));
+        shell.until_title("Connected");
+    }
+}
+
+#[test]
+fn a_helper_that_is_not_there_when_the_window_opens_does_not_settle_the_selection() {
+    let dir = home(&[browser("alpha"), browser("mike")]);
+    let socket = dir.join("helper.sock");
+    let shell = Shell::open_in(dir);
+    shell.next();
+    // Já houve ao menos uma tentativa sem Helper: a fachada tenta assim que abre.
+    std::thread::sleep(Duration::from_millis(200));
+    let _helper = FakeHelper::with_state(&socket, connected("mike"));
+    assert_eq!(shell.until("the session", |s| status(s, "mike").is_some()).title, "mike");
 }
 
 #[test]
@@ -535,8 +627,9 @@ fn a_session_started_or_ended_by_the_cli_shows_without_any_action() {
     // Um Profile que a CLI acabou de criar entra na lista com a Sessão dele, sem mudar a seleção.
     write(&shell.dir, &[browser("alpha"), browser("mike")]);
     helper.emit(connected("mike"));
-    let s = shell.until("the session", |s| s.profiles.len() == 2);
-    assert_eq!((s.title.as_str(), status(&s, "mike")), ("alpha", Some(("Connected", Tone::Connected))));
+    // A releitura do estado inicial já pode trazer o mike, ainda sem a Sessão.
+    let s = shell.until("the session", |s| s.profiles.len() == 2 && status(s, "mike") == Some(("Connected", Tone::Connected)));
+    assert_eq!(s.title, "alpha");
     helper.emit(idle());
     assert_eq!(status(&shell.next(), "mike"), None);
 }
@@ -613,9 +706,9 @@ fn every_state_of_a_login_has_words_and_a_way_out() {
 #[test]
 fn a_session_the_helper_keeps_after_a_failed_disconnect_stays_on_screen_with_the_reason() {
     let dir = home(&[browser("alpha")]);
-    let _helper = FakeHelper::start(&dir.join("helper.sock"), connected("alpha"), |r| match r["cmd"].as_str() {
+    let helper = FakeHelper::start(&dir.join("helper.sock"), connected("alpha"), |r| match r["cmd"].as_str() {
         Some("disconnect") => vec![refusal("Not now")],
-        _ => vec![response(connected("alpha"))],
+        _ => vec![current_state()],
     });
     let shell = Shell::open_in(dir);
     shell.until_title("Connected");
@@ -623,6 +716,12 @@ fn a_session_the_helper_keeps_after_a_failed_disconnect_stays_on_screen_with_the
     shell.until_title("Disconnecting…");
     let s = shell.until_title("Connected");
     assert_eq!((header(&s).subtitle.as_str(), face(&s).2), ("Couldn’t disconnect: Not now", vec!["Disconnect"]));
+
+    // O estado repetido de um canal que reabre não apaga o motivo; a lista mudada mostra a releitura dele.
+    write(&shell.dir, &[browser("alpha"), browser("mike")]);
+    helper.drop_connections();
+    let s = shell.next();
+    assert_eq!((s.profiles.len(), header(&s).subtitle.as_str()), (2, "Couldn’t disconnect: Not now"));
 }
 
 #[test]
@@ -648,14 +747,7 @@ fn a_reason_from_before_the_window_opened_belongs_to_no_profile() {
 
 #[test]
 fn a_state_from_before_the_connect_does_not_end_the_attempt() {
-    let dir = home(&[VpnProfile { username: Some("j.doe".into()), ..profile("alpha") }]);
-    let helper = FakeHelper::with_state(&dir.join("helper.sock"), idle());
-    let (answer, keychain) = mpsc::channel::<()>();
-    let shell = Shell::open_with_passwords(dir, move |_| {
-        let _ = keychain.recv();
-        Ok(Some("s3cret".into()))
-    });
-    shell.next();
+    let (shell, helper, answer) = with_slow_keychain(&["alpha"]);
     helper.wait_for("status");
     shell.press("Connect");
     shell.until_title("Connecting…");
@@ -665,6 +757,51 @@ fn a_state_from_before_the_connect_does_not_end_the_attempt() {
     assert_eq!(face(&s), ("Connecting…", Tone::Busy, vec!["Cancel"]));
     answer.send(()).unwrap();
     helper.wait_for("connect");
+}
+
+/// Um Helper que aceita o `connect` sem o `connecting` chegar pelo canal, e passa a responder
+/// `status` com `after`.
+fn with_silent_connect(after: Value) -> (Shell, FakeHelper) {
+    let dir = home(&[browser("alpha")]);
+    let accepted = std::sync::atomic::AtomicBool::new(false);
+    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), move |r| {
+        if r["cmd"] == "connect" {
+            accepted.store(true, std::sync::atomic::Ordering::Relaxed);
+            return vec![response(json!({}))];
+        }
+        vec![response(if accepted.load(std::sync::atomic::Ordering::Relaxed) { after.clone() } else { idle() })]
+    });
+    let shell = Shell::open_in(dir);
+    shell.next();
+    helper.wait_for("status");
+    shell.press("Connect");
+    helper.wait_for("connect");
+    shell.until_title("Connecting…");
+    // Dá tempo de a fachada receber a resposta, que não muda nada na tela.
+    std::thread::sleep(Duration::from_millis(200));
+    (shell, helper)
+}
+
+#[test]
+fn an_old_reason_that_arrives_after_the_connect_is_not_the_one_of_the_attempt() {
+    let (shell, helper) = with_silent_connect(connecting("alpha"));
+    let asked = helper.commands().len();
+    helper.emit(failed("Login failed: old"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while helper.commands().len() == asked {
+        assert!(Instant::now() < deadline, "the facade did not ask for the status");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    helper.emit(connected("alpha"));
+    assert_eq!(header(&shell.next()).title, "Connected");
+}
+
+#[test]
+fn an_attempt_that_ended_while_the_channel_was_down_shows_its_own_reason() {
+    let (shell, helper) = with_silent_connect(failed("Login failed: new"));
+    helper.emit(failed("Login failed: old"));
+    let s = shell.next();
+    assert_eq!((header(&s).title.as_str(), header(&s).subtitle.as_str()), ("Couldn’t connect", "Login failed: new"));
 }
 
 #[test]

@@ -139,7 +139,12 @@ fn tone(status: &Status) -> Tone {
         Status::Connected(_) => Tone::Connected,
         Status::Failed(_) => Tone::Failed,
         Status::Ended(_) => Tone::Off,
-        _ => Tone::Busy,
+        Status::Connecting
+        | Status::WaitingSignIn
+        | Status::WaitingApproval
+        | Status::WaitingCode
+        | Status::Reconnecting
+        | Status::Disconnecting => Tone::Busy,
     }
 }
 
@@ -148,7 +153,7 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
     let status = match session.status() {
         Some((owner, status)) if owner == p.id => status,
         other => {
-            let blocked = other.filter(|(_, status)| status.is_live()).map(|(owner, status)| {
+            let blocked = other.and_then(|(owner, status)| {
                 let owner = profiles.iter().find(|p| p.id == owner).map_or("Another Profile", |p| &p.name);
                 blocked_by(owner, &status)
             });
@@ -176,20 +181,23 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
         Status::Connected(_) | Status::Reconnecting => vec![end("Disconnect")],
         Status::Disconnecting => vec![],
         Status::Failed(_) | Status::Ended(_) => vec![connect(true)],
-        _ => vec![end("Cancel")],
+        Status::Connecting | Status::WaitingSignIn | Status::WaitingApproval | Status::WaitingCode => vec![end("Cancel")],
     };
     let subtitle = session.disconnect_error().map_or(subtitle, |e| format!("Couldn’t disconnect: {e}"));
     PanelHeader { tone: tone(&status), title: title.into(), subtitle, buttons }
 }
 
-/// Por que o Connect de um Profile espera o de outro.
-fn blocked_by(owner: &str, status: &Status) -> String {
-    match status {
+/// Por que o Connect de um Profile espera o de outro; `None` se não espera.
+fn blocked_by(owner: &str, status: &Status) -> Option<String> {
+    Some(match status {
         Status::Connected(_) => format!("{owner} is connected. Disconnect it to connect here."),
         Status::Reconnecting => format!("{owner} is reconnecting. Disconnect it to connect here."),
         Status::Disconnecting => format!("{owner} is disconnecting."),
-        _ => format!("{owner} is connecting. Cancel it to connect here."),
-    }
+        Status::Connecting | Status::WaitingSignIn | Status::WaitingApproval | Status::WaitingCode => {
+            format!("{owner} is connecting. Cancel it to connect here.")
+        }
+        Status::Failed(_) | Status::Ended(_) => return None,
+    })
 }
 
 /// A hora no fuso do Mac, com o dia se não for hoje.

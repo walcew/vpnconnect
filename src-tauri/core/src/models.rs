@@ -110,7 +110,7 @@ impl VpnProfile {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ConnectionState {
     Disconnected,
     /// `resuming`: o Helper reabre o túnel de uma Sessão que já esteve no ar (Reconexão automática).

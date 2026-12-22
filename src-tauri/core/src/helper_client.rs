@@ -183,13 +183,9 @@ impl Channel {
             let frame = self
                 .next(TIMEOUT)?
                 .ok_or_else(|| HelperError::Unavailable("Timed out waiting for the helper response".into()))?;
-            match frame["type"].as_str() {
-                Some("response") if frame["ok"] == true => return Ok(frame),
-                Some("response") => {
-                    return Err(HelperError::Refused(frame["error"].as_str().unwrap_or("Unknown helper error").to_string()))
-                }
-                _ if is_uid_refusal(&frame) => return Err(HelperError::Unauthorized),
-                _ => {}
+            check_refusal(&frame)?;
+            if frame["type"] == "response" {
+                return Ok(frame);
             }
         }
     }
@@ -211,6 +207,16 @@ impl Channel {
             Err(e) => Err(Unavailable(format!("Failed to read response: {}", e))),
         }
     }
+}
+
+fn check_refusal(frame: &Value) -> Result<(), HelperError> {
+    if is_uid_refusal(frame) {
+        return Err(HelperError::Unauthorized);
+    }
+    if frame["type"] == "response" && frame["ok"] != true {
+        return Err(HelperError::Refused(frame["error"].as_str().unwrap_or("Unknown helper error").to_string()));
+    }
+    Ok(())
 }
 
 /// Envia um comando numa conexão curta e devolve a resposta.
@@ -235,7 +241,7 @@ pub fn disconnect(path: &Path) -> Result<(), HelperError> {
 const END_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// O estado final de um [`end_session`], como o Helper o mandou.
-pub enum End {
+pub enum SessionEnd {
     /// Não havia Sessão nem login.
     NoSession(Value),
     Ended(Value),
@@ -244,25 +250,27 @@ pub enum End {
 }
 
 /// Encerra a Sessão conectada ou o login pendente, venha de onde vier, e espera o fim.
-pub fn end_session(path: &Path) -> Result<End, HelperError> {
+pub fn end_session(path: &Path) -> Result<SessionEnd, HelperError> {
     let mut channel = Channel::open(path)?;
     let current = channel.request(&status_request())?;
     if current["state"] == "disconnected" {
-        return Ok(End::NoSession(current));
+        return Ok(SessionEnd::NoSession(current));
     }
-    channel.request(&json!({"v": 2, "cmd": "disconnect"}))?;
+    // Lê tudo em ordem: se a Sessão acabou nesse meio tempo, o `disconnected` pode vir antes da resposta.
+    channel.send(&json!({"v": 2, "cmd": "disconnect"}))?;
     let deadline = Instant::now() + END_TIMEOUT;
     while let Some(frame) = channel.next(deadline.saturating_duration_since(Instant::now()))? {
         if frame["event"] == "state" && frame["state"] == "disconnected" {
-            return Ok(End::Ended(frame));
+            return Ok(SessionEnd::Ended(frame));
         }
+        check_refusal(&frame)?;
     }
-    // O `disconnected` pode ter saído antes da resposta ao `disconnect`, e aí foi descartado.
+    // O Helper descarta eventos de um cliente que se atrasa, e o `disconnected` pode ser um deles.
     let current = channel.request(&status_request())?;
     if current["state"] == "disconnected" {
-        return Ok(End::Ended(current));
+        return Ok(SessionEnd::Ended(current));
     }
-    Ok(End::StillActive(format!("The session is still {} after {} s", current["state"], END_TIMEOUT.as_secs())))
+    Ok(SessionEnd::StillActive(format!("The session is still {} after {} s", current["state"], END_TIMEOUT.as_secs())))
 }
 
 /// Versão do Helper instalado; `Err` se ele não está rodando.
@@ -349,11 +357,22 @@ fn listen_once(path: &Path, on: &mut impl FnMut(Incoming)) -> Result<(), String>
 /// Mantém a conexão de eventos aberta para sempre, reabrindo com espera
 /// crescente (1s a 15s) quando o Helper some.
 pub fn run_events(path: &Path, mut on: impl FnMut(Incoming)) {
+    watch(path, |incoming| {
+        if let Some(incoming) = incoming {
+            on(incoming);
+        }
+    })
+}
+
+/// Como [`run_events`], e chama com `None` a cada tentativa de abrir que falha: não há Helper no ar,
+/// nem Sessão, que vive no processo dele. A queda que reabre logo não conta.
+pub fn watch(path: &Path, mut on: impl FnMut(Option<Incoming>)) {
     let mut delay = RECONNECT_MIN;
     loop {
-        delay = match listen_once(path, &mut on) {
+        delay = match listen_once(path, &mut |incoming| on(Some(incoming))) {
             Ok(()) => RECONNECT_MIN,
             Err(e) => {
+                on(None);
                 log::debug!("Helper event channel unavailable: {}", e);
                 next_delay(delay)
             }
@@ -506,6 +525,23 @@ mod tests {
             |_| vec![json!({"v": 2, "type": "response", "ok": false, "error": "Invalid request: nope"})],
         );
         assert_eq!(String::from(disconnect(&path).unwrap_err()), "Invalid request: nope");
+    }
+
+    #[test]
+    fn end_session_does_not_wait_for_a_session_that_ended_before_the_disconnect() {
+        let ended = json!({"v": 2, "type": "response", "ok": true, "state": "disconnected"});
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let (path, _rx) = fake_helper(vec![], move |cmd| match cmd["cmd"].as_str() {
+            Some("status") if !asked.swap(true, std::sync::atomic::Ordering::Relaxed) => {
+                vec![json!({"v": 2, "type": "response", "ok": true, "state": "connected"})]
+            }
+            Some("status") => vec![ended.clone()],
+            // O evento do fim sai antes da resposta, e nenhum outro vem depois.
+            _ => vec![event(json!({"event": "state", "state": "disconnected"})), ok()],
+        });
+        let (tx, done) = mpsc::channel();
+        std::thread::spawn(move || tx.send(matches!(end_session(&path), Ok(SessionEnd::Ended(_)))));
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true));
     }
 
     #[test]
