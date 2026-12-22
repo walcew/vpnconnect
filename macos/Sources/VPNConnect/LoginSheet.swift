@@ -65,11 +65,14 @@ struct LoginSheet: View {
                     Button(request.confirm, action: onTrust)
                     Button(request.cancel, role: .cancel, action: onCancel)
                         .keyboardShortcut(.defaultAction)
+                        // Com a navegação por teclado, o espaço aciona o botão em foco: que seja este.
+                        .focused($focused)
                 }
                 // Um botão só tem um atalho: o Esc vai neste, invisível.
                 .background {
                     Button(request.cancel, action: onCancel)
                         .keyboardShortcut(.cancelAction)
+                        .focusable(false)
                         .opacity(0)
                         .accessibilityHidden(true)
                 }
