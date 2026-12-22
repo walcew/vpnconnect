@@ -108,10 +108,14 @@ struct Home {
     keychain: Keychain,
     installer: Installer,
     socket: PathBuf,
+    patience: Patience,
     after: Timer,
     clock: Clock,
 }
 
+/// Quanto o canal de eventos espera, de fato, no lugar de cada espera entre tentativas. Os testes a
+/// esticam.
+type Patience = Box<dyn Fn(Duration) -> Duration + Send>;
 /// Chama [`Expire`] depois do prazo. Os testes guardam a chamada e a fazem quando querem.
 type Timer = Box<dyn Fn(Duration, Expire) + Send>;
 type Expire = Box<dyn FnOnce() + Send>;
@@ -162,6 +166,7 @@ impl Facade {
             },
             installer: Installer::current(),
             socket: helper_client::socket_path(),
+            patience: Box::new(|wait| wait),
             after: Box::new(|wait, expire| {
                 std::thread::spawn(move || {
                     std::thread::sleep(wait);
@@ -232,8 +237,6 @@ impl Facade {
 impl Facade {
     fn start(home: Home, observer: Box<dyn FacadeObserver>) -> Arc<Self> {
         let (actions, inbox) = mpsc::channel();
-        let events = actions.clone();
-        let socket = home.socket.clone();
         let answers = actions.clone();
         std::thread::spawn(move || {
             let mut state = State::new(home, answers);
@@ -241,7 +244,6 @@ impl Facade {
             let mut throughput = state.throughput();
             observer.on_throughput(throughput.clone());
             observer.on_snapshot(shown.clone());
-            helper::listen(socket, events);
             // O id do último pedido que mostrou a janela.
             let mut raised = None;
             for action in inbox {
@@ -330,6 +332,8 @@ struct State {
 
 impl State {
     fn new(home: Home, answers: Sender<Action>) -> Self {
+        let (wake, woken) = mpsc::channel();
+        let (socket, events) = (home.socket.clone(), answers.clone());
         let mut state = Self {
             after: home.after,
             clock: home.clock,
@@ -340,7 +344,7 @@ impl State {
             last_editor: 0,
             last_timer: 0,
             settings: Settings::new(home.settings.clone()),
-            helper: Requests::start(home.keychain, home.installer, Requester { settings: home.settings, socket: home.socket }, answers),
+            helper: Requests::start(home.keychain, home.installer, Requester { settings: home.settings, socket: home.socket }, wake, answers),
             store: home.profiles,
             profiles: Ok(Vec::new()),
             selected_id: None,
@@ -354,6 +358,7 @@ impl State {
         };
         state.reload();
         state.helper.check_helper();
+        helper::listen(socket, woken, home.patience, events);
         state
     }
 

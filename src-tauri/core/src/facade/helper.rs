@@ -3,12 +3,12 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
 use super::settings::HelperJob;
-use super::{Action, Keychain};
+use super::{Action, Keychain, Patience};
 use crate::helper_installer::{refuse_in_session, Installer};
 use crate::helper_client::{self, Cause, Credentials, Incoming, SessionEnd, Watched};
 use crate::models::{ConnectionState, VpnProfile};
@@ -16,10 +16,20 @@ use crate::preconnect;
 use crate::profile_store::{has_session, DeleteProfileError};
 use crate::settings_store::SettingsStore;
 
-/// Entrega os estados do Helper à fachada, reabrindo o canal sempre que ele cai, e avisa se ele sumiu.
-pub(super) fn listen(socket: PathBuf, actions: Sender<Action>) {
+/// Entrega os estados do Helper à fachada, reabrindo o canal sempre que ele cai, e avisa se ele sumiu. Um
+/// sinal em `woken` encurta a espera entre as tentativas.
+pub(super) fn listen(socket: PathBuf, woken: Receiver<()>, patience: Patience, actions: Sender<Action>) {
     std::thread::spawn(move || {
-        helper_client::watch(&socket, |watched| {
+        let pause = |delay| match woken.recv_timeout(patience(delay)) {
+            Ok(()) => true,
+            Err(RecvTimeoutError::Timeout) => false,
+            // Sem quem acorde, a espera é a de sempre.
+            Err(RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(delay);
+                false
+            }
+        };
+        helper_client::watch_waking(&socket, pause, |watched| {
             let action = match watched {
                 Watched::Opened => Action::HelperOpened,
                 Watched::Frame(Incoming::State { state, cert_digest, cause }) => Action::HelperState(state, cert_digest, cause),
@@ -86,7 +96,9 @@ pub(super) struct Requests {
 }
 
 impl Requests {
-    pub fn start(keychain: Keychain, installer: Installer, requester: Requester, answers: Sender<Action>) -> Self {
+    /// `wake` acorda o canal de eventos ao fim de uma instalação: o Helper novo já responde, e o canal
+    /// poderia levar até `RECONNECT_MAX` para tentar de novo.
+    pub fn start(keychain: Keychain, installer: Installer, requester: Requester, wake: Sender<()>, answers: Sender<Action>) -> Self {
         // A terceira thread: o diálogo de administrador segura a instalação, e a checagem pode demorar. Um
         // por vez e na ordem, para uma checagem antiga não cobrir o que veio depois.
         let (installer_queue, jobs_of_installer) = mpsc::channel::<Option<HelperJob>>();
@@ -102,6 +114,9 @@ impl Requests {
                     // Pergunta ao Helper: a CLI pode ter conectado sem o evento ter chegado.
                     refuse_in_session(&helper_socket).and_then(|()| step()).map_err(|e| e.to_string())
                 });
+                if done.is_some() {
+                    let _ = wake.send(());
+                }
                 let _ = checked.send(Action::HelperChecked { done, status: (installer.status)() });
             }
         });

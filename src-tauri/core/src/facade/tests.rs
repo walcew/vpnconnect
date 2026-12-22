@@ -90,6 +90,11 @@ impl Shell {
     }
 
     fn open_with(dir: PathBuf, keychain: Keychain, installer: Installer) -> Self {
+        Self::open_patient(dir, keychain, installer, Box::new(|wait| wait))
+    }
+
+    /// `patience` diz quanto o canal de eventos espera de fato em cada espera entre tentativas.
+    fn open_patient(dir: PathBuf, keychain: Keychain, installer: Installer, patience: Patience) -> Self {
         let (tx, snapshots) = mpsc::channel();
         let (samples, throughput) = mpsc::channel();
         let (opens, urls) = mpsc::channel();
@@ -104,6 +109,7 @@ impl Shell {
             keychain,
             installer,
             socket: dir.join("helper.sock"),
+            patience,
             after: Box::new(move |wait, expire| {
                 let _ = deadlines.send((wait, expire));
             }),
@@ -121,6 +127,13 @@ impl Shell {
         let snapshot = self.snapshots.recv_timeout(Duration::from_secs(5)).expect("no snapshot");
         *self.shown.borrow_mut() = Some(snapshot.clone());
         snapshot
+    }
+
+    /// Como [`Self::until`], e vale o que a janela já mostra: o canal de eventos e a checagem do Helper não
+    /// têm ordem entre si.
+    fn reached(&self, what: &str, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let shown = self.shown.borrow().clone().filter(&done);
+        shown.unwrap_or_else(|| self.until(what, done))
     }
 
     /// Os snapshots até o primeiro que atende a condição, que vem por último.

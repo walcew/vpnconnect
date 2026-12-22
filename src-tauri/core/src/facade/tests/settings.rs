@@ -268,7 +268,7 @@ fn a_session_in_the_air_keeps_the_helper_where_it_is_and_says_why() {
     let dir = home(&[browser("alpha"), browser("mike")]);
     let helper = FakeHelper::with_state(&dir.join("helper.sock"), connected("alpha"));
     let (shell, mac) = open_on(dir, outdated());
-    let s = shell.until("the session", |s| header(s).title == "Connected");
+    let s = shell.reached("the session", |s| header(s).title == "Connected");
     // Sobre o dono da Sessão não há aviso: não há Connect para explicar.
     assert_eq!(notice(&s), None);
     let h = &s.settings.helper;
@@ -400,7 +400,7 @@ fn a_session_that_starts_closes_the_uninstall_question() {
     wait_for_requests(&helper, "status", 1);
     assert!(perform(&shell, Command::AskUninstallHelper).settings.helper.confirmation.is_some());
     helper.emit(connected("alpha"));
-    let s = shell.until("the session", |s| header(s).title == "Connected");
+    let s = shell.reached("the session", |s| header(s).title == "Connected");
     assert_eq!(s.settings.helper.confirmation, None);
     // O Uninstall atrasado, do alerta que se fechou.
     assert_eq!(perform(&shell, Command::UninstallHelper).settings.helper.progress, None);
@@ -455,7 +455,7 @@ fn an_enormous_name_of_the_session_owner_does_not_stretch_the_notice() {
     let dir = home(&[long, browser("mike")]);
     let _helper = FakeHelper::with_state(&dir.join("helper.sock"), connected("alpha"));
     let (shell, _mac) = open_on(dir, outdated());
-    shell.until("the session", |s| header(s).title == "Connected");
+    shell.reached("the session", |s| header(s).title == "Connected");
     shell.facade.select_profile("mike".into());
     let s = shell.until("mike", |s| s.title == "mike");
     let text = notice(&s).expect("a notice").1;
@@ -479,7 +479,7 @@ fn a_session_the_window_does_not_list_is_disconnected_from_the_notice() {
         });
         let (shell, _mac) = open_on(dir, outdated());
         let disconnect = |s: &Snapshot| s.helper_notice.as_ref().is_some_and(|n| n.button.command == Command::Disconnect && n.button.enabled);
-        let s = shell.until("the way out", disconnect);
+        let s = shell.reached("the way out", disconnect);
         let (title, text, label, _) = notice(&s).unwrap();
         assert_eq!((title, label), ("The Helper is out of date", "Disconnect"));
         assert!(text.ends_with("\nDisconnect the session before changing the Helper."), "{text}");
@@ -506,7 +506,7 @@ fn a_helper_that_stopped_answering_can_be_replaced_even_with_a_session_known() {
     });
     let (shell, mac) = open_on(dir, stopped());
     wait_for_requests(&helper, "status", 1);
-    let s = shell.until("the session", |s| header(s).title == "Connected");
+    let s = shell.reached("the session", |s| header(s).title == "Connected");
     let h = &s.settings.helper;
     assert_eq!((labels(&h.buttons), h.hint.as_deref()), (vec![("Reinstall…", true), ("Uninstall…", true)], None));
 
@@ -523,4 +523,29 @@ fn a_helper_that_stopped_answering_can_be_replaced_even_with_a_session_known() {
     mac.answer(Ok(()), missing());
     until_helper(&shell, "Not installed");
     assert_eq!(mac.calls(), ["install", "uninstall"]);
+}
+
+#[test]
+fn the_event_channel_does_not_wait_out_its_backoff_after_an_install() {
+    let dir = home(&[browser("alpha")]);
+    let socket = dir.join("helper.sock");
+    let (mac, installer) = Mac::new(missing());
+    let keychain = file_keychain(&dir);
+    // O canal esperaria uma hora entre as tentativas: só o fim da instalação o acorda.
+    let (waiting, waits) = mpsc::channel();
+    let patience: Patience = Box::new(move |_| {
+        let _ = waiting.send(());
+        Duration::from_secs(3600)
+    });
+    let shell = Shell::open_patient(dir, keychain, installer, patience);
+    waits.recv_timeout(Duration::from_secs(5)).expect("the channel to fail once");
+    until_helper(&shell, "Not installed");
+
+    perform(&shell, Command::InstallHelper);
+    let helper = FakeHelper::with_state(&socket, idle());
+    mac.answer(Ok(()), running());
+    until_helper(&shell, "Running");
+    // Só o canal de eventos conta a Sessão.
+    helper.emit(connected("alpha"));
+    shell.reached("the session", |s| header(s).title == "Connected");
 }

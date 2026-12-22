@@ -380,7 +380,17 @@ pub enum Watched {
 
 /// Como [`run_events`], e conta também quando o canal abre e quando não consegue abrir. A queda que
 /// reabre logo não passa por [`Watched::Gone`].
-pub fn watch(path: &Path, mut on: impl FnMut(Watched)) {
+pub fn watch(path: &Path, on: impl FnMut(Watched)) {
+    let pause = |delay| {
+        std::thread::sleep(delay);
+        false
+    };
+    watch_waking(path, pause, on)
+}
+
+/// Como [`watch`], com a espera entre as tentativas por conta de quem chama. `pause` devolve `true` se foi
+/// interrompida porque vale tentar já, e a espera crescente recomeça.
+pub(crate) fn watch_waking(path: &Path, mut pause: impl FnMut(Duration) -> bool, mut on: impl FnMut(Watched)) {
     let mut delay = RECONNECT_MIN;
     loop {
         delay = match listen_once(path, &mut on) {
@@ -391,7 +401,9 @@ pub fn watch(path: &Path, mut on: impl FnMut(Watched)) {
                 next_delay(delay)
             }
         };
-        std::thread::sleep(delay);
+        if pause(delay) {
+            delay = RECONNECT_MIN;
+        }
     }
 }
 
