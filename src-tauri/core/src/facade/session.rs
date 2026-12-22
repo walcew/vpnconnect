@@ -7,6 +7,7 @@ use crate::helper_client::Credentials;
 use crate::models::{ConnectionState, VpnProfile};
 
 const HELPER_GONE: &str = "The Helper stopped responding, so the session ended.";
+const HELPER_GONE_BEFORE_LOGIN: &str = "The Helper stopped responding.";
 
 pub(super) enum Status<'a> {
     /// O Connect que ainda não saiu para o Helper: espera a senha e, numa troca, o fim da Sessão.
@@ -39,7 +40,7 @@ pub(super) struct Up<'a> {
 pub(super) enum Step {
     /// Lê as credenciais, antes de mexer na Sessão.
     Prepare(u64, VpnProfile),
-    Connect(u64, VpnProfile, Credentials),
+    Connect(u64, VpnProfile, Credentials, Option<String>),
     /// O id do pedido e o Profile cuja Sessão ele encerra.
     Disconnect(u64, String),
 }
@@ -50,6 +51,27 @@ struct Attempt {
     id: u64,
     to: VpnProfile,
     creds: Option<Credentials>,
+    /// Só até o `connect` sair.
+    otp: Option<String>,
+}
+
+impl Attempt {
+    /// Só com as credenciais lidas: o que falta nelas aparece antes de a pessoa digitar o OTP.
+    fn asks_otp(&self) -> bool {
+        self.creds.is_some() && self.to.needs_otp() && self.otp.is_none()
+    }
+}
+
+/// O que um login pede à pessoa agora, com o id que a resposta devolve.
+pub(super) enum Asking<'a> {
+    Otp(u64, &'a VpnProfile),
+}
+
+impl Asking<'_> {
+    pub fn id(&self) -> u64 {
+        let Self::Otp(id, _) = self;
+        *id
+    }
 }
 
 pub(super) struct DisconnectError {
@@ -72,6 +94,8 @@ pub(super) struct Session {
     /// O Profile de uma Sessão que o `disconnect` já encerrou, mas o canal de eventos ainda não: o que
     /// chegar dele é de antes do fim.
     leftover: Option<String>,
+    /// O canal de eventos está aberto. Sem Helper nenhum, o aviso de que ele sumiu se repete.
+    up: bool,
     /// O id do último pedido: a resposta a um pedido que já não vale traz outro.
     last_request: u64,
 }
@@ -124,7 +148,7 @@ struct EndReason {
 
 impl Session {
     pub fn new() -> Self {
-        Self { helper: ConnectionState::Disconnected, pending: None, end: None, disconnect_error: None, attempt: None, own: None, leftover: None, last_request: 0 }
+        Self { helper: ConnectionState::Disconnected, pending: None, end: None, disconnect_error: None, attempt: None, own: None, leftover: None, up: false, last_request: 0 }
     }
 
     /// O estado de um Profile: o do Connect que espera, o dono da Sessão ou a última tentativa; `None`
@@ -191,7 +215,7 @@ impl Session {
         self.disconnect_error = None;
         self.last_request += 1;
         let id = self.last_request;
-        self.attempt = Some(Attempt { id, to: to.clone(), creds: None });
+        self.attempt = Some(Attempt { id, to: to.clone(), creds: None, otp: None });
         Some(Step::Prepare(id, to))
     }
 
@@ -208,10 +232,33 @@ impl Session {
         self.advance()
     }
 
-    /// O passo seguinte da tentativa, com as credenciais já lidas: encerrar a Sessão atual e, sem ela,
-    /// conectar.
+    /// O pedido pendente; um por vez.
+    pub fn asking(&self) -> Option<Asking<'_>> {
+        let attempt = self.attempt.as_ref().filter(|a| a.asks_otp())?;
+        Some(Asking::Otp(attempt.id, &attempt.to))
+    }
+
+    /// A resposta ao pedido `id`, já conferida; a de um pedido que passou não faz nada.
+    #[must_use]
+    pub fn submit_code(&mut self, id: u64, code: String) -> Option<Step> {
+        self.attempt.as_mut().filter(|a| a.id == id && a.asks_otp())?.otp = Some(code);
+        self.advance()
+    }
+
+    /// Desiste do pedido `id` e do login dele. No OTP, a Sessão atual não é tocada.
+    pub fn cancel_request(&mut self, id: u64) {
+        if self.asking().is_some_and(|a| a.id() == id) {
+            self.attempt = None;
+        }
+    }
+
+    /// O passo seguinte da tentativa, com o que o login pede já em mãos: encerrar a Sessão atual e, sem
+    /// ela, conectar.
     fn advance(&mut self) -> Option<Step> {
-        self.attempt.as_ref()?.creds.as_ref()?;
+        let attempt = self.attempt.as_ref()?;
+        if attempt.creds.is_none() || attempt.asks_otp() {
+            return None;
+        }
         match self.live() {
             // O fim já foi pedido: é a resposta dele que traz de volta aqui.
             Some((_, Status::Disconnecting)) => None,
@@ -221,13 +268,13 @@ impl Session {
                 Some(Step::Disconnect(id, owner))
             }
             None => {
-                let Attempt { to, creds, .. } = self.attempt.take()?;
+                let Attempt { to, creds, otp, .. } = self.attempt.take()?;
                 self.end = None;
                 // Os eventos da tentativa nova são do mesmo Profile: o fim que o canal perdeu não os esconde.
                 self.leftover.take_if(|id| *id == to.id);
                 let id = self.request(to.id.clone(), RequestKind::Connect { accepted: false });
                 self.own = Some(OwnLogin { profile_id: to.id.clone(), request: id, opened: None });
-                Some(Step::Connect(id, to, creds?))
+                Some(Step::Connect(id, to, creds?, otp))
             }
         }
     }
@@ -332,6 +379,7 @@ impl Session {
 
     /// O canal de eventos abriu: o que ele mandar já não é de antes de fim nenhum.
     pub fn on_helper_opened(&mut self) {
+        self.up = true;
         self.leftover = None;
     }
 
@@ -342,7 +390,12 @@ impl Session {
 
     /// O Helper sumiu, e com ele a Sessão ou o login.
     pub fn on_helper_gone(&mut self) {
+        let fell = std::mem::take(&mut self.up);
         self.settle(ConnectionState::Error { message: HELPER_GONE.into() });
+        // O pedido cai com o Helper.
+        if let Some(a) = self.attempt.take_if(|a| fell && a.asks_otp()) {
+            self.end.get_or_insert(EndReason { profile_id: a.to.id, reason: HELPER_GONE_BEFORE_LOGIN.into(), was_up: false });
+        }
     }
 
     fn settle(&mut self, state: ConnectionState) {

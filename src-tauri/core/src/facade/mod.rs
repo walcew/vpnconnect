@@ -43,6 +43,9 @@ enum Action {
     SelectProfile(String),
     Reload,
     Perform(Command),
+    /// A resposta ao pedido `id` com o que a pessoa digitou.
+    SubmitCode(u64, String),
+    CancelRequest(u64),
     /// Um estado do canal de eventos do Helper.
     HelperState(ConnectionState),
     /// O canal de eventos abriu.
@@ -129,6 +132,16 @@ impl Facade {
         let _ = self.actions.send(Action::Perform(command));
     }
 
+    /// Responde ao pedido `id` de um código (o OTP ou o do gateway).
+    pub fn submit_code(&self, id: u64, code: String) {
+        let _ = self.actions.send(Action::SubmitCode(id, code));
+    }
+
+    /// Fecha o pedido `id` sem responder, o que cancela o login dele.
+    pub fn cancel_request(&self, id: u64) {
+        let _ = self.actions.send(Action::CancelRequest(id));
+    }
+
     /// Relê os Profiles, que a CLI também grava.
     pub fn reload(&self) {
         let _ = self.actions.send(Action::Reload);
@@ -149,7 +162,10 @@ impl Facade {
             observer.on_snapshot(shown.clone());
             helper::listen(socket, events);
             for action in inbox {
-                let from_shell = matches!(action, Action::SelectProfile(_) | Action::Reload | Action::Perform(_));
+                let from_shell = matches!(
+                    action,
+                    Action::SelectProfile(_) | Action::Reload | Action::Perform(_) | Action::SubmitCode(..) | Action::CancelRequest(_)
+                );
                 let sample = matches!(action, Action::HelperTotals(..));
                 state.apply(action);
                 state.watch_push_hint();
@@ -243,6 +259,13 @@ impl State {
                     self.disconnect();
                 }
             }
+            Action::SubmitCode(id, code) => {
+                if check_code(code.clone()).ready {
+                    let step = self.session.submit_code(id, code.trim().into());
+                    self.run(step);
+                }
+            }
+            Action::CancelRequest(id) => self.session.cancel_request(id),
             Action::HelperState(state) => {
                 if self.session.is_leftover(&state) {
                     return;
@@ -345,7 +368,7 @@ impl State {
     fn run(&mut self, step: Option<Step>) {
         match step {
             Some(Step::Prepare(id, profile)) => self.helper.prepare(id, profile),
-            Some(Step::Connect(id, profile, creds)) => self.helper.connect(id, profile, creds),
+            Some(Step::Connect(id, profile, creds, otp)) => self.helper.connect(id, profile, creds, otp),
             Some(Step::Disconnect(id, owner)) => self.helper.disconnect(id, owner),
             None => {}
         }

@@ -30,7 +30,7 @@ pub(super) fn listen(socket: PathBuf, actions: Sender<Action>) {
 }
 
 enum HelperRequest {
-    Connect(Box<VpnProfile>, Credentials),
+    Connect(Box<VpnProfile>, Credentials, Option<String>),
     /// Encerra a Sessão deste Profile, e só a dele.
     Disconnect(String),
     Status,
@@ -62,8 +62,8 @@ impl Requests {
         std::thread::spawn(move || {
             for (id, request) in requests {
                 let answer = match request {
-                    HelperRequest::Connect(profile, creds) => {
-                        Action::Answer { id, result: requester.connect(&profile, &creds, || take(&taken, id)) }
+                    HelperRequest::Connect(profile, creds, otp) => {
+                        Action::Answer { id, result: requester.connect(&profile, &creds, otp.as_deref(), || take(&taken, id)) }
                     }
                     // O desistido responde como feito: ninguém mais espera por ele.
                     HelperRequest::Disconnect(owner) => {
@@ -82,9 +82,9 @@ impl Requests {
         let _ = self.lookups.send((id, Box::new(profile)));
     }
 
-    pub fn connect(&self, id: u64, profile: VpnProfile, creds: Credentials) {
+    pub fn connect(&self, id: u64, profile: VpnProfile, creds: Credentials, otp: Option<String>) {
         self.unsent.store(id, SeqCst);
-        self.push(id, HelperRequest::Connect(Box::new(profile), creds));
+        self.push(id, HelperRequest::Connect(Box::new(profile), creds, otp));
     }
 
     /// Desiste do pedido `id`; `false` se ele já saiu para o Helper.
@@ -117,9 +117,8 @@ fn take(unsent: &AtomicU64, id: u64) -> bool {
     unsent.compare_exchange(id, 0, SeqCst, SeqCst).is_ok()
 }
 
-/// As mesmas checagens da CLI e da GUI em Tauri.
+/// As mesmas checagens da CLI e da GUI em Tauri. O OTP a fachada pede depois.
 fn credentials(profile: &VpnProfile, password: &PasswordLookup) -> Result<Credentials, String> {
-    preconnect::check_otp_provided(profile, None)?;
     preconnect::resolve_credentials(profile, password)
 }
 
@@ -132,14 +131,15 @@ pub(super) struct Requester {
 impl Requester {
     /// O `connect`; o login segue pelos eventos. O DNS do fallback é lido aqui, com a Sessão anterior
     /// já encerrada, para não levar o da VPN dela.
-    fn connect(&self, profile: &VpnProfile, creds: &Credentials, may_send: impl Fn() -> bool) -> Result<(), String> {
+    fn connect(&self, profile: &VpnProfile, creds: &Credentials, otp: Option<&str>, may_send: impl Fn() -> bool) -> Result<(), String> {
         let settings = self.settings.as_ref().ok().and_then(|s| s.get().ok()).unwrap_or_default();
         let dns_fallback = preconnect::fallback_dns_servers(settings.dns_fallback);
         // O usuário pode ter cancelado enquanto o pedido esperava a vez.
         if !may_send() {
             return Ok(());
         }
-        Ok(helper_client::connect(&self.socket, profile, creds, None, &dns_fallback, settings.auto_reconnect)?)
+        let otp = profile.otp_to_send(otp);
+        Ok(helper_client::connect(&self.socket, profile, creds, otp, &dns_fallback, settings.auto_reconnect)?)
     }
 
     fn disconnect(&self, owner: &str) -> Result<(), String> {

@@ -776,8 +776,7 @@ fn what_is_missing_to_sign_in_is_an_error_that_never_reaches_the_helper() {
     let no_user = "Profile 'alpha' uses password authentication but has no username. Edit the profile and fill in the username.";
     let no_password = "No password stored for profile 'alpha'. Edit the profile and set the password.";
     let user = VpnProfile { username: Some("j.doe".into()), ..profile("alpha") };
-    let otp = VpnProfile { otp_required: true, ..user.clone() };
-    for (profile, reason) in [(profile("alpha"), no_user), (user, no_password), (otp, "OTP is required for this profile")] {
+    for (profile, reason) in [(profile("alpha"), no_user), (user, no_password)] {
         let (shell, helper) = Shell::with_helper(&[profile], idle());
         shell.next();
         shell.press("Connect");
@@ -1867,4 +1866,135 @@ fn only_a_fortinet_password_without_otp_may_get_the_hint() {
     let (shell, _helper) = with_push_profile(connecting("alpha"));
     shell.until_title("Connecting…");
     assert_eq!(shell.timer().0, Duration::from_secs(5));
+}
+
+/// Um Profile Fortinet que exige OTP.
+fn otp_profile(dir: &Path, name: &str) -> VpnProfile {
+    std::fs::write(dir.join(format!("vpn-{name}")), "s3cret").unwrap();
+    VpnProfile { username: Some("j.doe".into()), otp_required: true, ..profile(name) }
+}
+
+/// Uma fachada com o `alpha` de navegador e o `mike` com OTP, sobre um Helper em `state`.
+fn with_otp_profile(state: Value) -> (Shell, FakeHelper) {
+    let dir = home(&[]);
+    write(&dir, &[browser("alpha"), otp_profile(&dir, "mike")]);
+    let helper = FakeHelper::with_state(&dir.join("helper.sock"), state);
+    (Shell::open_in(dir), helper)
+}
+
+impl Shell {
+    fn until_request(&self) -> LoginRequest {
+        self.until("a request", |s| s.request.is_some()).request.unwrap()
+    }
+
+    fn connect(&self, id: &str) {
+        self.facade.perform(Command::Connect { profile_id: id.into() });
+    }
+}
+
+/// Os requests que mexem na Sessão, sem os de consulta.
+fn sent(helper: &FakeHelper) -> Vec<String> {
+    helper.commands().into_iter().filter(|c| c != "status").collect()
+}
+
+#[test]
+fn a_profile_with_otp_asks_for_it_before_any_request_to_the_helper() {
+    let (shell, helper) = with_otp_profile(idle());
+    shell.next();
+    shell.connect("mike");
+    let request = shell.until_request();
+    assert_eq!(
+        (request.title.as_str(), request.message.as_str(), request.cancel.as_str(), request.confirm.as_str(), &request.error),
+        ("One-time password", "Enter the code from your authenticator app to connect to mike.", "Cancel", "Connect", &None)
+    );
+    assert_eq!(request.input, LoginInput::Code { label: "Code".into(), placeholder: "123456".into() });
+    assert!(sent(&helper).is_empty(), "{:?}", sent(&helper));
+
+    // Vazio não responde.
+    shell.facade.submit_code(request.id, "   ".into());
+    assert_eq!(shell.next().request.as_ref(), Some(&request));
+    shell.facade.submit_code(request.id, " 123456 ".into());
+    assert_eq!(shell.next().request, None);
+    helper.wait_for("connect");
+    let connect = helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap();
+    assert_eq!((connect["otp"].as_str(), connect["password"].as_str()), (Some("123456"), Some("s3cret")));
+}
+
+#[test]
+fn cancelling_the_otp_sends_nothing_and_the_next_attempt_asks_again() {
+    let (shell, helper) = with_otp_profile(idle());
+    shell.next();
+    shell.connect("mike");
+    let old = shell.until_request().id;
+    shell.facade.cancel_request(old);
+    let s = shell.next();
+    assert_eq!((&s.request, status(&s, "mike")), (&None, None));
+
+    shell.connect("mike");
+    let new = shell.until_request().id;
+    assert_ne!(new, old);
+    // A resposta e o Cancel de um pedido antigo não valem no novo.
+    shell.facade.submit_code(old, "000000".into());
+    assert_eq!(shell.next().request.map(|r| r.id), Some(new));
+    shell.facade.cancel_request(old);
+    assert_eq!(shell.next().request.map(|r| r.id), Some(new));
+    assert!(sent(&helper).is_empty(), "{:?}", sent(&helper));
+}
+
+#[test]
+fn a_switch_asks_for_the_otp_before_touching_the_session() {
+    let (shell, helper) = with_otp_profile(connected("alpha"));
+    shell.until_title("Connected");
+    select(&shell, "mike");
+    shell.press("Connect");
+    let request = shell.until_request();
+    assert!(sent(&helper).is_empty(), "{:?}", sent(&helper));
+    shell.facade.cancel_request(request.id);
+    let s = shell.next();
+    assert_eq!((&s.request, status(&s, "alpha")), (&None, Some(("Connected", Tone::Connected))));
+
+    shell.connect("mike");
+    let request = shell.until_request();
+    assert!(sent(&helper).is_empty(), "{:?}", sent(&helper));
+    shell.facade.submit_code(request.id, "123456".into());
+    wait_for_requests(&helper, "disconnect", 1);
+    helper.emit(idle());
+    helper.wait_for("connect");
+    assert_eq!(sent(&helper), ["disconnect", "connect"]);
+    assert_eq!(helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap()["otp"], "123456");
+}
+
+#[test]
+fn the_otp_request_goes_away_with_a_session_from_elsewhere_or_with_the_helper() {
+    let (shell, helper) = with_otp_profile(idle());
+    shell.next();
+    select(&shell, "mike");
+    shell.press("Connect");
+    shell.until_request();
+    helper.emit(connected("alpha"));
+    let s = shell.until("the session of the CLI", |s| status(s, "alpha").is_some());
+    assert_eq!((&s.request, status(&s, "alpha")), (&None, Some(("Connected", Tone::Connected))));
+
+    helper.emit(idle());
+    shell.until("the end", |s| status(s, "alpha").is_none());
+    shell.connect("mike");
+    shell.until_request();
+    std::fs::remove_file(shell.dir.join("helper.sock")).unwrap();
+    helper.drop_connections();
+    let s = shell.until("no request", |s| s.request.is_none());
+    assert_eq!((face(&s).0, header(&s).subtitle.as_str()), ("Couldn’t connect", "The Helper stopped responding."));
+    assert!(sent(&helper).is_empty(), "{:?}", sent(&helper));
+}
+
+#[test]
+fn the_code_rule_is_the_one_of_the_helper() {
+    let check = |code: &str| {
+        let c = check_code(code.into());
+        (c.ready, c.problem.is_some())
+    };
+    assert_eq!(check(" 123456 "), (true, false));
+    assert_eq!(check("ab c-!"), (true, false));
+    assert_eq!(check("   "), (false, false));
+    assert_eq!(check("12\u{e9}"), (false, true));
+    assert_eq!(check(&"1".repeat(257)), (false, true));
 }

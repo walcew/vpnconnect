@@ -14,6 +14,8 @@ final class AppModel: ObservableObject {
 
     func select(_ id: String) { facade?.selectProfile(id: id) }
     func perform(_ command: Command) { facade?.perform(command: command) }
+    func submitCode(_ id: UInt64, _ code: String) { facade?.submitCode(id: id, code: code) }
+    func cancelRequest(_ id: UInt64) { facade?.cancelRequest(id: id) }
     func reload() { facade?.reload() }
 
     /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a principal. `Sendable` sem

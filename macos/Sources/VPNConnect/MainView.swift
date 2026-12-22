@@ -16,6 +16,16 @@ struct MainView: View {
                     .navigationTitle(snapshot.title)
             }
         }
+        // O pedido só muda pelo Rust: a sheet não se fecha sozinha.
+        .sheet(item: Binding(get: { model.snapshot?.request }, set: { _ in })) { request in
+            LoginSheet(
+                request: request,
+                onSubmit: { model.submitCode(request.id, $0) },
+                onCancel: { model.cancelRequest(request.id) }
+            )
+            // Outro pedido é outra sheet, com o campo vazio.
+            .id(request.id)
+        }
         // A CLI também grava Profiles: relê quando a janela volta a ficar ativa.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             model.reload()

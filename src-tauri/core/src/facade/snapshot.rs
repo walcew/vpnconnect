@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Local};
 
-use super::session::{Session, Status, Up};
+use super::session::{Asking, Session, Status, Up};
 use crate::models::{is_web_url, AuthType, Engine, VpnProfile};
 
 /// Tudo o que a janela desenha.
@@ -14,6 +14,46 @@ pub struct Snapshot {
     pub profiles: Vec<ProfileRow>,
     pub selected_id: Option<String>,
     pub panel: Panel,
+    /// Só existe um por vez, e é do login em curso.
+    pub request: Option<LoginRequest>,
+}
+
+/// O que um login pede à pessoa, que a casca desenha numa sheet.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct LoginRequest {
+    /// Volta em cada resposta: a de um pedido que já passou é ignorada.
+    pub id: u64,
+    pub title: String,
+    pub message: String,
+    /// Por que a resposta anterior não saiu.
+    pub error: Option<String>,
+    pub input: LoginInput,
+    pub cancel: String,
+    pub confirm: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum LoginInput {
+    /// Um código a digitar, devolvido em `Facade::submit_code`.
+    Code { label: String, placeholder: String },
+}
+
+/// Se o código digitado pode ser enviado, e o que há de errado nele.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CodeCheck {
+    pub ready: bool,
+    pub problem: Option<String>,
+}
+
+/// A regra do Helper para o código: até 256 caracteres de ASCII visível ou espaço.
+#[uniffi::export]
+pub fn check_code(code: String) -> CodeCheck {
+    let code = code.trim();
+    let valid = code.len() <= 256 && code.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
+    CodeCheck {
+        ready: valid && !code.is_empty(),
+        problem: (!valid).then(|| "Use only letters, numbers and symbols, up to 256 characters.".into()),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -167,6 +207,7 @@ pub(super) fn snapshot(
         title: selected.map_or("VPN Connect", |p| &p.name).into(),
         sidebar_title: "Profiles".into(),
         profiles: list.iter().map(|p| row(p, session)).collect(),
+        request: session.asking().map(login_request),
         selected_id: selected.map(|p| p.id.clone()),
         panel: match (selected, profiles) {
             (Some(p), _) => {
@@ -179,6 +220,20 @@ pub(super) fn snapshot(
                 text: "A Profile keeps the gateway address and how you sign in. Add one to connect.".into(),
             },
         },
+    }
+}
+
+fn login_request(asking: Asking) -> LoginRequest {
+    let Asking::Otp(id, to) = asking;
+    let code = LoginInput::Code { label: "Code".into(), placeholder: "123456".into() };
+    LoginRequest {
+        id,
+        title: "One-time password".into(),
+        message: format!("Enter the code from your authenticator app to connect to {}.", to.name),
+        error: None,
+        input: code,
+        cancel: "Cancel".into(),
+        confirm: "Connect".into(),
     }
 }
 
