@@ -638,3 +638,26 @@ fn a_check_that_found_no_answer_is_repeated_once() {
     until_helper(&shell, "Running");
     shell.assert_no_timer();
 }
+
+#[test]
+fn trusting_a_certificate_without_a_usable_helper_saves_it_and_says_so() {
+    let dir = home(&[browser("alpha")]);
+    let helper = FakeHelper::with_state(&dir.join("helper.sock"), idle());
+    let (shell, mac) = open_on(dir, running());
+    wait_for_requests(&helper, "status", 1);
+    shell.facade.perform(Command::Connect { profile_id: "alpha".into() });
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(untrusted(&digest("9f")));
+    let request = shell.until_request();
+    // Com a sheet aberta, o Helper deixa de servir.
+    mac.set(outdated());
+    shell.facade.reload();
+    until_helper(&shell, "Update available");
+
+    shell.facade.trust_certificate(request.id);
+    let s = shell.until("the sheet to close", |s| s.request.is_none());
+    assert_eq!(trusted(&shell, "alpha"), [digest("9f")]);
+    assert_eq!(header(&s).subtitle, "The certificate was saved. Connect once the Helper is ready.");
+    assert_eq!((notice(&s).map(|n| n.0), connect_button(&s)), (Some("The Helper is out of date"), false));
+    assert_eq!(connects(&helper).len(), 1);
+}

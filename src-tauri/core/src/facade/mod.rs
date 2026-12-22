@@ -622,6 +622,10 @@ impl State {
                 return self.session.fail(profile_id, format!("Couldn’t save the certificate: {e}"));
             }
         }
+        // Sem Helper que sirva o `connect` não sai: o digest fica gravado, e o painel diz por que parou.
+        if self.settings.blocks_connect() {
+            return self.session.fail(profile_id, "The certificate was saved. Connect once the Helper is ready.".into());
+        }
         self.connect(&profile_id);
     }
 
