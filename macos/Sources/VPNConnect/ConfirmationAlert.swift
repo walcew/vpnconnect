@@ -32,7 +32,16 @@ struct ConfirmationAlert: NSViewRepresentable {
             coordinator.dismiss()
             return
         }
-        guard coordinator.alert == nil, !coordinator.answered, let window = view.window else { return }
+        // Já aberto, acompanha o texto, que muda se a CLI renomear o Profile.
+        if let alert = coordinator.alert {
+            if alert.messageText != confirmation.title || alert.informativeText != confirmation.message {
+                alert.messageText = confirmation.title
+                alert.informativeText = confirmation.message
+                alert.layout()
+            }
+            return
+        }
+        guard !coordinator.answered, let window = view.window else { return }
         let alert = NSAlert()
         alert.messageText = confirmation.title
         alert.informativeText = confirmation.message

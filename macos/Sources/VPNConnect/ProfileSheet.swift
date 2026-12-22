@@ -96,10 +96,12 @@ struct ProfileSheet: View {
             HStack(spacing: 8) {
                 if let delete = editor.delete {
                     Button(delete.label, role: .destructive, action: onAskDelete)
+                        .foregroundStyle(.red)
                         .disabled(!delete.enabled)
                         .accessibilityHint(delete.hint ?? "")
                     if let hint = delete.hint {
-                        Text(hint).font(.subheadline).foregroundStyle(.secondary)
+                        // O VoiceOver já o lê como a dica do botão.
+                        Text(hint).font(.subheadline).foregroundStyle(.secondary).accessibilityHidden(true)
                     }
                 }
                 Spacer()
