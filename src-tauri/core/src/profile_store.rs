@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::keychain;
 use crate::models::{AuthType, Engine, VpnProfile};
@@ -81,11 +81,9 @@ impl ProfileStore {
         Ok(saved)
     }
 
-    /// Recusa o Profile da Sessão, que ficaria viva sem Profile; sem resposta do Helper não há Sessão conhecida e a exclusão segue.
+    /// Recusa o Profile da Sessão, que ficaria viva sem Profile.
     pub fn delete_profile(&self, profile_id: &str) -> Result<(), DeleteProfileError> {
-        let has_session = crate::helper_client::status_frame(&crate::helper_client::socket_path())
-            .is_ok_and(|s| s["state"] != "disconnected" && s["profile_id"] == profile_id);
-        if has_session {
+        if has_session(&crate::helper_client::socket_path(), profile_id) {
             return Err(DeleteProfileError::SessionActive);
         }
         self.delete(profile_id).map_err(DeleteProfileError::Failed)?;
@@ -119,6 +117,12 @@ impl ProfileStore {
         crate::paths::write_atomic(&self.profiles_path, &data)
             .map_err(|e| format!("Failed to write profiles: {}", e))
     }
+}
+
+/// Se o Helper diz que o Profile tem a Sessão, conectada ou em login. Sem resposta dele não há Sessão
+/// conhecida, e a exclusão segue.
+pub(crate) fn has_session(socket: &Path, profile_id: &str) -> bool {
+    crate::helper_client::status_frame(socket).is_ok_and(|s| s["state"] != "disconnected" && s["profile_id"] == profile_id)
 }
 
 #[derive(Debug)]
