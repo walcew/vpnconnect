@@ -77,7 +77,7 @@ struct CodeAsk {
 pub(super) enum Asking<'a> {
     Otp(u64, &'a VpnProfile),
     Code { id: u64, profile_id: &'a str, prompt: &'a str, error: Option<&'a str> },
-    Certificate { id: u64, profile_id: &'a str, digest: &'a str },
+    Certificate { id: u64, profile_id: &'a str, digest: &'a str, host: &'a str },
 }
 
 impl Asking<'_> {
@@ -129,6 +129,8 @@ struct OwnLogin {
     request: u64,
     /// O último endereço já entregue para abrir.
     opened: Option<String>,
+    /// O host e a porta do `connect`: um certificado recusado é o deste gateway.
+    gateway: (String, u16),
 }
 
 impl OwnLogin {
@@ -164,9 +166,11 @@ struct EndReason {
     cert: Option<CertAsk>,
 }
 
-struct CertAsk {
+pub(super) struct CertAsk {
     id: u64,
-    digest: String,
+    pub digest: String,
+    /// O host e a porta que apresentaram o certificado.
+    pub gateway: (String, u16),
 }
 
 impl EndReason {
@@ -275,7 +279,7 @@ impl Session {
             _ => {
                 let end = self.end.as_ref()?;
                 let cert = end.cert.as_ref()?;
-                Some(Asking::Certificate { id: cert.id, profile_id: &end.profile_id, digest: &cert.digest })
+                Some(Asking::Certificate { id: cert.id, profile_id: &end.profile_id, digest: &cert.digest, host: &cert.gateway.0 })
             }
         }
     }
@@ -308,12 +312,12 @@ impl Session {
         }
     }
 
-    /// Consome o pedido `id` de certificado: o Profile e o digest a confiar.
-    pub fn take_certificate(&mut self, id: u64) -> Option<(String, String)> {
+    /// Consome o pedido `id` de certificado: o Profile e o que confiar.
+    pub fn take_certificate(&mut self, id: u64) -> Option<(String, CertAsk)> {
         self.asking().filter(|a| a.id() == id)?;
         let end = self.end.as_mut()?;
         let cert = end.cert.take_if(|c| c.id == id)?;
-        Some((end.profile_id.clone(), cert.digest))
+        Some((end.profile_id.clone(), cert))
     }
 
     /// Uma tentativa que falhou aqui mesmo, antes do Helper.
@@ -378,7 +382,7 @@ impl Session {
                 // Os eventos da tentativa nova são do mesmo Profile: o fim que o canal perdeu não os esconde.
                 self.leftover.take_if(|id| *id == to.id);
                 let id = self.request(to.id.clone(), RequestKind::Connect { accepted: false });
-                self.own = Some(OwnLogin { profile_id: to.id.clone(), request: id, opened: None });
+                self.own = Some(OwnLogin { profile_id: to.id.clone(), request: id, opened: None, gateway: (to.host.clone(), to.port) });
                 Some(Step::Connect(id, to, creds?, otp))
             }
         }
@@ -554,13 +558,14 @@ impl Session {
             None => before.profile_id().map(str::to_string),
         };
         // Só aqui o fim é deste login: antes do pedido chegar ao Helper, ele ainda não começou.
-        let own = self.own.take().map(|own| own.profile_id);
+        let own = self.own.take();
         // Sem dono, o motivo é de antes de a janela abrir, ou repetido: não há a quem atribuir.
         if let (ConnectionState::Error { message }, Some(profile_id)) = (&self.helper, owner) {
             // O certificado de um login de outro cliente fica com ele: a CLI diz como confiar.
-            let cert = cert_digest.filter(|_| own.as_ref() == Some(&profile_id)).map(|digest| {
+            let own = own.filter(|own| own.profile_id == profile_id);
+            let cert = cert_digest.zip(own).map(|(digest, own)| {
                 self.last_request += 1;
-                CertAsk { id: self.last_request, digest }
+                CertAsk { id: self.last_request, digest, gateway: own.gateway }
             });
             self.end = Some(EndReason { profile_id, reason: message.clone(), was_up, cert });
         }

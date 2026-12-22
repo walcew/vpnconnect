@@ -22,7 +22,7 @@ use crate::profile_store::ProfileStore;
 use crate::settings_store::SettingsStore;
 use crate::{cli, helper_client, keychain};
 use helper::{Requester, Requests};
-use session::{Session, Status, Step};
+use session::{CertAsk, Session, Status, Step};
 pub use snapshot::*;
 use throughput::History;
 pub use throughput::{ChartPoint, Throughput};
@@ -387,9 +387,11 @@ impl State {
 
     /// Grava o digest no Profile como ele está agora, que a CLI pode ter mudado, e conecta de novo.
     fn trust(&mut self, request: u64) {
-        let Some((profile_id, digest)) = self.session.take_certificate(request) else { return };
+        let Some((profile_id, CertAsk { digest, gateway, .. })) = self.session.take_certificate(request) else { return };
         self.reload();
-        let Some(mut profile) = self.list().iter().find(|p| p.id == profile_id).cloned() else { return };
+        // Um Profile que a CLI apontou para outro gateway não recebe o digest deste.
+        let same = |p: &&VpnProfile| p.id == profile_id && (p.host.as_str(), p.port) == (gateway.0.as_str(), gateway.1);
+        let Some(mut profile) = self.list().iter().find(same).cloned() else { return };
         let Ok(store) = &self.store else { return };
         if !profile.trusted_certs.contains(&digest) {
             profile.trusted_certs.push(digest);

@@ -239,9 +239,9 @@ fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {
             let message = format!("{prompt}\nSigning in to {name}.");
             ("Enter the code from the gateway", message, error.map(str::to_string), code(), "Continue")
         }
-        Asking::Certificate { profile_id, digest, .. } => {
+        Asking::Certificate { profile_id, digest, host, .. } => {
             let profile = profiles.iter().find(|p| p.id == profile_id);
-            let message = certificate_message(profile, digest);
+            let message = certificate_message(host, profile, digest);
             let input = LoginInput::Certificate { label: "SHA-256 fingerprint".into(), fingerprint: fingerprint(digest) };
             ("Trust this gateway’s certificate?", message, None, input, "Trust and Connect")
         }
@@ -257,8 +257,7 @@ fn fingerprint(digest: &str) -> String {
 }
 
 /// Quem já confia num certificado precisa saber que este é outro.
-fn certificate_message(profile: Option<&VpnProfile>, digest: &str) -> String {
-    let host = profile.map_or("The gateway", |p| &p.host);
+fn certificate_message(host: &str, profile: Option<&VpnProfile>, digest: &str) -> String {
     let changed = profile.is_some_and(|p| !p.trusted_certs.is_empty() && !p.trusted_certs.iter().any(|t| t == digest));
     let what = if changed {
         "a certificate that is not the one this Profile trusts, and this Mac can’t verify it. \

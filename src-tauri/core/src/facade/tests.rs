@@ -2334,6 +2334,29 @@ fn a_certificate_that_changed_is_said_so_and_the_trusted_ones_are_kept() {
 }
 
 #[test]
+fn a_certificate_is_not_trusted_for_a_profile_that_now_points_elsewhere() {
+    let pinned = VpnProfile { trusted_certs: vec![digest("aa")], ..browser("alpha") };
+    let elsewhere = VpnProfile { host: "other.example".into(), ..pinned.clone() };
+    let another_port = VpnProfile { port: pinned.port + 1, ..pinned.clone() };
+    for now in [vec![elsewhere], vec![another_port], vec![]] {
+        let (shell, helper) = refused_certificate(&[pinned.clone()], &digest("bb"));
+        let request = shell.until_request();
+        write(&shell.dir, &now);
+        let file = std::fs::read(shell.dir.join("profiles.json")).unwrap();
+        // A sheet segue falando do gateway que apresentou o certificado.
+        helper.drop_connections();
+        let s = shell.next();
+        let message = s.request.expect("the request").message;
+        assert!(message.starts_with("alpha.example presented "), "{message}");
+
+        shell.facade.trust_certificate(request.id);
+        shell.until("no request", |s| s.request.is_none());
+        assert_eq!(std::fs::read(shell.dir.join("profiles.json")).unwrap(), file);
+        assert_eq!(connects(&helper).len(), 1);
+    }
+}
+
+#[test]
 fn another_certificate_after_trusting_is_asked_again() {
     let (shell, helper) = refused_certificate(&[browser("alpha")], &digest("aa"));
     let first = shell.until_request();
