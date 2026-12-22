@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::{Action, PasswordLookup};
 use crate::helper_client::{self, Credentials, Incoming, SessionEnd, Watched};
@@ -19,6 +20,7 @@ pub(super) fn listen(socket: PathBuf, actions: Sender<Action>) {
             let action = match watched {
                 Watched::Opened => Action::HelperOpened,
                 Watched::Frame(Incoming::State { state, .. }) => Action::HelperState(state),
+                Watched::Frame(Incoming::Bandwidth(totals)) => Action::HelperTotals(totals, Instant::now()),
                 Watched::Frame(_) => return,
                 Watched::Gone => Action::HelperGone,
             };

@@ -9,9 +9,19 @@ use vpnconnect_fake_helper::{change_to, current_state, refusal, response, FakeHe
 use super::*;
 use crate::models::{AuthType, Engine};
 
-impl FacadeObserver for Sender<Snapshot> {
+/// O que o observador recebe, cada coisa no seu canal.
+struct Observed {
+    snapshots: Sender<Snapshot>,
+    throughput: Sender<Throughput>,
+}
+
+impl FacadeObserver for Observed {
     fn on_snapshot(&self, snapshot: Snapshot) {
-        let _ = self.send(snapshot);
+        let _ = self.snapshots.send(snapshot);
+    }
+
+    fn on_throughput(&self, throughput: Throughput) {
+        let _ = self.throughput.send(throughput);
     }
 }
 
@@ -20,6 +30,7 @@ struct Shell {
     dir: PathBuf,
     facade: Arc<Facade>,
     snapshots: Receiver<Snapshot>,
+    throughput: Receiver<Throughput>,
     /// O que a janela mostra agora.
     shown: RefCell<Option<Snapshot>>,
 }
@@ -44,14 +55,15 @@ impl Shell {
 
     fn open_with_passwords(dir: PathBuf, password: impl Fn(&str) -> Result<Option<String>, String> + Send + 'static) -> Self {
         let (tx, snapshots) = mpsc::channel();
+        let (samples, throughput) = mpsc::channel();
         let home = Home {
             profiles: Ok(ProfileStore::with_path(dir.join("profiles.json"))),
             settings: Ok(SettingsStore::with_path(dir.join("settings.json"))),
             password: Box::new(password),
             socket: dir.join("helper.sock"),
         };
-        let facade = Facade::start(home, Box::new(tx));
-        Self { dir, facade, snapshots, shown: RefCell::default() }
+        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples }));
+        Self { dir, facade, snapshots, throughput, shown: RefCell::default() }
     }
 
     fn next(&self) -> Snapshot {
@@ -75,6 +87,11 @@ impl Shell {
     /// Espera o título do painel.
     fn until_title(&self, title: &str) -> Snapshot {
         self.until(title, |s| header(s).title == title)
+    }
+
+    /// A próxima leitura da banda.
+    fn reading(&self) -> Throughput {
+        self.throughput.recv_timeout(Duration::from_secs(5)).expect("no throughput")
     }
 
     /// Aciona o botão que o painel mostra, como a casca.
@@ -453,6 +470,86 @@ fn the_time_texts_follow_the_clock() {
     let old = chrono::Local::now() - chrono::Duration::days(3);
     assert_eq!(time_text(TimeText::ConnectedSince { at: old.timestamp() }), old.format("%b %-d, %Y, %H:%M").to_string());
     assert_eq!(time_text(TimeText::Since { at: old.timestamp() }), format!("Since {}", old.format("%b %-d, %H:%M")));
+}
+
+fn bandwidth(rx: u64, tx: u64) -> Value {
+    json!({"v": 2, "type": "event", "event": "bandwidth", "rx_bytes": rx, "tx_bytes": tx})
+}
+
+/// Os valores correntes: velocidades e totais.
+fn speeds(t: &Throughput) -> (&str, &str, &str) {
+    (&t.down, &t.up, &t.totals)
+}
+
+#[test]
+fn samples_arrive_apart_from_the_snapshot_and_the_first_has_no_speed() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+    let empty = shell.reading();
+    assert_eq!((empty.title.as_str(), empty.down_label.as_str(), empty.up_label.as_str()), ("Throughput", "Down", "Up"));
+    assert_eq!(speeds(&empty), ("—", "—", "Waiting for the first reading…"));
+    assert_eq!((empty.down_line.len(), empty.up_line.len()), (0, 0));
+    shell.until_title("Connected");
+
+    helper.broadcast(bandwidth(5 * 1024 * 1024, 2048));
+    let first = shell.reading();
+    assert_eq!(speeds(&first), ("0 B/s", "0 B/s", "5.0 MB received · 2.0 KB sent"));
+    assert_eq!((first.down_line.len(), first.up_line.len()), (1, 1));
+    assert_eq!(first.spoken_label, "Download and upload speed over the last minute. Down 0 B/s, up 0 B/s.");
+
+    helper.broadcast(bandwidth(9 * 1024 * 1024, 2048));
+    let second = shell.reading();
+    assert_ne!(second.down, "0 B/s");
+    assert_eq!((second.up.as_str(), second.down_line.len()), ("0 B/s", 2));
+    // A amostra não gera snapshot: o próximo é o da ação.
+    shell.facade.reload();
+    assert_eq!(shell.next(), shell.shown.borrow().clone().unwrap());
+    assert!(shell.snapshots.try_recv().is_err());
+}
+
+#[test]
+fn a_new_state_starts_the_throughput_over() {
+    let current = connected("alpha");
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], current.clone());
+    shell.reading();
+    shell.until_title("Connected");
+    helper.broadcast(bandwidth(1000, 1000));
+    helper.broadcast(bandwidth(9000, 9000));
+    assert_ne!(shell.reading().down_line.len(), 0);
+    assert_eq!(shell.reading().down_line.len(), 2);
+
+    // O estado repetido do canal é a mesma Sessão: o gráfico segue.
+    helper.emit(current);
+    helper.broadcast(bandwidth(9000, 9000));
+    assert_eq!(shell.reading().down_line.len(), 3);
+
+    // Outra Sessão: nada da anterior, nem como linha de base.
+    helper.emit(connected("alpha"));
+    assert_eq!(shell.reading().down, "—");
+    helper.broadcast(bandwidth(100, 100));
+    assert_eq!(speeds(&shell.reading()), ("0 B/s", "0 B/s", "100 B received · 100 B sent"));
+}
+
+#[test]
+fn a_late_sample_of_a_session_that_is_ending_is_ignored() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+    shell.reading();
+    shell.until_title("Connected");
+    helper.emit(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
+    shell.until_title("Reconnecting…");
+    helper.broadcast(bandwidth(1000, 1000));
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    shell.press("Disconnect");
+    shell.until_title("Disconnecting…");
+    helper.broadcast(bandwidth(2000, 2000));
+    helper.emit(idle());
+    shell.until_title("Not connected");
+    helper.broadcast(bandwidth(3000, 3000));
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    helper.broadcast(bandwidth(7, 7));
+    // Só a leitura da Sessão nova chega: as três de fora de uma Sessão no ar não viram evento.
+    assert_eq!(shell.reading().totals, "7 B received · 7 B sent");
 }
 
 #[test]

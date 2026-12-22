@@ -5,27 +5,35 @@
 mod helper;
 mod session;
 mod snapshot;
+mod throughput;
 #[cfg(test)]
 mod tests;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
+use std::time::Instant;
 
-use crate::helper_client::Credentials;
+use chrono::{DateTime, Utc};
+
+use crate::helper_client::{Credentials, Totals};
 use crate::models::{ConnectionState, VpnProfile};
 use crate::profile_store::ProfileStore;
 use crate::settings_store::SettingsStore;
 use crate::{cli, helper_client, keychain};
 use helper::{Requester, Requests};
-use session::{Session, Step};
+use session::{Session, Status, Step};
 pub use snapshot::*;
+use throughput::History;
+pub use throughput::{ChartPoint, Throughput};
 
 /// Quem desenha. É chamado sempre da mesma thread do Rust, nunca a da casca, que leva o snapshot
 /// para a thread dela.
 #[uniffi::export(callback_interface)]
 pub trait FacadeObserver: Send {
     fn on_snapshot(&self, snapshot: Snapshot);
+    /// A banda da Sessão mudou. Vem antes do snapshot que a mostra ou a esconde.
+    fn on_throughput(&self, throughput: Throughput);
 }
 
 /// O que muda o estado: as ações da casca e o que o Helper conta.
@@ -39,6 +47,8 @@ enum Action {
     HelperOpened,
     /// O canal não reabriu: não há Helper no ar.
     HelperGone,
+    /// Os totais da Sessão no ar, com o instante em que chegaram.
+    HelperTotals(Totals, Instant),
     /// As credenciais de uma tentativa, lidas para o pedido `id`.
     Prepared { id: u64, result: Result<Credentials, String> },
     /// O fim do pedido `id` ao Helper.
@@ -107,11 +117,23 @@ impl Facade {
         std::thread::spawn(move || {
             let mut state = State::new(home, answers);
             let mut shown = state.snapshot();
+            let mut throughput = state.throughput();
+            observer.on_throughput(throughput.clone());
             observer.on_snapshot(shown.clone());
             helper::listen(socket, events);
             for action in inbox {
                 let from_shell = matches!(action, Action::SelectProfile(_) | Action::Reload | Action::Perform(_));
+                let sample = matches!(action, Action::HelperTotals(..));
                 state.apply(action);
+                let reading = state.throughput();
+                if reading != throughput {
+                    throughput = reading;
+                    observer.on_throughput(throughput.clone());
+                }
+                // Uma amostra não muda o resto da janela.
+                if sample {
+                    continue;
+                }
                 let snapshot = state.snapshot();
                 // O estado repetido do Helper não é uma transição. Já a ação da casca sempre tem
                 // resposta: é por ela que a lista volta ao que o snapshot diz.
@@ -135,6 +157,7 @@ struct State {
     settled: bool,
     session: Session,
     helper: Requests,
+    history: History,
 }
 
 impl State {
@@ -146,6 +169,7 @@ impl State {
             selected_id: None,
             settled: false,
             session: Session::new(),
+            history: History::default(),
         };
         state.reload();
         state
@@ -194,6 +218,11 @@ impl State {
             }
             Action::HelperOpened => self.session.on_helper_opened(),
             Action::HelperGone => self.session.on_helper_gone(),
+            Action::HelperTotals(totals, at) => {
+                if let Some(since) = self.up_since() {
+                    self.history.push(since, totals, at);
+                }
+            }
             Action::Prepared { id, result } => {
                 let step = self.session.on_prepared(id, result);
                 self.run(step);
@@ -259,6 +288,17 @@ impl State {
 
     fn has(&self, id: &str) -> bool {
         self.list().iter().any(|p| p.id == id)
+    }
+
+    /// Quando começou a Sessão no ar; `None` fora dela, inclusive na Reconexão automática e no
+    /// Disconnect, em que uma amostra atrasada não vale.
+    fn up_since(&self) -> Option<DateTime<Utc>> {
+        let (_, Status::Connected(up)) = self.session.live()? else { return None };
+        Some(up.since)
+    }
+
+    fn throughput(&self) -> Throughput {
+        self.history.view(self.up_since())
     }
 
     fn snapshot(&self) -> Snapshot {

@@ -111,6 +111,13 @@ impl FakeHelper {
         write(&mut self.live.lock().unwrap().streams[0], &state(new));
     }
 
+    /// Manda um quadro qualquer a todas as conexões abertas.
+    pub fn broadcast(&self, frame: Value) {
+        for stream in &mut self.live.lock().unwrap().streams {
+            write(stream, &frame);
+        }
+    }
+
     /// Fecha as conexões abertas, como um Helper que reinicia; quem reabrir recebe o estado atual.
     pub fn drop_connections(&self) {
         for stream in self.live.lock().unwrap().streams.drain(..) {
