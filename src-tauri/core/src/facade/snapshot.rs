@@ -236,8 +236,23 @@ pub(super) fn snapshot(
     let blocked = settings.blocks_connect();
     let holder = session.holder();
     let owner = holder.map(|id| list.iter().find(|p| p.id == id).map_or("the other Profile", |p| &p.name));
+    let panel = match (selected, profiles) {
+        (Some(p), _) => {
+            let header = header(p, list, session, push_hint == Some(p.id.as_str()), blocked);
+            Panel::Profile { header, session: session_panel(p, session, sheet_opens), section: profile_section(p) }
+        }
+        (None, Err(e)) => Panel::Message { title: "Couldn’t read your Profiles".into(), text: e.clone(), button: None },
+        (None, Ok(_)) => Panel::Message {
+            title: "No Profiles yet".into(),
+            text: "A Profile keeps the gateway address and how you sign in. Add one to connect.".into(),
+            button: Some(new_profile.clone()),
+        },
+    };
     // Só onde há um Connect a explicar: sobre o dono da Sessão, o aviso não ajuda em nada.
-    let explains = selected.is_none_or(|p| session.status_of(&p.id).is_none_or(|s| can_connect(&s)));
+    let explains = match &panel {
+        Panel::Profile { header, .. } => header.buttons.iter().any(|b| matches!(b.command, Command::Connect { .. })),
+        Panel::Message { .. } => true,
+    };
     Snapshot {
         title: selected.map_or("VPN Connect", |p| &p.name).into(),
         sidebar_title: "Profiles".into(),
@@ -245,18 +260,7 @@ pub(super) fn snapshot(
         request: session.asking().map(|asking| login_request(asking, list)),
         editor: editor.map(|e| e.view(list.iter().find(|p| p.id == e.profile_id), session.uses(&e.profile_id))),
         selected_id: selected.map(|p| p.id.clone()),
-        panel: match (selected, profiles) {
-            (Some(p), _) => {
-                let header = header(p, list, session, push_hint == Some(p.id.as_str()), blocked);
-                Panel::Profile { header, session: session_panel(p, session, sheet_opens), section: profile_section(p) }
-            }
-            (None, Err(e)) => Panel::Message { title: "Couldn’t read your Profiles".into(), text: e.clone(), button: None },
-            (None, Ok(_)) => Panel::Message {
-                title: "No Profiles yet".into(),
-                text: "A Profile keeps the gateway address and how you sign in. Add one to connect.".into(),
-                button: Some(new_profile.clone()),
-            },
-        },
+        panel,
         new_profile,
         helper_notice: settings.notice(owner).filter(|_| explains),
         settings: settings.view(holder.is_some()),
@@ -359,11 +363,6 @@ fn tone(status: &Status) -> Tone {
         | Status::Reconnecting
         | Status::Disconnecting => Tone::Busy,
     }
-}
-
-/// Os estados em que o painel oferece o Connect.
-fn can_connect(status: &Status) -> bool {
-    matches!(status, Status::Failed(_) | Status::Dropped(_) | Status::Expired(_) | Status::Ended(_))
 }
 
 fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint: bool, blocked: bool) -> PanelHeader {
