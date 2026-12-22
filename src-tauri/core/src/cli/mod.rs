@@ -1,5 +1,5 @@
-//! A CLI `vpnconnect`: um modo do executável do app (ADR 0003). Com argumentos, `main.rs`
-//! roda [`main`] e o Tauri nem inicializa; sem argumentos, abre a GUI.
+//! A CLI `vpnconnect`: um modo do executável do app (ADR 0003). Com argumentos, o ponto
+//! de entrada roda [`main`] e a GUI nem inicializa; sem argumentos, abre a GUI.
 //!
 //! Comando novo: a variante em [`args::Cmd`] e um módulo aqui que recebe o [`Out`], fala com o
 //! Helper por `helper_client` e imprime por [`Out::emit`]. Erros voltam como [`CliError`], que
@@ -18,8 +18,6 @@ mod status;
 mod target;
 mod watch;
 
-use std::process::ExitCode;
-
 use clap::Parser;
 
 use args::{Cli, Cmd, SkillCmd};
@@ -31,7 +29,8 @@ pub fn wants_cli() -> bool {
     std::env::args_os().nth(1).is_some_and(|a| !a.to_string_lossy().starts_with("-psn_"))
 }
 
-pub fn main() -> ExitCode {
+/// Roda o comando e devolve o código de saída, que quem chama entrega ao sistema.
+pub fn main() -> u8 {
     interrupt_exits_130();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -51,7 +50,7 @@ pub fn main() -> ExitCode {
         Cmd::Skill { cmd: Some(SkillCmd::Install) } => skill::install(&out),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => out.fail(e),
     }
 }

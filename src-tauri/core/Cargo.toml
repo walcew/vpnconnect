@@ -4,6 +4,16 @@ version.workspace = true
 description = "What the VPN Connect GUIs and the CLI share, free of any GUI toolkit"
 edition = "2021"
 
+# O gerador dos bindings Swift, na mesma versão da biblioteca; atrás da feature para o build
+# normal não compilar o uniffi_bindgen.
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -15,3 +25,5 @@ dirs = "6"
 # Modo CLI do executável (`vpnconnect`).
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
+# A ponte com as cascas nativas. Versão exata: os bindings gerados conferem a da biblioteca.
+uniffi = { version = "=0.31.0", default-features = false }

@@ -11,8 +11,6 @@
 //! `{"error":{"code","message"}}`, mais `cert_digest` no `CERT_UNTRUSTED`. Sem ele, a stderr
 //! leva só a mensagem.
 
-use std::process::ExitCode;
-
 use serde_json::{json, Value};
 
 use crate::helper_client::HelperError;
@@ -84,7 +82,7 @@ impl Out {
     }
 
     /// Escreve o erro na stderr e devolve o código de saída dele.
-    pub fn fail(&self, e: CliError) -> ExitCode {
+    pub fn fail(&self, e: CliError) -> u8 {
         if self.json {
             let mut error = json!({"code": e.code, "message": e.message});
             if let Some(digest) = e.cert_digest {
@@ -94,21 +92,21 @@ impl Out {
         } else {
             eprintln!("{}", e.message);
         }
-        ExitCode::from(e.exit)
+        e.exit
     }
 }
 
 /// A linha de comando não fechou: `--help` e `--version` saem com 0; o resto é 255, com o
 /// envelope se a linha pedia `--json`.
-pub fn usage_error(e: clap::Error) -> ExitCode {
+pub fn usage_error(e: clap::Error) -> u8 {
     if e.exit_code() == 0 {
         let _ = e.print();
-        return ExitCode::SUCCESS;
+        return 0;
     }
     if std::env::args_os().any(|a| a == "--json") {
         eprintln!("{}", json!({"error": {"code": "INVALID_ARGUMENT", "message": e.render().to_string().trim()}}));
     } else {
         let _ = e.print();
     }
-    ExitCode::from(EXIT_FAILURE)
+    EXIT_FAILURE
 }

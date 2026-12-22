@@ -14,7 +14,7 @@ impl Default for AuthType {
 }
 
 /// O protocolo de VPN do Profile (o Engine do Helper). Fixo depois da criação.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, uniffi::Enum)]
 #[serde(rename_all = "lowercase")]
 pub enum Engine {
     /// Também o valor de um Profile gravado antes do campo existir.

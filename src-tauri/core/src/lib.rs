@@ -2,6 +2,7 @@
 
 pub mod cli;
 mod dns_manager;
+pub mod facade;
 pub mod helper_client;
 pub mod helper_installer;
 mod keychain;
@@ -10,3 +11,5 @@ mod paths;
 pub mod preconnect;
 pub mod profile_store;
 pub mod settings_store;
+
+uniffi::setup_scaffolding!();
