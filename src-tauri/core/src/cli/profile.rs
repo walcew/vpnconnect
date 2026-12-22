@@ -145,9 +145,8 @@ fn apply(p: &mut VpnProfile, name: Option<String>, host: Option<String>, f: &Fie
     Ok(())
 }
 
-/// Nome repetido deixaria a mira por nome exato ambígua.
 fn ensure_name_free(store: &ProfileStore, p: &VpnProfile) -> Result<(), CliError> {
-    if store.get_all().map_err(CliError::cli)?.iter().any(|o| o.id != p.id && o.name == p.name) {
+    if store.name_taken(p).map_err(CliError::cli)? {
         return Err(CliError::refused("PROFILE_NAME_TAKEN", format!("Another Profile is already named '{}'", p.name)));
     }
     Ok(())

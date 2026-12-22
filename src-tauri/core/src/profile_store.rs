@@ -38,13 +38,13 @@ impl ProfileStore {
         Ok(profiles.into_iter().find(|p| p.id == id))
     }
 
-    /// Único ponto de gravação de Profile, da GUI e da CLI: o Engine é fixo depois da criação e
-    /// as regras do Engine valem aqui, não só nos clientes.
-    pub fn save_profile(
-        &self,
-        profile: VpnProfile,
-        password: Option<String>,
-    ) -> Result<VpnProfile, String> {
+    /// Outro Profile já tem exatamente este nome, o que deixaria ambígua a mira por nome da CLI.
+    pub fn name_taken(&self, profile: &VpnProfile) -> Result<bool, String> {
+        Ok(self.get_all()?.iter().any(|o| o.id != profile.id && o.name == profile.name))
+    }
+
+    /// O Profile como ele seria gravado, ou o que o impede. Para quem precisa saber antes de gravar a senha.
+    pub fn validated(&self, profile: VpnProfile) -> Result<VpnProfile, String> {
         let mut profile = VpnProfile {
             dns_match_domains: normalize_dns_domains(&profile.dns_match_domains)?,
             tunnel_routes: normalize_tunnel_routes(&profile.tunnel_routes)?,
@@ -61,7 +61,17 @@ impl ProfileStore {
             }
         }
         profile.normalize_for_engine();
-        let saved = self.upsert(profile)?;
+        Ok(profile)
+    }
+
+    /// Único ponto de gravação de Profile, da GUI e da CLI: o Engine é fixo depois da criação e
+    /// as regras do Engine valem aqui, não só nos clientes.
+    pub fn save_profile(
+        &self,
+        profile: VpnProfile,
+        password: Option<String>,
+    ) -> Result<VpnProfile, String> {
+        let saved = self.upsert(self.validated(profile)?)?;
         if let Some(pwd) = password {
             // O Check Point SAML não tem senha.
             if !pwd.is_empty() && (saved.engine == Engine::Fortinet || saved.auth_type == AuthType::Password) {
