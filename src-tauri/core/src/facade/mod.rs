@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::helper_client::{Cause, Credentials, Totals};
+use crate::helper_installer::{HelperStatus, Installer};
 use crate::models::{encode_invalid, is_web_url, AuthType, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices};
 use crate::profile_store::{DeleteProfileError, ProfileStore};
@@ -28,8 +29,8 @@ use editor::{Editor, Phase};
 pub use editor::*;
 use helper::{Requester, Requests, SavedPassword};
 use session::{CertAsk, Ending, Session, Status, Step};
-use settings::Settings;
-pub use settings::{SettingsPanel, Switch};
+use settings::{HelperJob, Settings};
+pub use settings::{HelperPanel, SettingsPanel, Switch};
 pub use snapshot::*;
 use throughput::History;
 pub use throughput::{ChartPoint, Throughput};
@@ -95,6 +96,8 @@ enum Action {
     Status { id: u64, state: ConnectionState, cert_digest: Option<String>, cause: Option<Cause> },
     /// Venceu o prazo da dica do push `id`.
     PushHintDue(u64),
+    /// O estado do Helper e, no fim de uma instalação ou remoção, como ela terminou.
+    HelperChecked { done: Option<Result<(), String>>, status: HelperStatus },
 }
 
 /// Onde a fachada lê os dados do usuário e com que Helper fala. Os testes trocam tudo por um
@@ -103,6 +106,7 @@ struct Home {
     profiles: Result<ProfileStore, String>,
     settings: Result<SettingsStore, String>,
     keychain: Keychain,
+    installer: Installer,
     socket: PathBuf,
     after: Timer,
     clock: Clock,
@@ -156,6 +160,7 @@ impl Facade {
                 set: Box::new(keychain::set_password),
                 delete: Box::new(keychain::delete_password),
             },
+            installer: Installer::current(),
             socket: helper_client::socket_path(),
             after: Box::new(|wait, expire| {
                 std::thread::spawn(move || {
@@ -218,7 +223,7 @@ impl Facade {
         let _ = self.actions.send(Action::CloseEditor(id));
     }
 
-    /// Relê os Profiles e os ajustes, que a CLI também grava.
+    /// Relê os Profiles e os ajustes, que a CLI também grava, e confere o Helper.
     pub fn reload(&self) {
         let _ = self.actions.send(Action::Reload);
     }
@@ -257,6 +262,7 @@ impl Facade {
                 let sample = matches!(action, Action::HelperTotals(..));
                 state.apply(action);
                 state.watch_delete_confirmation();
+                state.settings.watch_confirmation(state.session.holder().is_some());
                 state.watch_push_hint();
                 if let Some(url) = state.open_url.take().filter(|url| is_web_url(url)) {
                     observer.on_open_url(encode_invalid(&url));
@@ -310,6 +316,8 @@ struct State {
     /// As notificações que a casca ainda tem de mostrar: título e corpo.
     notify: Vec<(String, String)>,
     push_hint: Option<PushHint>,
+    /// O canal de eventos está aberto. Sem Helper, o aviso de que ele sumiu se repete a cada tentativa.
+    channel_open: bool,
     editor: Option<Editor>,
     /// O id da última sheet aberta.
     last_editor: u64,
@@ -327,11 +335,12 @@ impl State {
             clock: home.clock,
             actions: answers.clone(),
             push_hint: None,
+            channel_open: false,
             editor: None,
             last_editor: 0,
             last_timer: 0,
             settings: Settings::new(home.settings.clone()),
-            helper: Requests::start(home.keychain, Requester { settings: home.settings, socket: home.socket }, answers),
+            helper: Requests::start(home.keychain, home.installer, Requester { settings: home.settings, socket: home.socket }, answers),
             store: home.profiles,
             profiles: Ok(Vec::new()),
             selected_id: None,
@@ -344,6 +353,7 @@ impl State {
             notify: Vec::new(),
         };
         state.reload();
+        state.helper.check_helper();
         state
     }
 
@@ -360,6 +370,7 @@ impl State {
             Action::Reload => {
                 self.reload();
                 self.settings.read();
+                self.helper.check_helper();
             }
             Action::Perform(Command::Connect { profile_id }) => self.connect(&profile_id),
             Action::Perform(Command::Disconnect) => self.disconnect(),
@@ -376,6 +387,22 @@ impl State {
                 }
             }
             Action::Perform(Command::SetDnsFallback { on }) => self.settings.set_dns_fallback(on),
+            Action::Perform(Command::InstallHelper) => {
+                if self.session.holder().is_none() && self.settings.start(HelperJob::Install) {
+                    self.helper.change_helper(HelperJob::Install);
+                }
+            }
+            Action::Perform(Command::AskUninstallHelper) => {
+                if self.session.holder().is_none() {
+                    self.settings.ask_uninstall();
+                }
+            }
+            Action::Perform(Command::CancelUninstallHelper) => self.settings.cancel_uninstall(),
+            Action::Perform(Command::UninstallHelper) => {
+                if self.session.holder().is_none() && self.settings.confirm_uninstall() {
+                    self.helper.change_helper(HelperJob::Uninstall);
+                }
+            }
             Action::Perform(Command::NewProfile) => self.open_editor(|id, _| Some(Editor::create(id))),
             Action::Perform(Command::EditProfile { profile_id, focus_networks }) => {
                 self.reload();
@@ -445,8 +472,19 @@ impl State {
                     self.selected_id = owner.filter(|id| self.has(id)).or(self.selected_id.take());
                 }
             }
-            Action::HelperOpened => self.session.on_helper_opened(),
-            Action::HelperGone => self.session.on_helper_gone(),
+            Action::HelperOpened => {
+                self.session.on_helper_opened();
+                // Instalado, atualizado ou reiniciado fora do app.
+                self.channel_open = true;
+                self.helper.check_helper();
+            }
+            Action::HelperGone => {
+                self.session.on_helper_gone();
+                if std::mem::take(&mut self.channel_open) {
+                    self.helper.check_helper();
+                }
+            }
+            Action::HelperChecked { done, status } => self.settings.on_checked(done, status),
             Action::Expiring(expires_at) => {
                 // shortcut: o fuso é o de agora; uma mudança de horário nos minutos do aviso erraria a hora.
                 let notice = expiring_notice(&expires_at, (self.clock)().offset());
@@ -527,6 +565,10 @@ impl State {
     }
 
     fn connect(&mut self, profile_id: &str) {
+        // Vale também para o duplo clique e para a troca, que não passam pelo botão.
+        if self.settings.blocks_connect() {
+            return;
+        }
         // Um Profile que está sendo excluído não conecta.
         if self.editor.as_ref().is_some_and(|e| matches!(e.phase, Phase::Deleting { .. }) && e.profile_id == profile_id) {
             return;

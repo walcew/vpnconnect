@@ -241,6 +241,12 @@ impl Session {
         self.live().is_some_and(|(owner, _)| owner == profile_id) || self.waiting().is_some_and(|to| to.id == profile_id)
     }
 
+    /// O Profile da Sessão ou do login no ar, ou o do Connect que espera: enquanto há um, o Helper não
+    /// pode ser trocado.
+    pub fn holder(&self) -> Option<&str> {
+        self.live().map(|(owner, _)| owner).or_else(|| self.waiting().map(|to| to.id.as_str()))
+    }
+
     /// Esquece o que ficou de um Profile excluído.
     pub fn forget(&mut self, profile_id: &str) {
         self.end.take_if(|e| e.profile_id == profile_id);

@@ -86,6 +86,10 @@ impl Shell {
     }
 
     fn open_with_keychain(dir: PathBuf, keychain: Keychain) -> Self {
+        Self::open_with(dir, keychain, unanswered_installer())
+    }
+
+    fn open_with(dir: PathBuf, keychain: Keychain, installer: Installer) -> Self {
         let (tx, snapshots) = mpsc::channel();
         let (samples, throughput) = mpsc::channel();
         let (opens, urls) = mpsc::channel();
@@ -98,6 +102,7 @@ impl Shell {
             profiles: Ok(ProfileStore::with_path(dir.join("profiles.json"))),
             settings: Ok(SettingsStore::with_path(dir.join("settings.json"))),
             keychain,
+            installer,
             socket: dir.join("helper.sock"),
             after: Box::new(move |wait, expire| {
                 let _ = deadlines.send((wait, expire));
@@ -179,6 +184,18 @@ impl Shell {
 impl Drop for Shell {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A checagem do Helper que nunca volta: nos testes que não são dele, o estado fica desconhecido e não
+/// entra um snapshot a mais.
+fn unanswered_installer() -> Installer {
+    Installer {
+        status: Box::new(|| loop {
+            std::thread::park()
+        }),
+        install: Box::new(|| panic!("nothing should install")),
+        uninstall: Box::new(|| panic!("nothing should uninstall")),
     }
 }
 

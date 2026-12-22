@@ -23,6 +23,8 @@ pub struct Snapshot {
     pub request: Option<LoginRequest>,
     /// A sheet de Profile aberta. Um login pode pedir algo com ela aberta: o pedido vai por cima.
     pub editor: Option<ProfileEditor>,
+    /// Por que o Connect está desligado pelo Helper, com o que fazer; vai no topo do painel.
+    pub helper_notice: Option<Notice>,
     pub settings: SettingsPanel,
 }
 
@@ -136,6 +138,13 @@ pub enum Command {
     EditProfile { profile_id: String, focus_networks: bool },
     /// Liga ou desliga o DNS fallback, gravando na hora.
     SetDnsFallback { on: bool },
+    /// Instala, atualiza ou reinstala o Helper: o sistema pede a senha de administrador.
+    InstallHelper,
+    /// Abre a confirmação do Uninstall.
+    AskUninstallHelper,
+    CancelUninstallHelper,
+    /// Só vale com a confirmação aberta.
+    UninstallHelper,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -224,6 +233,11 @@ pub(super) fn snapshot(
     let sheet_opens = can_open_editor(editor, session);
     let new_profile = PanelButton { enabled: sheet_opens, ..button("New Profile", Command::NewProfile) };
     let edit = Command::EditProfile { profile_id: selected.map(|p| p.id.clone()).unwrap_or_default(), focus_networks: false };
+    let blocked = settings.blocks_connect();
+    let holder = session.holder();
+    let owner = holder.map(|id| list.iter().find(|p| p.id == id).map_or("the other Profile", |p| &p.name));
+    // Só onde há um Connect a explicar: sobre o dono da Sessão, o aviso não ajuda em nada.
+    let explains = selected.is_none_or(|p| session.status_of(&p.id).is_none_or(|s| can_connect(&s)));
     Snapshot {
         title: selected.map_or("VPN Connect", |p| &p.name).into(),
         sidebar_title: "Profiles".into(),
@@ -233,7 +247,7 @@ pub(super) fn snapshot(
         selected_id: selected.map(|p| p.id.clone()),
         panel: match (selected, profiles) {
             (Some(p), _) => {
-                let header = header(p, list, session, push_hint == Some(p.id.as_str()));
+                let header = header(p, list, session, push_hint == Some(p.id.as_str()), blocked);
                 Panel::Profile { header, session: session_panel(p, session, sheet_opens), section: profile_section(p) }
             }
             (None, Err(e)) => Panel::Message { title: "Couldn’t read your Profiles".into(), text: e.clone(), button: None },
@@ -244,7 +258,8 @@ pub(super) fn snapshot(
             },
         },
         new_profile,
-        settings: settings.view(),
+        helper_notice: settings.notice(owner).filter(|_| explains),
+        settings: settings.view(holder.is_some()),
         edit: PanelButton { enabled: sheet_opens && selected.is_some(), ..button("Edit", edit) },
     }
 }
@@ -346,8 +361,13 @@ fn tone(status: &Status) -> Tone {
     }
 }
 
-fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint: bool) -> PanelHeader {
-    let connect = || button("Connect", Command::Connect { profile_id: p.id.clone() });
+/// Os estados em que o painel oferece o Connect.
+fn can_connect(status: &Status) -> bool {
+    matches!(status, Status::Failed(_) | Status::Dropped(_) | Status::Expired(_) | Status::Ended(_))
+}
+
+fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint: bool, blocked: bool) -> PanelHeader {
+    let connect = || PanelButton { enabled: !blocked, ..button("Connect", Command::Connect { profile_id: p.id.clone() }) };
     let cancel = || button("Cancel", Command::CancelConnect { profile_id: p.id.clone() });
     let name_of = |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str());
     // Um motivo não tira o aviso: o Connect daqui ainda encerra a Sessão de outro Profile.
@@ -358,7 +378,8 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
     let mut subtitle_time = None;
     let (tone, title, mut subtitle, buttons) = match session.status_of(&p.id) {
         None => {
-            let subtitle = connect_warning(name_of, session).unwrap_or_else(|| "Ready to connect.".into());
+            let ready = if blocked { "Not ready to connect." } else { "Ready to connect." };
+            let subtitle = connect_warning(name_of, session).unwrap_or_else(|| ready.into());
             (Tone::Off, "Not connected", subtitle, vec![connect()])
         }
         Some(status) => {
