@@ -5,10 +5,11 @@ import { useOnFocus } from "./useOnFocus";
 export interface AppSettings {
   helper_install_declined: boolean;
   dns_fallback: boolean;
+  auto_reconnect: boolean;
 }
 
 export function useSettings() {
-  const [settings, setSettings] = useState<AppSettings>({ helper_install_declined: false, dns_fallback: true });
+  const [settings, setSettings] = useState<AppSettings>({ helper_install_declined: false, dns_fallback: true, auto_reconnect: true });
   const [loading, setLoading] = useState(true);
 
   const fetchSettings = useCallback(async () => {

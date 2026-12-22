@@ -1328,10 +1328,73 @@ fn settings_show_defaults_and_set_dns_fallback_keeps_the_other_fields() {
     let out = home.run(&["settings", "set", "dns-fallback", "off", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(json_out(&out)["dns_fallback"], false);
-    assert_eq!(home.stored_settings(), json!({"helper_install_declined": true, "dns_fallback": false}));
+    assert_eq!(home.stored_settings(), json!({"helper_install_declined": true, "dns_fallback": false, "auto_reconnect": true}));
 
     home.run(&["settings", "set", "dns-fallback", "on"]);
     assert_eq!(home.stored_settings()["dns_fallback"], true);
+}
+
+#[test]
+fn settings_set_auto_reconnect_changes_only_that_setting() {
+    let home = Home::new();
+    assert_eq!(json_out(&home.run(&["settings", "show", "--json"]))["auto_reconnect"], true);
+    assert!(text(&home.run(&["settings", "show"]).stdout).contains("auto-reconnect: on"));
+
+    home.settings(json!({"helper_install_declined": true, "dns_fallback": false, "auto_reconnect": true}));
+    let out = home.run(&["settings", "set", "auto-reconnect", "off", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["auto_reconnect"], false);
+    assert_eq!(home.stored_settings(), json!({"helper_install_declined": true, "dns_fallback": false, "auto_reconnect": false}));
+    assert!(text(&home.run(&["settings", "show"]).stdout).contains("auto-reconnect: off"));
+
+    home.run(&["settings", "set", "auto-reconnect", "on"]);
+    assert_eq!(home.stored_settings()["auto_reconnect"], true);
+}
+
+#[test]
+fn connect_sends_auto_reconnect_from_the_settings() {
+    // Sem a chave no arquivo vale o padrão (ligado); depois, o valor guardado.
+    for (settings, expected) in [(json!({}), true), (json!({"auto_reconnect": false}), false), (json!({"auto_reconnect": true}), true)] {
+        let home = home_with_corp(&[]);
+        home.settings(settings);
+        let helper = FakeHelper::idle(&home.socket(), vec![connected_event()]);
+
+        assert_eq!(home.run(&["connect", "Corp"]).status.code(), Some(0));
+
+        assert_eq!(connect_request(&helper)["auto_reconnect"], expected);
+    }
+}
+
+#[test]
+fn status_shows_that_the_session_is_reconnecting() {
+    let home = Home::new();
+    home.profiles(json!([profile("p1", "Corp")]));
+    let state = json!({"state": "connecting", "profile_id": "p1", "resuming": true});
+    let _helper = FakeHelper::with_state(&home.socket(), state.clone());
+
+    let mut expected = state;
+    expected["profile"] = json!({"id": "p1", "name": "Corp"});
+    assert_eq!(json_out(&home.run(&["status", "--json"])), expected);
+    assert!(text(&home.run(&["status"]).stdout).contains("Reconnecting:"));
+}
+
+#[test]
+fn status_of_a_first_connection_does_not_say_reconnecting() {
+    let home = Home::new();
+    let _helper = FakeHelper::with_state(&home.socket(), json!({"state": "connecting", "profile_id": "p1"}));
+    assert!(!text(&home.run(&["status"]).stdout).contains("Reconnecting"));
+    assert!(json_out(&home.run(&["status", "--json"])).get("resuming").is_none());
+}
+
+#[test]
+fn watch_passes_resuming_through_on_the_reconnection_state() {
+    let home = Home::new();
+    let _helper = FakeHelper::with_state(&home.socket(), json!({"state": "connecting", "profile_id": "p1", "resuming": true}));
+
+    let watch = Watch::spawn(&home, &["watch"]);
+
+    let state = watch.next();
+    assert_eq!((state["state"].as_str(), state["resuming"].as_bool()), (Some("connecting"), Some(true)), "{state}");
 }
 
 #[test]

@@ -41,6 +41,14 @@ fn full_tunnel(state: &Value) -> Value {
     }
 }
 
+/// A sessão que o Helper reconecta (`resuming`), só no `connecting` dela: nenhuma linha fora disso.
+fn reconnecting(state: &Value) -> Value {
+    match state["resuming"].as_bool() {
+        Some(true) => Value::from("yes: the Helper is bringing the session back"),
+        _ => Value::Null,
+    }
+}
+
 /// O que o `status` e o `connect` dizem de uma sessão em full tunnel. Questão de privacidade: a
 /// organização da VPN vê todo esse tráfego.
 pub(super) const FULL_TUNNEL_WARNING: &str = "all of this machine's traffic goes through the VPN";
@@ -54,6 +62,7 @@ fn print_human(state: &Value) {
     let rows = [
         ("State", &state["state"]),
         ("Profile", &profile),
+        ("Reconnecting", &reconnecting(state)),
         ("IP", &state["ip"]),
         ("Since", &state["since"]),
         ("Expires", &state["expires_at"]),

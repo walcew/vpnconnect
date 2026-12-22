@@ -38,6 +38,8 @@ export interface ConnectionStatus {
   message: string | null;
   dns_servers: string[];
   dns_domains: string[];
+  /** Em Connecting: o Helper reconecta uma Sessão que já esteve no ar. */
+  resuming?: boolean;
   /** Todo o tráfego da máquina passa pela VPN (questão de privacidade). */
   full_tunnel: boolean;
 }

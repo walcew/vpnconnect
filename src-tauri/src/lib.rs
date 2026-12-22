@@ -7,6 +7,7 @@ mod settings_store;
 pub mod tray;
 mod vpn_manager;
 mod gui_events;
+mod notices;
 mod helper_client;
 mod helper_installer;
 mod paths;

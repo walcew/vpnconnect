@@ -115,7 +115,8 @@ pub enum Credentials {
 /// `VpnProfile::otp_to_send`; sem ele e com o gateway oferecendo push, o Helper pede o push.
 /// `dns_fallback_servers` é o DNS do sistema lido antes de conectar (vazio com o fallback
 /// desligado); o Helper o usa, com os do Google, só se o gateway não mandar DNS.
-pub fn connect_request(profile: &VpnProfile, creds: &Credentials, otp: Option<&str>, dns_fallback_servers: &[String]) -> Value {
+/// `auto_reconnect` vem sempre das settings: o Helper trata a ausência como desligado.
+pub fn connect_request(profile: &VpnProfile, creds: &Credentials, otp: Option<&str>, dns_fallback_servers: &[String], auto_reconnect: bool) -> Value {
     let mut req = json!({
         "v": 2,
         "cmd": "connect",
@@ -136,6 +137,7 @@ pub fn connect_request(profile: &VpnProfile, creds: &Credentials, otp: Option<&s
             "realm": profile.realm,
         },
         "otp": otp,
+        "auto_reconnect": auto_reconnect,
     });
     if let Credentials::Password { username, password } = creds {
         req["profile"]["username"] = json!(username);
@@ -216,8 +218,8 @@ fn request(path: &Path, cmd: &Value) -> Result<Value, HelperError> {
     Channel::open(path)?.request(cmd)
 }
 
-pub fn connect(path: &Path, profile: &VpnProfile, creds: &Credentials, otp: Option<&str>, dns_fallback_servers: &[String]) -> Result<(), HelperError> {
-    request(path, &connect_request(profile, creds, otp, dns_fallback_servers)).map(|_| ())
+pub fn connect(path: &Path, profile: &VpnProfile, creds: &Credentials, otp: Option<&str>, dns_fallback_servers: &[String], auto_reconnect: bool) -> Result<(), HelperError> {
+    request(path, &connect_request(profile, creds, otp, dns_fallback_servers, auto_reconnect)).map(|_| ())
 }
 
 /// Manda o OTP que o gateway pediu no meio do login (`waiting-otp`).
@@ -260,7 +262,7 @@ fn parse_state(v: &Value) -> Option<ConnectionState> {
             Some(reason) => ConnectionState::Error { message: reason.to_string() },
             None => ConnectionState::Disconnected,
         },
-        "connecting" => ConnectionState::Connecting { profile_id: text("profile_id") },
+        "connecting" => ConnectionState::Connecting { profile_id: text("profile_id"), resuming: v["resuming"].as_bool().unwrap_or(false) },
         "waiting-saml" => ConnectionState::WaitingSaml { profile_id: text("profile_id"), url: text("url") },
         "waiting-push" => ConnectionState::WaitingPush { profile_id: text("profile_id") },
         "waiting-otp" => ConnectionState::WaitingOtp { profile_id: text("profile_id"), prompt: text("prompt") },
@@ -401,7 +403,7 @@ mod tests {
     #[test]
     fn connect_sends_the_contract_json_with_credentials_in_the_body() {
         let (path, rx) = fake_helper(vec![], |_| vec![ok()]);
-        connect(&path, &password_profile(), &password_creds(), None, &["192.168.0.1".to_string()]).unwrap();
+        connect(&path, &password_profile(), &password_creds(), None, &["192.168.0.1".to_string()], true).unwrap();
         assert_eq!(
             rx.recv().unwrap(),
             json!({
@@ -412,7 +414,7 @@ mod tests {
                     "dns_match_domains": ["corp.example.com"], "tunnel_routes": ["10.0.0.0/8"],
                     "dns_fallback_servers": ["192.168.0.1"], "realm": null
                 },
-                "password": "s3cret", "otp": null
+                "password": "s3cret", "otp": null, "auto_reconnect": true
             })
         );
     }
@@ -433,7 +435,7 @@ mod tests {
     fn connect_carries_the_profile_realm() {
         let (path, rx) = fake_helper(vec![], |_| vec![ok()]);
         let profile = VpnProfile { realm: Some("corp".into()), ..password_profile() };
-        connect(&path, &profile, &password_creds(), None, &[]).unwrap();
+        connect(&path, &profile, &password_creds(), None, &[], true).unwrap();
         assert_eq!(rx.recv().unwrap()["profile"]["realm"], "corp");
     }
 
@@ -449,7 +451,7 @@ mod tests {
     fn connect_sends_the_engine_of_a_checkpoint_profile() {
         let (path, rx) = fake_helper(vec![], |_| vec![ok()]);
         let profile = VpnProfile { engine: Engine::Checkpoint, auth_type: AuthType::Saml, username: None, ..password_profile() };
-        connect(&path, &profile, &Credentials::Saml, None, &[]).unwrap();
+        connect(&path, &profile, &Credentials::Saml, None, &[], false).unwrap();
         let req = rx.recv().unwrap();
         assert_eq!((req["profile"]["engine"].clone(), req["profile"]["auth"].clone()), (json!("checkpoint"), json!("saml")));
     }
@@ -459,7 +461,7 @@ mod tests {
         let (path, rx) = fake_helper(vec![], |_| vec![ok()]);
         let mut profile = password_profile();
         profile.otp_required = true;
-        connect(&path, &profile, &password_creds(), Some("123456"), &[]).unwrap();
+        connect(&path, &profile, &password_creds(), Some("123456"), &[], true).unwrap();
         assert_eq!(rx.recv().unwrap()["otp"], "123456");
     }
 
@@ -500,7 +502,7 @@ mod tests {
         ));
         assert!(matches!(
             parse_state(&json!({"state": "connecting", "profile_id": "p1"})),
-            Some(ConnectionState::Connecting { profile_id }) if profile_id == "p1"
+            Some(ConnectionState::Connecting { profile_id, .. }) if profile_id == "p1"
         ));
         assert!(matches!(
             parse_state(&json!({"state": "waiting-push", "profile_id": "p1"})),
@@ -558,7 +560,7 @@ mod tests {
     fn saml_connect_sends_no_username_or_password() {
         let (path, rx) = fake_helper(vec![], |_| vec![ok()]);
         let profile = VpnProfile { auth_type: AuthType::Saml, username: None, ..password_profile() };
-        connect(&path, &profile, &Credentials::Saml, None, &[]).unwrap();
+        connect(&path, &profile, &Credentials::Saml, None, &[], false).unwrap();
         assert_eq!(
             rx.recv().unwrap(),
             json!({
@@ -569,7 +571,7 @@ mod tests {
                     "dns_match_domains": ["corp.example.com"], "tunnel_routes": ["10.0.0.0/8"],
                     "dns_fallback_servers": [], "realm": null
                 },
-                "otp": null
+                "otp": null, "auto_reconnect": false
             })
         );
     }

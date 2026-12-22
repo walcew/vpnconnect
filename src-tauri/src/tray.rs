@@ -115,6 +115,7 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     // --- Status line ---
     let status_text = match &state {
         ConnectionState::Disconnected => "Disconnected".to_string(),
+        ConnectionState::Connecting { resuming: true, .. } => "Reconnecting...".to_string(),
         ConnectionState::Connecting { .. } => "Connecting...".to_string(),
         ConnectionState::WaitingSaml { .. } => "Waiting for login in your browser...".to_string(),
         ConnectionState::WaitingPush { .. } => "Approve on your phone...".to_string(),
@@ -234,7 +235,7 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                         .unwrap_or_default();
                     let mgr_state = app.state::<Mutex<VpnManager>>();
                     let mut mgr = mgr_state.lock().unwrap();
-                    let _ = mgr.connect(&profile_id, &app, settings.dns_fallback, None);
+                    let _ = mgr.connect(&profile_id, &app, settings.dns_fallback, settings.auto_reconnect, None);
                     drop(mgr);
                 }
                 // Refresh after lock is released

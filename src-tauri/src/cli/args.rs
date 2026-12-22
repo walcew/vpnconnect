@@ -33,7 +33,12 @@ pub enum Cmd {
         so in a warning line and the JSON has \"full_tunnel\": true (false in a split session). The \
         organization behind the VPN can then see all of this traffic; only a human decides whether to \
         keep it or limit the Profile with `profile edit --route`.\n\n\
-        With --json, prints the Helper's state as-is (state, profile_id, ip, since, expires_at, \
+        Reconnecting: \"connecting\" with \"resuming\": true (text: a Reconnecting line) is the Helper \
+        bringing a session that was up back by itself (see `settings set auto-reconnect`). It ends in \
+        \"connected\" again, or \"disconnected\" with a reason: cause \"expired\" means the session needs a login \
+        the Helper cannot do alone (browser, code, phone approval, or a refused password), \"tunnel-dropped\" that the \
+        gateway could not be reached for 5 minutes or the tunnel kept dropping.\n\n\
+        With --json, prints the Helper's state as-is (state, profile_id, resuming, ip, since, expires_at, \
         dns_servers, dns_suffixes, full_tunnel, url, prompt, reason, cause, cert_digest; only the fields of the current \
         state) plus \"profile\": {\"id\", \"name\"}, or null when no session is active. \"name\" is \
         null when the Profile no longer exists on this Mac.")]
@@ -98,7 +103,7 @@ pub enum Cmd {
             255 (HELPER_UNAUTHORIZED), since retrying would not help.",
         after_help = "Each line has an \"event\" field that says which one it is:\n\
             \x20 {\"event\":\"state\",\"state\":\"connected\",\"profile_id\":\"…\",\"ip\":\"10.0.0.2\",\"since\":\"…\",\"expires_at\":\"…\",\"dns_servers\":[…],\"dns_suffixes\":[…],\"full_tunnel\":false,\"profile\":{\"id\":\"…\",\"name\":\"…\"}}\n\
-            \x20   the session state, the same fields as `status --json` plus \"event\"; the other states are \"connecting\",\n\
+            \x20   the session state, the same fields as `status --json` plus \"event\"; the other states are \"connecting\" (with \"resuming\": true while the Helper reconnects a session that was up),\n\
             \x20   \"waiting-saml\" (with \"url\"), \"waiting-push\", \"waiting-otp\" (with \"prompt\") and \"disconnected\" (with \"reason\", \"cause\" (tunnel-dropped, expired, login-failed) or \"cert_digest\" when they apply)\n\
             \x20 {\"event\":\"log\",\"line\":\"…\"}                                  a line of the Helper's session log\n\
             \x20 {\"event\":\"bandwidth\",\"rx_bytes\":1024,\"tx_bytes\":512}      session totals in IP bytes, every few seconds\n\
@@ -119,7 +124,13 @@ pub enum Cmd {
     Profile(ProfileCmd),
     /// Show or change the app settings
     #[command(subcommand, long_about = "Show or change the app settings, stored in the same file the app uses. \
-        --json prints {\"dns_fallback\", \"helper_install_declined\"}. Changing one setting keeps the others.")]
+        --json prints {\"dns_fallback\", \"auto_reconnect\", \"helper_install_declined\"}. Changing one setting keeps the others.\n\n\
+        auto-reconnect (on by default): when the tunnel drops or the authentication expires, the Helper brings the session \
+        back by itself instead of ending it (state \"connecting\" with \"resuming\": true, then \"connected\" again). It \
+        reopens the tunnel and, for a Profile that logs in with a saved password and no OTP, logs in again silently. A \
+        Profile that needs the browser, a code or a phone approval is never reconnected by itself: the session ends \
+        \"disconnected\" with the reason and cause \"expired\", and you connect again. The setting applies from the next \
+        connection, not to a session already up.")]
     Settings(SettingsCmd),
     /// Show, install or uninstall the Helper, the root daemon the VPN runs in
     #[command(subcommand, long_about = "Show, install or uninstall the Helper. The same installer as the app. \
@@ -324,6 +335,12 @@ pub enum SettingsCmd {
 pub enum SettingCmd {
     /// Use the system DNS as a fallback for names the VPN DNS cannot resolve
     DnsFallback {
+        /// on or off
+        #[arg(value_enum)]
+        value: Toggle,
+    },
+    /// Bring the session back by itself after a dropped tunnel or an expiry, from the next connection
+    AutoReconnect {
         /// on or off
         #[arg(value_enum)]
         value: Toggle,

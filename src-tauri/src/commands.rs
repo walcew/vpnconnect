@@ -55,7 +55,7 @@ pub fn connect(
 
     let mut mgr = manager.lock().map_err(|e| e.to_string())?;
     mgr.set_selected_profile(&profile_id);
-    mgr.connect(&profile_id, &app_handle, settings.dns_fallback, otp.as_deref())
+    mgr.connect(&profile_id, &app_handle, settings.dns_fallback, settings.auto_reconnect, otp.as_deref())
 }
 
 /// O OTP que o gateway pediu no meio do login; o estado segue pelos eventos do Helper.

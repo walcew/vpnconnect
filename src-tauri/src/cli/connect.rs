@@ -38,7 +38,7 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
         return Err(session_active(&format!("state {}", current["state"])));
     }
     disconnect_on_interrupt(socket.clone());
-    let request = helper_client::connect_request(&profile, &creds, profile.otp_to_send(otp), &dns_fallback_servers);
+    let request = helper_client::connect_request(&profile, &creds, profile.otp_to_send(otp), &dns_fallback_servers, settings.auto_reconnect);
     channel.request(&request).map_err(|e| match e {
         HelperError::Refused(m) if m.contains("already active") => session_active(&m),
         e => e.into(),

@@ -8,8 +8,9 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::helper_client::{run_events, socket_path, Cause, Incoming, Totals};
+use crate::helper_client::{run_events, socket_path, Incoming, Totals};
 use crate::models::*;
+use crate::notices::SessionNotices;
 use crate::vpn_manager::VpnManager;
 
 /// Os eventos são a única fonte da verdade do estado. O lock é
@@ -28,7 +29,7 @@ fn apply_state(manager: &Mutex<VpnManager>, state: &ConnectionState) {
 /// certificado não confiável. `connecting` guarda o Profile da tentativa em curso, então o
 /// estado inicial repetido de uma reconexão do canal não reabre a aba nem o diálogo.
 fn transition(connecting: &mut Option<String>, state: &ConnectionState, cert_digest: Option<&str>) -> Option<(&'static str, Value)> {
-    if let ConnectionState::Connecting { profile_id } = state {
+    if let ConnectionState::Connecting { profile_id, .. } = state {
         *connecting = Some(profile_id.clone());
         return None;
     }
@@ -43,34 +44,7 @@ fn transition(connecting: &mut Option<String>, state: &ConnectionState, cert_dig
     }
 }
 
-const RECONNECT_HINT: &str = "Use Connect in the app or the menu bar to reconnect.";
 const EXPIRING_HINT: &str = "Reconnect afterwards to keep using the VPN.";
-
-/// Guarda em `connected` se `state` é `connected` e devolve o valor anterior.
-fn swap_connected(connected: &mut bool, state: &ConnectionState) -> bool {
-    std::mem::replace(connected, matches!(state, ConnectionState::Connected { .. }))
-}
-
-/// Notificação (título, corpo) de uma sessão que caiu ou expirou. Só na transição a partir de
-/// `connected`: o `disconnected` repetido ao reabrir o canal de eventos não notifica de novo.
-fn drop_notice(was_connected: bool, cause: Option<Cause>) -> Option<(&'static str, &'static str)> {
-    match cause.filter(|_| was_connected)? {
-        Cause::TunnelDropped => Some(("Disconnected: tunnel dropped", RECONNECT_HINT)),
-        Cause::Expired => Some(("Session expired", RECONNECT_HINT)),
-        // A recusa de login não é queda: o erro já aparece no estado, sem aviso nem reconexão.
-        Cause::LoginFailed => None,
-    }
-}
-
-/// Notificação (título, corpo) de uma sessão que subiu em full tunnel: na chegada a `connected`,
-/// inclusive numa reconexão depois de troca de rede ou wake, e não de novo enquanto ela durar.
-/// Questão de privacidade: aparece mesmo com a janela fechada.
-fn full_tunnel_notice(was_connected: bool, state: &ConnectionState) -> Option<(&'static str, &'static str)> {
-    (state.is_full_tunnel() && !was_connected).then_some((
-        FULL_TUNNEL_NOTICE,
-        "The organization behind the VPN can see all of this Mac's traffic. To limit it, set the networks in the Profile.",
-    ))
-}
 
 /// Título do aviso de expiração, no horário local.
 fn expiring_notice(expires_at: &str) -> Option<String> {
@@ -126,7 +100,7 @@ fn bandwidth_update(prev: &mut Option<Sample>, incoming: &Incoming, now: Instant
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut connecting = None;
-        let mut connected = false;
+        let mut notices = SessionNotices::default();
         let mut sample = None;
         run_events(&socket_path(), |incoming| {
             if let Some(payload) = bandwidth_update(&mut sample, &incoming, Instant::now()) {
@@ -142,11 +116,7 @@ pub fn start(app: AppHandle) {
                         let _ = app.emit(event, payload);
                     }
                     // Desktop não tem botão de ação na notificação: reconectar é o Connect da janela e da tray.
-                    let was_connected = swap_connected(&mut connected, &state);
-                    if let Some((title, body)) = full_tunnel_notice(was_connected, &state) {
-                        notify(&app, title, body);
-                    }
-                    if let Some((title, body)) = drop_notice(was_connected, cause) {
+                    for (title, body) in notices.on_state(&state, cause) {
                         notify(&app, title, body);
                     }
                     crate::tray::update_tray_icon(&app, &state);
@@ -190,7 +160,7 @@ mod tests {
     }
 
     fn connecting(id: &str) -> ConnectionState {
-        ConnectionState::Connecting { profile_id: id.into() }
+        ConnectionState::Connecting { profile_id: id.into(), resuming: false }
     }
 
     #[test]
@@ -261,7 +231,7 @@ mod tests {
         let held = manager.lock().unwrap(); // connect/disconnect em andamento
         std::thread::scope(|s| {
             let event = s.spawn(|| {
-                apply_state(&manager, &ConnectionState::Connecting { profile_id: "p1".into() })
+                apply_state(&manager, &ConnectionState::Connecting { profile_id: "p1".into(), resuming: false })
             });
             std::thread::sleep(Duration::from_millis(200));
             assert!(!event.is_finished(), "event must wait for the lock, not give up");
@@ -269,7 +239,7 @@ mod tests {
         });
         assert!(matches!(
             manager.lock().unwrap().get_state(),
-            ConnectionState::Connecting { profile_id } if profile_id == "p1"
+            ConnectionState::Connecting { profile_id, .. } if profile_id == "p1"
         ));
     }
 
@@ -286,49 +256,6 @@ mod tests {
         transition(&mut pending, &connecting("p1"), None);
         assert_eq!(transition(&mut pending, &otp, None), Some(("gateway-otp", json!({"profile_id": "p1"}))));
         assert!(transition(&mut pending, &waiting, None).is_none());
-    }
-
-    fn connected_state() -> ConnectionState {
-        ConnectionState::Connected { profile_id: "p1".into(), ip: "10.0.0.2".into(), since: Utc::now(), dns_servers: vec![], dns_domains: vec![], full_tunnel: false }
-    }
-
-    #[test]
-    fn dropped_or_expired_session_notifies_only_on_the_transition_from_connected() {
-        // Os estados que o canal entrega em ordem, com o flag carregado entre eles.
-        let notices = |states: &[(ConnectionState, Option<Cause>)]| {
-            let mut connected = false;
-            states.iter().map(|(s, c)| drop_notice(swap_connected(&mut connected, s), *c).map(|n| n.0)).collect::<Vec<_>>()
-        };
-        for (cause, title) in [(Cause::TunnelDropped, "Disconnected: tunnel dropped"), (Cause::Expired, "Session expired")] {
-            // O estado inicial de um canal reaberto repete o disconnected com a causa.
-            let seen = notices(&[(connected_state(), None), (error("x"), Some(cause)), (error("x"), Some(cause))]);
-            assert_eq!(seen, [None, Some(title), None]);
-        }
-    }
-
-    #[test]
-    fn login_error_and_normal_disconnect_do_not_notify() {
-        assert!(drop_notice(true, None).is_none());
-        assert!(drop_notice(false, None).is_none());
-        // Recusa de login nunca é queda: sem aviso e sem oferta de reconectar, nem a partir de connected.
-        assert!(drop_notice(true, Some(Cause::LoginFailed)).is_none());
-        // Causa sem ter passado por connected (ex.: canal aberto depois da queda já notificada).
-        assert!(drop_notice(false, Some(Cause::Expired)).is_none());
-    }
-
-    #[test]
-    fn full_tunnel_notifies_once_when_the_session_comes_up() {
-        let full = ConnectionState::Connected { profile_id: "p1".into(), ip: "10.0.0.2".into(), since: Utc::now(), dns_servers: vec![], dns_domains: vec![], full_tunnel: true };
-        let notices = |states: &[ConnectionState]| {
-            let mut connected = false;
-            states.iter().map(|s| full_tunnel_notice(swap_connected(&mut connected, s), s).is_some()).collect::<Vec<_>>()
-        };
-        // Conectou em full tunnel: avisa; o mesmo estado repetido não avisa de novo.
-        assert_eq!(notices(&[connecting("p1"), full.clone(), full.clone()]), [false, true, false]);
-        // Caiu e voltou (troca de rede, wake): avisa de novo.
-        assert_eq!(notices(&[full.clone(), error("x"), connecting("p1"), full.clone()]), [true, false, false, true]);
-        // Split tunnel não avisa.
-        assert_eq!(notices(&[connecting("p1"), connected_state()]), [false, false]);
     }
 
     #[test]

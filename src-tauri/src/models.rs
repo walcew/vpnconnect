@@ -113,7 +113,12 @@ impl VpnProfile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ConnectionState {
     Disconnected,
-    Connecting { profile_id: String },
+    /// `resuming`: o Helper reabre o túnel de uma Sessão que já esteve no ar (Reconexão automática).
+    Connecting {
+        profile_id: String,
+        #[serde(default)]
+        resuming: bool,
+    },
     WaitingSaml { profile_id: String, url: String },
     /// Push do FortiToken enviado, aguardando aprovação no celular.
     WaitingPush { profile_id: String },
@@ -162,6 +167,9 @@ pub struct ConnectionStatusPayload {
     pub dns_domains: Vec<String>,
     #[serde(default)]
     pub full_tunnel: bool,
+    /// Em `Connecting`: o Helper reconecta uma Sessão que já esteve no ar.
+    #[serde(default)]
+    pub resuming: bool,
 }
 
 impl From<&ConnectionState> for ConnectionStatusPayload {
@@ -175,12 +183,13 @@ impl From<&ConnectionState> for ConnectionStatusPayload {
                 message: None,
                 ..Default::default()
             },
-            ConnectionState::Connecting { profile_id } => ConnectionStatusPayload {
+            ConnectionState::Connecting { profile_id, resuming } => ConnectionStatusPayload {
                 state: "Connecting".into(),
                 profile_id: Some(profile_id.clone()),
                 ip: None,
                 since: None,
                 message: None,
+                resuming: *resuming,
                 ..Default::default()
             },
             ConnectionState::WaitingSaml { profile_id, url } => ConnectionStatusPayload {

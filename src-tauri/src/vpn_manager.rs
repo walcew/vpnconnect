@@ -47,6 +47,7 @@ impl VpnManager {
             "Disconnected" => ConnectionState::Disconnected,
             "Connecting" => ConnectionState::Connecting {
                 profile_id: payload.profile_id.clone().unwrap_or_default(),
+                resuming: payload.resuming,
             },
             "WaitingSaml" => ConnectionState::WaitingSaml {
                 profile_id: payload.profile_id.clone().unwrap_or_default(),
@@ -97,6 +98,7 @@ impl VpnManager {
         profile_id: &str,
         app_handle: &AppHandle,
         dns_fallback: bool,
+        auto_reconnect: bool,
         otp: Option<&str>,
     ) -> Result<(), String> {
         match &self.state {
@@ -112,7 +114,7 @@ impl VpnManager {
         let fallback_dns = fallback_dns_servers(dns_fallback);
         let result = resolve_credentials(&profile).and_then(|creds| {
             self.set_state(
-                ConnectionState::Connecting { profile_id: profile_id.to_string() },
+                ConnectionState::Connecting { profile_id: profile_id.to_string(), resuming: false },
                 app_handle,
             );
             if let Some(message) = extra_args_notice(&profile) {
@@ -125,6 +127,7 @@ impl VpnManager {
                 &creds,
                 otp,
                 &fallback_dns,
+                auto_reconnect,
             )
             .map_err(String::from)
         });

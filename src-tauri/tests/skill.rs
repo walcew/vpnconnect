@@ -181,7 +181,7 @@ fn every_command_of_the_cli_is_in_the_skill() {
     for command in [
         "status", "connect", "disconnect", "watch", "profile ls", "profile show", "profile add", "profile edit", "profile rm",
         "profile set-password", "profile clear-password", "profile trust", "profile untrust", "settings show",
-        "settings set dns-fallback", "helper status", "helper install", "helper uninstall", "skill install",
+        "settings set dns-fallback", "settings set auto-reconnect", "helper status", "helper install", "helper uninstall", "skill install",
     ] {
         assert!(SKILL.contains(&format!("vpnconnect {command}")), "`vpnconnect {command}` is not in the skill");
     }

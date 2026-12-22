@@ -29,6 +29,10 @@ export function Settings({ onBack }: Props) {
     updateSettings({ ...settings, dns_fallback: !settings.dns_fallback });
   };
 
+  const handleToggleAutoReconnect = () => {
+    updateSettings({ ...settings, auto_reconnect: !settings.auto_reconnect });
+  };
+
   const handleInstallHelper = async () => {
     setInstalling(true);
     setInstallError(null);
@@ -94,6 +98,32 @@ export function Settings({ onBack }: Props) {
                 <span
                   className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform ${
                     settings.dns_fallback ? "translate-x-4" : ""
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          {/* Auto Reconnect Card */}
+          <div className="bg-white/5 border border-white/10 rounded-xl p-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-sm font-medium text-white/90">Reconnect automatically</div>
+                <div className="text-xs text-white/40 mt-0.5">
+                  Bring the session back by itself after a network change, a wake or an expiry.
+                  Applies from the next connection. Profiles that need the browser or a code stay
+                  disconnected, with the reason.
+                </div>
+              </div>
+              <button
+                onClick={handleToggleAutoReconnect}
+                className={`relative w-10 h-6 rounded-full transition-colors shrink-0 ml-3 ${
+                  settings.auto_reconnect ? "bg-blue-500" : "bg-white/15"
+                }`}
+              >
+                <span
+                  className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform ${
+                    settings.auto_reconnect ? "translate-x-4" : ""
                   }`}
                 />
               </button>

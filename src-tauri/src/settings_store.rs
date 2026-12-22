@@ -10,6 +10,9 @@ pub struct AppSettings {
     pub helper_install_declined: bool,
     #[serde(default = "default_true")]
     pub dns_fallback: bool,
+    /// Vale a partir da próxima conexão: o Helper recebe o valor no `connect`.
+    #[serde(default = "default_true")]
+    pub auto_reconnect: bool,
 }
 
 impl Default for AppSettings {
@@ -17,6 +20,7 @@ impl Default for AppSettings {
         Self {
             helper_install_declined: false,
             dns_fallback: true,
+            auto_reconnect: true,
         }
     }
 }
@@ -63,6 +67,15 @@ mod tests {
         let settings: AppSettings = serde_json::from_str(old).unwrap();
         assert!(!settings.helper_install_declined);
         assert!(!settings.dns_fallback);
+    }
+
+    #[test]
+    fn auto_reconnect_is_on_by_default_and_for_a_file_without_the_key() {
+        assert!(AppSettings::default().auto_reconnect);
+        let old: AppSettings = serde_json::from_str(r#"{"dns_fallback":false}"#).unwrap();
+        assert!(old.auto_reconnect);
+        let off: AppSettings = serde_json::from_str(r#"{"auto_reconnect":false}"#).unwrap();
+        assert!(!off.auto_reconnect);
     }
 
     #[test]

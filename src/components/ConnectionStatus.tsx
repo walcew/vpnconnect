@@ -47,7 +47,9 @@ export function ConnectionStatus({
 }: Props) {
   const [duration, setDuration] = useState(0);
   const [showPushHint, setShowPushHint] = useState(false);
-  const config = STATUS_CONFIG[status.state];
+  const config = status.state === "Connecting" && status.resuming
+    ? { ...STATUS_CONFIG.Connecting, label: "Reconnecting..." }
+    : STATUS_CONFIG[status.state];
 
   useEffect(() => {
     if (status.state !== "Connected" || !status.since) {

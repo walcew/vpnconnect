@@ -237,6 +237,8 @@ pub struct Session {
     clock: Clock,
     bandwidth_interval: Duration,
     reconnect: Reconnect,
+    /// O último `expires_at` avisado: a volta com a mesma autenticação não avisa de novo.
+    warned: Mutex<Option<DateTime<Utc>>>,
 }
 
 impl Session {
@@ -265,6 +267,7 @@ impl Session {
             clock: Arc::new(Utc::now),
             bandwidth_interval: BANDWIDTH_INTERVAL,
             reconnect: Reconnect::default(),
+            warned: Mutex::new(None),
         }
     }
 
@@ -832,7 +835,7 @@ impl Session {
     async fn expiry(&self, expires_at: Option<DateTime<Utc>>) {
         let Some(at) = expires_at else { return std::future::pending().await };
         let warn_at = at - chrono::Duration::from_std(self.expiry_warning).unwrap_or_default();
-        let mut warned = false;
+        let mut warned = *self.warned.lock().unwrap() == Some(at);
         let mut tick = tokio::time::interval(self.clock_check);
         loop {
             let now = self.now();
@@ -841,6 +844,7 @@ impl Session {
             }
             if !warned && now >= warn_at {
                 warned = true;
+                *self.warned.lock().unwrap() = Some(at);
                 self.emit(Event::Expiring { expires_at: rfc3339(at) });
             }
             let next = if warned { at } else { warn_at };
@@ -2440,6 +2444,37 @@ mod tests {
         assert_eq!(gw.logins(), 2);
         let moved = expiry_moved(&before, &after);
         assert!((AUTH_TIMEOUT as i64..=AUTH_TIMEOUT as i64 + 2).contains(&moved), "{}", moved);
+    }
+
+    #[tokio::test]
+    async fn expiring_warns_once_per_expiry_across_the_reconnection() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (clock, skew) = skewed_clock();
+        // Antecedência maior que o prazo da autenticação: o aviso sai logo depois de cada `connected`.
+        let warning = Duration::from_secs(AUTH_TIMEOUT as u64 * 2);
+        let (gw, mut c, _os, before, _) = resumable(GatewayOptions::default(), |s| s.with_expiry_warning(warning).with_clock(clock), None).await;
+        assert_eq!(c.recv_skipping_logs().await["event"], "expiring");
+
+        // Mesma autenticação na volta: o mesmo `expires_at` não avisa de novo.
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        assert_eq!(assert_back(&mut c).await["expires_at"], before["expires_at"]);
+        let quiet = Instant::now();
+        while quiet.elapsed() < Duration::from_millis(300) {
+            if let Ok(Some(frame)) = tokio::time::timeout(Duration::from_millis(50), c.recv()).await {
+                assert_ne!(frame["event"], "expiring", "{}", frame);
+            }
+        }
+
+        // Um login em silêncio traz outro `expires_at`, que pode avisar.
+        skew.store(100, SeqCst);
+        gw.expire_cookie();
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        let after = assert_back(&mut c).await;
+        assert_ne!(after["expires_at"], before["expires_at"]);
+        let warned = c.recv_skipping_logs().await;
+        assert_eq!((warned["event"].as_str(), &warned["expires_at"]), (Some("expiring"), &after["expires_at"]), "{}", warned);
     }
 
     /// Sessão reconectando contra o gateway inalcançável, depois da primeira tentativa e longe da próxima.

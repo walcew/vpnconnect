@@ -67,11 +67,14 @@ vpnconnect status --json
 
 Prints the Helper's state as-is plus `profile` (`{"id","name"}`, or `null` without a session; `name` is `null` if the Profile no longer exists here). `state` is `disconnected`, `connecting`, `waiting-saml` (with `url`), `waiting-push`, `waiting-otp` (with the gateway's `prompt`) or `connected`. A connected session has `ip`, `since`, `expires_at`, `dns_servers`, `dns_suffixes` and `full_tunnel`. After a drop, `disconnected` carries `reason` and `cause` (`tunnel-dropped`, `expired`); a login the gateway refused also ends in `disconnected` with `reason` and `cause` `login-failed`.
 
+`connecting` with `resuming: true` (the text `status` prints a `Reconnecting` line) is not a new connection: the Helper is bringing back a session that was up, by itself (see Reconnecting by itself). `resuming` appears only when true.
+
 When an internal host is unreachable, read `status` before anything else:
 
 - `connected`: the VPN is up; the problem is the host, the route or the DNS, so say so.
 - `connected` with `full_tunnel: true` and public sites or names failing too: the gateway sends all traffic through the VPN and may block the internet or public DNS. See Full tunnel.
-- `disconnected`: report `reason` and `cause`, then ask the human whether to connect.
+- `connecting` with `resuming: true`: the Helper is reconnecting; wait and read `status` again (or `watch`). Do not run `connect` on it: it is refused with `SESSION_ACTIVE`.
+- `disconnected`: report `reason` and `cause`, then ask the human whether to connect. `cause: expired` means the session needs a login the Helper cannot do alone (the browser, a code, a phone approval, or a saved password the gateway refused): connecting again is the human's step when the Profile needs one of those. `cause: tunnel-dropped` means the gateway could not be reached for 5 minutes, or the tunnel kept dropping: connecting again may be enough.
 - `waiting-saml`, `waiting-push` or `waiting-otp`: a login is pending and needs the human.
 - `HELPER_NOT_INSTALLED`, `HELPER_OUTDATED` or `HELPER_UNAVAILABLE`: run `vpnconnect helper status` (see Helper).
 
@@ -87,6 +90,13 @@ When an internal host is unreachable, read `status` before anything else:
 - The new routes apply on the next connect. Disconnect and connect again only when the human asks.
 - `--clear-routes` gives the routing back to the gateway.
 
+## Reconnecting by itself
+
+With the `auto-reconnect` setting on (the default), a session that was up and then lost its tunnel (network change, wake) or its authentication does not end: the Helper goes to `connecting` with `resuming: true` and tries for up to 5 minutes awake. Each success is a new `connected` (new `since`, counters from zero, and the IP, routes and DNS may change). It reopens the tunnel with the authentication it has and, for a Profile with a saved password and no OTP, logs in again silently, at most three times in a row. It never opens the browser or waits for a code or a phone approval: a Profile that needs one of those ends `disconnected` with `cause: expired` and the reason, and only the human reconnects it.
+
+- A `disconnect` during it ends the session without a `cause`.
+- The setting applies from the next connection, not to a session already up.
+
 ## Follow the session
 
 ```bash
@@ -95,7 +105,7 @@ vpnconnect watch
 
 `watch` is always NDJSON on stdout, with or without `--json`: one object per line, each with an `event` field (`state`, `log`, `bandwidth`, `expiring`, `reconnecting`). The first line is the current state; nothing from the past is replayed. `--help` lists the events.
 
-- `reconnecting` (with `in_ms`) is not an error: the Helper is unreachable, as in a restart, and `watch` retries by itself and streams again.
+- `reconnecting` (with `in_ms`) is not an error: the Helper is unreachable, as in a restart, and `watch` retries by itself and streams again. It is not the session reconnecting, which is a `state` event with `resuming: true`.
 - It runs until stopped. Start it in the background and read its output; stop it with SIGINT (exit 130) or by killing the process. Stop it when you no longer need it.
 - Only `HELPER_UNAUTHORIZED` (255) ends it by itself (see Console user only).
 
@@ -132,9 +142,10 @@ vpnconnect profile untrust <profile> <sha256>
 ```bash
 vpnconnect settings show --json
 vpnconnect settings set dns-fallback on
+vpnconnect settings set auto-reconnect off
 ```
 
-`dns-fallback` lets names the VPN DNS cannot resolve fall back to the system DNS. Change a setting only when the human asks.
+`dns-fallback` lets names the VPN DNS cannot resolve fall back to the system DNS. `auto-reconnect` (on by default) makes the Helper bring a dropped or expired session back by itself, from the next connection (see Reconnecting by itself). Change a setting only when the human asks; turning `auto-reconnect` off is the human's decision, never a fix for a flaky connection.
 
 ## Helper
 
