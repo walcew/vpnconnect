@@ -18,7 +18,7 @@ struct PanelHeaderView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(header.title).font(.title2.weight(.semibold))
                 // O motivo do gateway pode ser longo: quebra linha em vez de cortar.
-                Text(header.subtitle)
+                LiveText(value: header.subtitle, time: header.subtitleTime)
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)

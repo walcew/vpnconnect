@@ -1,28 +1,89 @@
 import SwiftUI
 import VPNConnectCore
 
-/// O Profile selecionado: o estado e os dados dele.
+/// O Profile selecionado: o estado, a Sessão dele, se está no ar, e os dados.
 struct ProfilePanel: View {
     let header: PanelHeader
+    let session: SessionPanel?
     let section: InfoSection
+    /// Só repassado: quem observa é a seção da banda.
+    let throughput: ThroughputModel
     let onPerform: (Command) -> Void
 
     var body: some View {
+        // O cabeçalho vai sempre na primeira seção, a da Sessão ou a do Profile.
+        let first = session?.section ?? section
         Form {
             Section {
-                ForEach(section.fields, id: \.label) { field in
-                    LabeledContent(field.label) {
-                        Text(field.value).textSelection(.enabled)
-                    }
-                }
+                FieldRows(fields: first.fields)
             } header: {
                 VStack(alignment: .leading, spacing: 18) {
                     PanelHeaderView(header: header, onPerform: onPerform)
-                    Text(section.title)
+                    if let notice = session?.notice {
+                        NoticeBanner(notice: notice)
+                    }
+                    Text(first.title)
+                }
+            }
+            if session != nil {
+                ThroughputSection(model: throughput)
+                Section(section.title) {
+                    FieldRows(fields: section.fields)
                 }
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct FieldRows: View {
+    let fields: [InfoField]
+
+    var body: some View {
+        ForEach(fields, id: \.label) { field in
+            LabeledContent(field.label) {
+                LiveText(value: field.value, time: field.time).textSelection(.enabled)
+            }
+        }
+    }
+}
+
+/// Um texto do Rust, pedido de novo de tempos em tempos quando envelhece.
+struct LiveText: View {
+    let value: String
+    let time: TimeText?
+
+    var body: some View {
+        if let time {
+            TimelineView(.periodic(from: .now, by: 15)) { _ in Text(timeText(time: time)) }
+        } else {
+            Text(value)
+        }
+    }
+}
+
+private struct NoticeBanner: View {
+    let notice: Notice
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Color(nsColor: .systemOrange))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(notice.title).fontWeight(.semibold)
+                Text(notice.text).fontWeight(.regular)
+            }
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.body)
+        .padding(10)
+        .background(Color(nsColor: .systemOrange).opacity(0.15), in: shape)
+        .overlay(shape.strokeBorder(Color(nsColor: .systemOrange).opacity(0.6)))
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -25,7 +25,8 @@ struct MainView: View {
     @ViewBuilder
     private func detail(_ panel: Panel) -> some View {
         switch panel {
-        case .profile(let header, let section): ProfilePanel(header: header, section: section, onPerform: model.perform)
+        case .profile(let header, let session, let section):
+            ProfilePanel(header: header, session: session, section: section, throughput: model.throughput, onPerform: model.perform)
         case .message(let title, let text): MessagePanel(title: title, text: text)
         }
     }

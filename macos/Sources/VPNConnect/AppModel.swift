@@ -4,6 +4,8 @@ import VPNConnectCore
 /// O snapshot que a casca desenha e as ações que ela devolve ao Rust.
 final class AppModel: ObservableObject {
     @Published private(set) var snapshot: Snapshot?
+    /// Fora do `@Published` de cima: uma amostra de banda só redesenha quem a mostra.
+    let throughput = ThroughputModel()
     private var facade: Facade?
 
     init() {
@@ -24,5 +26,13 @@ final class AppModel: ObservableObject {
         func onSnapshot(snapshot: Snapshot) {
             DispatchQueue.main.async { self.model?.snapshot = snapshot }
         }
+
+        func onThroughput(throughput: Throughput) {
+            DispatchQueue.main.async { self.model?.throughput.value = throughput }
+        }
     }
+}
+
+final class ThroughputModel: ObservableObject {
+    @Published fileprivate(set) var value: Throughput?
 }
