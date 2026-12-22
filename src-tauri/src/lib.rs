@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 use vpn_manager::VpnManager;
-use vpnconnect_core::{helper_client, helper_installer, models, preconnect, profile_store, settings_store};
+use vpnconnect_core::{bandwidth, helper_client, helper_installer, models, preconnect, profile_store, settings_store};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

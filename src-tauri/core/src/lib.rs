@@ -1,5 +1,6 @@
 //! O que a CLI, a GUI em Tauri e a casca nativa (ADR 0006) têm em comum, sem nada de toolkit de GUI.
 
+pub mod bandwidth;
 pub mod cli;
 mod dns_manager;
 pub mod facade;
