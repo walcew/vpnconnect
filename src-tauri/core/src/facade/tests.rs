@@ -37,6 +37,8 @@ struct Shell {
     snapshots: Receiver<Snapshot>,
     throughput: Receiver<Throughput>,
     urls: Receiver<String>,
+    /// Os prazos pedidos ao relógio, que só vencem quando o teste manda.
+    timers: Receiver<(Duration, Expire)>,
     /// O que a janela mostra agora.
     shown: RefCell<Option<Snapshot>>,
 }
@@ -63,14 +65,18 @@ impl Shell {
         let (tx, snapshots) = mpsc::channel();
         let (samples, throughput) = mpsc::channel();
         let (opens, urls) = mpsc::channel();
+        let (clock, timers) = mpsc::channel();
         let home = Home {
             profiles: Ok(ProfileStore::with_path(dir.join("profiles.json"))),
             settings: Ok(SettingsStore::with_path(dir.join("settings.json"))),
             password: Box::new(password),
             socket: dir.join("helper.sock"),
+            after: Box::new(move |wait, expire| {
+                let _ = clock.send((wait, expire));
+            }),
         };
         let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens }));
-        Self { dir, facade, snapshots, throughput, urls, shown: RefCell::default() }
+        Self { dir, facade, snapshots, throughput, urls, timers, shown: RefCell::default() }
     }
 
     fn next(&self) -> Snapshot {
@@ -109,6 +115,15 @@ impl Shell {
     /// Nenhum endereço foi mandado abrir até o último snapshot lido: o efeito sai antes dele.
     fn assert_nothing_opened(&self) {
         assert_eq!(self.urls.try_recv().ok(), None);
+    }
+
+    /// O próximo prazo pedido ao relógio. Ele pode vir sem snapshot: depois da senha lida, o painel não muda.
+    fn timer(&self) -> (Duration, Expire) {
+        self.timers.recv_timeout(Duration::from_secs(5)).expect("no timer was asked for")
+    }
+
+    fn assert_no_timer(&self) {
+        assert!(self.timers.try_recv().is_err(), "a timer was asked for");
     }
 
     /// Aciona o botão que o painel mostra, como a casca.
@@ -1686,6 +1701,28 @@ fn a_reconnection_never_opens_the_browser() {
 }
 
 #[test]
+fn an_address_that_arrives_after_cancel_is_not_opened() {
+    let dir = home(&[browser("alpha")]);
+    // O disconnect não responde: o endereço do login chega com o Cancel ainda em curso.
+    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), |r| match r["cmd"].as_str() {
+        Some("connect") => vec![change_to(connecting("alpha")), response(json!({}))],
+        Some("disconnect") => vec![],
+        _ => vec![current_state()],
+    });
+    let shell = Shell::open_in(dir);
+    shell.next();
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 1);
+    shell.until_title("Connecting…");
+    shell.press("Cancel");
+    wait_for_requests(&helper, "disconnect", 1);
+    helper.emit(waiting_saml("alpha", LOGIN_URL));
+    helper.emit(idle());
+    shell.until_title("Not connected");
+    shell.assert_nothing_opened();
+}
+
+#[test]
 fn only_web_addresses_cross_the_bridge() {
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
     shell.next();
@@ -1729,4 +1766,94 @@ fn cancel_ends_a_login_waiting_for_the_browser_or_the_phone() {
         let s = shell.until_title("Not connected");
         assert_eq!(status(&s, "alpha"), None);
     }
+}
+
+const PUSH_HINT: &str = "Waiting for authentication. If your gateway uses FortiToken push, approve it on your phone.";
+
+/// Um Fortinet por senha sem OTP, o que pode receber um push.
+fn push_profile(dir: &Path) -> VpnProfile {
+    std::fs::write(dir.join("vpn-alpha"), "s3cret").unwrap();
+    VpnProfile { username: Some("j.doe".into()), ..profile("alpha") }
+}
+
+fn with_push_profile(state: Value) -> (Shell, FakeHelper) {
+    let dir = home(&[]);
+    write(&dir, &[push_profile(&dir), browser("mike")]);
+    let helper = FakeHelper::with_state(&dir.join("helper.sock"), state);
+    (Shell::open_in(dir), helper)
+}
+
+#[test]
+fn a_login_that_may_use_a_push_hints_at_the_phone_after_five_seconds() {
+    let (shell, helper) = with_push_profile(idle());
+    shell.next();
+    shell.press("Connect");
+    let s = shell.until_title("Connecting…");
+    assert_eq!(header(&s).subtitle, "Signing in to alpha.example");
+    let (wait, expire) = shell.timer();
+    assert_eq!(wait, Duration::from_secs(5));
+    // O connecting do Helper é o mesmo login: o prazo não recomeça.
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(connecting("alpha"));
+    expire();
+    let s = shell.until("the hint", |s| header(s).subtitle.contains(PUSH_HINT));
+    assert_eq!(header(&s).subtitle, format!("Signing in to alpha.example\n{PUSH_HINT}"));
+    assert_eq!(face(&s), ("Connecting…", Tone::Busy, vec!["Cancel"]));
+    shell.assert_no_timer();
+
+    // A dica é do login, não da seleção, e um canal reaberto não recomeça o prazo.
+    select(&shell, "mike");
+    assert!(header(&select(&shell, "alpha")).subtitle.contains(PUSH_HINT));
+    helper.drop_connections();
+    wait_for_requests(&helper, "status", 2);
+    helper.emit(waiting_push("alpha"));
+    let s = shell.until_title("Waiting for approval on your phone");
+    assert_eq!(header(&s).subtitle, "Approve the FortiToken push to sign in to alpha.");
+    shell.assert_no_timer();
+}
+
+#[test]
+fn the_deadline_of_an_old_login_does_not_hint_on_the_new_one() {
+    let (shell, helper) = with_push_profile(idle());
+    shell.next();
+    shell.press("Connect");
+    shell.until_title("Connecting…");
+    let (_, old) = shell.timer();
+    wait_for_requests(&helper, "connect", 1);
+    shell.press("Cancel");
+    helper.wait_for("disconnect");
+    helper.emit(idle());
+    shell.until_title("Not connected");
+    shell.press("Connect");
+    shell.until_title("Connecting…");
+    let (_, new) = shell.timer();
+
+    old();
+    shell.facade.reload();
+    assert_eq!(header(&shell.next()).subtitle, "Signing in to alpha.example");
+    new();
+    shell.until("the hint", |s| header(s).subtitle.contains(PUSH_HINT));
+}
+
+#[test]
+fn only_a_fortinet_password_without_otp_may_get_the_hint() {
+    let password = |name: &str| VpnProfile { username: Some("j.doe".into()), ..profile(name) };
+    let others = [
+        browser("alpha"),
+        VpnProfile { otp_required: true, ..password("alpha") },
+        VpnProfile { engine: Engine::Checkpoint, ..password("alpha") },
+    ];
+    for other in others {
+        let (shell, _helper) = Shell::with_helper(&[other], connecting("alpha"));
+        shell.until_title("Connecting…");
+        shell.assert_no_timer();
+    }
+    // Numa Reconexão automática o Helper não espera push (ADR 0007).
+    let (shell, _helper) = with_push_profile(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
+    shell.until_title("Reconnecting…");
+    shell.assert_no_timer();
+    // Aberta no meio de um login, a janela conta o prazo dali.
+    let (shell, _helper) = with_push_profile(connecting("alpha"));
+    shell.until_title("Connecting…");
+    assert_eq!(shell.timer().0, Duration::from_secs(5));
 }

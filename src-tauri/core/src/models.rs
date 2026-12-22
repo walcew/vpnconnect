@@ -103,6 +103,12 @@ impl VpnProfile {
         self.engine == Engine::Fortinet && self.auth_type == AuthType::Password && self.otp_required
     }
 
+    /// Só num login Fortinet por senha sem OTP o gateway pode responder com um push do FortiToken: o
+    /// critério da dica de olhar o telefone, o mesmo da GUI em Tauri.
+    pub fn may_push(&self) -> bool {
+        self.engine == Engine::Fortinet && self.auth_type == AuthType::Password && !self.otp_required
+    }
+
     /// O OTP que vale para este Profile: sem espaços nas pontas, e só se ele exigir OTP
     /// e o código não for vazio. Único ponto de normalização do OTP no app.
     pub fn otp_to_send<'a>(&self, otp: Option<&'a str>) -> Option<&'a str> {

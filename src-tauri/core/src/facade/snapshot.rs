@@ -152,7 +152,15 @@ fn time_left(secs: i64) -> String {
     }
 }
 
-pub(super) fn snapshot(profiles: Result<&[VpnProfile], &String>, selected_id: Option<&str>, session: &Session) -> Snapshot {
+const PUSH_HINT: &str = "Waiting for authentication. If your gateway uses FortiToken push, approve it on your phone.";
+
+/// `push_hint` é o Profile cujo login já passou do prazo da dica do push.
+pub(super) fn snapshot(
+    profiles: Result<&[VpnProfile], &String>,
+    selected_id: Option<&str>,
+    session: &Session,
+    push_hint: Option<&str>,
+) -> Snapshot {
     let list = profiles.unwrap_or_default();
     let selected = list.iter().find(|p| Some(p.id.as_str()) == selected_id);
     Snapshot {
@@ -162,7 +170,8 @@ pub(super) fn snapshot(profiles: Result<&[VpnProfile], &String>, selected_id: Op
         selected_id: selected.map(|p| p.id.clone()),
         panel: match (selected, profiles) {
             (Some(p), _) => {
-                Panel::Profile { header: header(p, list, session), session: session_panel(p, session), section: profile_section(p) }
+                let header = header(p, list, session, push_hint == Some(p.id.as_str()));
+                Panel::Profile { header, session: session_panel(p, session), section: profile_section(p) }
             }
             (None, Err(e)) => Panel::Message { title: "Couldn’t read your Profiles".into(), text: e.clone() },
             (None, Ok(_)) => Panel::Message {
@@ -216,7 +225,7 @@ fn tone(status: &Status) -> Tone {
     }
 }
 
-fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHeader {
+fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint: bool) -> PanelHeader {
     let button = |label: &str, command| PanelButton { label: label.into(), enabled: true, command };
     let connect = || button("Connect", Command::Connect { profile_id: p.id.clone() });
     let cancel = || button("Cancel", Command::CancelConnect { profile_id: p.id.clone() });
@@ -235,7 +244,10 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
         Some(status) => {
             let (title, subtitle) = match &status {
                 Status::Waiting => ("Connecting…", waiting(p, name_of, session)),
-                Status::Connecting => ("Connecting…", format!("Signing in to {}", p.host)),
+                Status::Connecting => {
+                    let signing = format!("Signing in to {}", p.host);
+                    ("Connecting…", if push_hint { format!("{signing}\n{PUSH_HINT}") } else { signing })
+                }
                 Status::WaitingSignIn(url) => {
                     let subtitle = if is_web_url(url) {
                         format!("Finish signing in to {} in your browser.", p.name)

@@ -12,7 +12,7 @@ mod tests;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
@@ -57,6 +57,8 @@ enum Action {
     Answer { id: u64, result: Result<(), String> },
     /// O estado que o Helper informou à pergunta feita para a tentativa do pedido `id`.
     Status { id: u64, state: ConnectionState },
+    /// Venceu o prazo da dica do push `id`.
+    PushHintDue(u64),
 }
 
 /// Onde a fachada lê os dados do usuário e com que Helper fala. Os testes trocam tudo por um
@@ -66,6 +68,23 @@ struct Home {
     settings: Result<SettingsStore, String>,
     password: PasswordLookup,
     socket: PathBuf,
+    after: Timer,
+}
+
+/// Chama [`Expire`] depois do prazo. Os testes guardam a chamada e a fazem quando querem.
+type Timer = Box<dyn Fn(Duration, Expire) + Send>;
+type Expire = Box<dyn FnOnce() + Send>;
+
+/// O prazo da GUI em Tauri.
+const PUSH_HINT_AFTER: Duration = Duration::from_secs(5);
+
+/// Um login em `Connecting` que pode receber um push do FortiToken: passado o prazo, o painel manda olhar o
+/// telefone.
+struct PushHint {
+    /// O do prazo: o de um login anterior não vale neste.
+    id: u64,
+    profile_id: String,
+    due: bool,
 }
 
 /// Busca a senha de um Profile, pelo id.
@@ -91,6 +110,12 @@ impl Facade {
             settings: SettingsStore::new(),
             password: Box::new(keychain::get_password),
             socket: helper_client::socket_path(),
+            after: Box::new(|wait, expire| {
+                std::thread::spawn(move || {
+                    std::thread::sleep(wait);
+                    expire();
+                });
+            }),
         };
         Self::start(home, observer)
     }
@@ -127,6 +152,7 @@ impl Facade {
                 let from_shell = matches!(action, Action::SelectProfile(_) | Action::Reload | Action::Perform(_));
                 let sample = matches!(action, Action::HelperTotals(..));
                 state.apply(action);
+                state.watch_push_hint();
                 if let Some(url) = state.open_url.take().filter(|url| is_web_url(url)) {
                     observer.on_open_url(url);
                 }
@@ -165,11 +191,20 @@ struct State {
     history: History,
     /// O endereço que a casca ainda tem de abrir.
     open_url: Option<String>,
+    push_hint: Option<PushHint>,
+    /// O id do último prazo pedido.
+    last_timer: u64,
+    after: Timer,
+    actions: Sender<Action>,
 }
 
 impl State {
     fn new(home: Home, answers: Sender<Action>) -> Self {
         let mut state = Self {
+            after: home.after,
+            actions: answers.clone(),
+            push_hint: None,
+            last_timer: 0,
             helper: Requests::start(home.password, Requester { settings: home.settings, socket: home.socket }, answers),
             store: home.profiles,
             profiles: Ok(Vec::new()),
@@ -247,7 +282,34 @@ impl State {
                 self.run(step);
             }
             Action::Status { id, state } => self.session.on_status(id, state),
+            Action::PushHintDue(id) => {
+                if let Some(hint) = self.push_hint.as_mut().filter(|h| h.id == id) {
+                    hint.due = true;
+                }
+            }
         }
+    }
+
+    /// Pede o prazo quando começa um login que pode receber push, e o esquece quando ele sai de `Connecting`.
+    fn watch_push_hint(&mut self) {
+        let login = self
+            .session
+            .live()
+            .filter(|(_, status)| matches!(status, Status::Connecting))
+            .and_then(|(owner, _)| self.list().iter().find(|p| p.id == owner && p.may_push()))
+            .map(|p| p.id.clone());
+        if login.as_deref() == self.push_hint.as_ref().map(|h| h.profile_id.as_str()) {
+            return;
+        }
+        self.push_hint = login.map(|profile_id| {
+            self.last_timer += 1;
+            let (id, actions) = (self.last_timer, self.actions.clone());
+            let due = move || {
+                let _ = actions.send(Action::PushHintDue(id));
+            };
+            (self.after)(PUSH_HINT_AFTER, Box::new(due));
+            PushHint { id, profile_id, due: false }
+        });
     }
 
     /// Desiste do `connect` que ainda não saiu para o Helper; `false` se não há um.
@@ -317,7 +379,8 @@ impl State {
     }
 
     fn snapshot(&self) -> Snapshot {
-        snapshot::snapshot(self.profiles.as_deref(), self.selected_id.as_deref(), &self.session)
+        let hinted = self.push_hint.as_ref().filter(|h| h.due).map(|h| h.profile_id.as_str());
+        snapshot::snapshot(self.profiles.as_deref(), self.selected_id.as_deref(), &self.session, hinted)
     }
 }
 
