@@ -548,3 +548,14 @@ fn a_second_sheet_never_replaces_the_open_one() {
     shell.facade.perform(Command::EditProfile { profile_id: "gone".into(), networks: false });
     assert_eq!(shell.next().editor, None);
 }
+
+#[test]
+fn edit_is_for_the_selected_profile() {
+    let shell = Shell::open(&[profile("alpha"), profile("mike")]);
+    shell.next();
+    let s = select(&shell, "mike");
+    assert_eq!((s.edit.label.as_str(), s.edit.enabled), ("Edit", true));
+    shell.facade.perform(s.edit.command);
+    let editor = shell.next().editor.unwrap();
+    assert_eq!((editor.draft.name.as_str(), editor.networks), ("mike", false));
+}

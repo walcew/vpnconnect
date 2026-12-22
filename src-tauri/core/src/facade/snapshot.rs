@@ -15,6 +15,9 @@ pub struct Snapshot {
     pub profiles: Vec<ProfileRow>,
     pub selected_id: Option<String>,
     pub panel: Panel,
+    pub new_profile: PanelButton,
+    /// Edita o Profile selecionado; desabilitado sem um.
+    pub edit: PanelButton,
     /// Só existe um por vez, e é do login em curso.
     pub request: Option<LoginRequest>,
     /// A sheet de Profile aberta. Um login pode pedir algo com ela aberta: o pedido vai por cima.
@@ -95,7 +98,7 @@ pub enum Panel {
     /// os dados dele.
     Profile { header: PanelHeader, session: Option<SessionPanel>, section: InfoSection },
     /// Sem Profile para mostrar: por que, e o que fazer.
-    Message { title: String, text: String },
+    Message { title: String, text: String, button: Option<PanelButton> },
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -212,6 +215,8 @@ pub(super) fn snapshot(
 ) -> Snapshot {
     let list = profiles.unwrap_or_default();
     let selected = list.iter().find(|p| Some(p.id.as_str()) == selected_id);
+    let new_profile = button("New Profile", Command::NewProfile);
+    let edit = Command::EditProfile { profile_id: selected.map(|p| p.id.clone()).unwrap_or_default(), networks: false };
     Snapshot {
         title: selected.map_or("VPN Connect", |p| &p.name).into(),
         sidebar_title: "Profiles".into(),
@@ -224,13 +229,20 @@ pub(super) fn snapshot(
                 let header = header(p, list, session, push_hint == Some(p.id.as_str()));
                 Panel::Profile { header, session: session_panel(p, session), section: profile_section(p) }
             }
-            (None, Err(e)) => Panel::Message { title: "Couldn’t read your Profiles".into(), text: e.clone() },
+            (None, Err(e)) => Panel::Message { title: "Couldn’t read your Profiles".into(), text: e.clone(), button: None },
             (None, Ok(_)) => Panel::Message {
                 title: "No Profiles yet".into(),
                 text: "A Profile keeps the gateway address and how you sign in. Add one to connect.".into(),
+                button: Some(new_profile.clone()),
             },
         },
+        new_profile,
+        edit: PanelButton { enabled: selected.is_some(), ..button("Edit", edit) },
     }
+}
+
+fn button(label: &str, command: Command) -> PanelButton {
+    PanelButton { label: label.into(), enabled: true, command }
 }
 
 fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {
@@ -322,7 +334,6 @@ fn tone(status: &Status) -> Tone {
 }
 
 fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint: bool) -> PanelHeader {
-    let button = |label: &str, command| PanelButton { label: label.into(), enabled: true, command };
     let connect = || button("Connect", Command::Connect { profile_id: p.id.clone() });
     let cancel = || button("Cancel", Command::CancelConnect { profile_id: p.id.clone() });
     let name_of = |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str());

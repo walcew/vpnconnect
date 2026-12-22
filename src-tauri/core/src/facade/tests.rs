@@ -323,8 +323,10 @@ fn without_profiles_the_panel_explains_what_one_is() {
         Panel::Message {
             title: "No Profiles yet".into(),
             text: "A Profile keeps the gateway address and how you sign in. Add one to connect.".into(),
+            button: Some(s.new_profile.clone()),
         }
     );
+    assert_eq!((s.new_profile.label.as_str(), s.new_profile.command, s.edit.enabled), ("New Profile", Command::NewProfile, false));
 }
 
 /// O valor de um campo do painel, com o Profile sozinho na lista.
@@ -396,8 +398,8 @@ fn an_unreadable_file_is_not_shown_as_an_empty_list() {
     shell.next();
     std::fs::write(shell.dir.join("profiles.json"), "{").unwrap();
     shell.facade.reload();
-    let Panel::Message { title, text } = shell.next().panel else { panic!("a Profile in the panel") };
-    assert_eq!(title, "Couldn’t read your Profiles");
+    let Panel::Message { title, text, button } = shell.next().panel else { panic!("a Profile in the panel") };
+    assert_eq!((title.as_str(), button), ("Couldn’t read your Profiles", None));
     assert!(text.starts_with("Failed to parse profiles"), "{text}");
 
     // Legível de novo, a seleção volta.

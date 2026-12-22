@@ -6,9 +6,27 @@ struct Sidebar: View {
     let onSelect: (String) -> Void
     /// Duplo clique ou Return numa linha.
     let onConnect: (String) -> Void
+    let onPerform: (Command) -> Void
     @FocusState private var focused: Bool
 
     var body: some View {
+        VStack(spacing: 0) {
+            list
+            // Fora da lista: com muitos Profiles, ela rola e o botão fica.
+            Divider()
+            Button { onPerform(snapshot.newProfile.command) } label: {
+                Label(snapshot.newProfile.label, systemImage: "plus")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(!snapshot.newProfile.enabled)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private var list: some View {
         // Clicar no vazio tira a seleção da lista: escolher de novo a atual traz o realce de volta.
         List(selection: Binding(get: { snapshot.selectedId }, set: { if let id = $0 ?? snapshot.selectedId { onSelect(id) } })) {
             Section(snapshot.sidebarTitle) {

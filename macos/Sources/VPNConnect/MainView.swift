@@ -7,25 +7,32 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView {
             if let snapshot = model.snapshot {
-                Sidebar(snapshot: snapshot, onSelect: model.select, onConnect: { model.perform(.connect(profileId: $0)) })
+                Sidebar(snapshot: snapshot, onSelect: model.select, onConnect: { model.perform(.connect(profileId: $0)) }, onPerform: model.perform)
                     .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 360)
             }
         } detail: {
             if let snapshot = model.snapshot {
                 detail(snapshot.panel)
                     .navigationTitle(snapshot.title)
+                    .toolbar {
+                        Button { model.perform(snapshot.edit.command) } label: {
+                            Label(snapshot.edit.label, systemImage: "pencil").labelStyle(.titleAndIcon)
+                        }
+                        .disabled(!snapshot.edit.enabled)
+                    }
             }
         }
-        // O pedido só muda pelo Rust: a sheet não se fecha sozinha.
-        .sheet(item: Binding(get: { model.snapshot?.request }, set: { _ in })) { request in
-            LoginSheet(
-                request: request,
-                onSubmit: { model.submitCode(request.id, $0) },
-                onTrust: { model.trustCertificate(request.id) },
-                onCancel: { model.cancelRequest(request.id) }
+        .loginSheet(model, shown: model.snapshot?.editor == nil)
+        // Como o pedido, só muda pelo Rust.
+        .sheet(item: Binding(get: { model.snapshot?.editor }, set: { _ in })) { editor in
+            ProfileSheet(
+                editor: editor,
+                onSave: { model.saveProfile(editor.id, $0, $1) },
+                onCancel: { model.closeEditor(editor.id) }
             )
-            // Outro pedido é outra sheet, com o campo vazio.
-            .id(request.id)
+            .id(editor.id)
+            // A janela mostra uma sheet por vez: com esta aberta, o pedido de um login vai sobre ela.
+            .loginSheet(model, shown: true)
         }
         // A CLI também grava Profiles: relê quando a janela volta a ficar ativa.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
@@ -38,7 +45,24 @@ struct MainView: View {
         switch panel {
         case .profile(let header, let session, let section):
             ProfilePanel(header: header, session: session, section: section, throughput: model.throughput, onPerform: model.perform)
-        case .message(let title, let text): MessagePanel(title: title, text: text)
+        case .message(let title, let text, let button):
+            MessagePanel(title: title, text: text, button: button, onPerform: model.perform)
+        }
+    }
+}
+
+private extension View {
+    /// O pedido só muda pelo Rust: a sheet não se fecha sozinha.
+    func loginSheet(_ model: AppModel, shown: Bool) -> some View {
+        sheet(item: Binding(get: { shown ? model.snapshot?.request : nil }, set: { _ in })) { request in
+            LoginSheet(
+                request: request,
+                onSubmit: { model.submitCode(request.id, $0) },
+                onTrust: { model.trustCertificate(request.id) },
+                onCancel: { model.cancelRequest(request.id) }
+            )
+            // Outro pedido é outra sheet, com o campo vazio.
+            .id(request.id)
         }
     }
 }

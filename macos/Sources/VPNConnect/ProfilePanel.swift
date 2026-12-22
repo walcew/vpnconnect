@@ -91,6 +91,8 @@ private struct NoticeBanner: View {
 struct MessagePanel: View {
     let title: String
     let text: String
+    let button: PanelButton?
+    let onPerform: (Command) -> Void
 
     var body: some View {
         VStack(spacing: 4) {
@@ -106,6 +108,13 @@ struct MessagePanel: View {
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .frame(maxWidth: 340)
+            if let button {
+                Button(button.label) { onPerform(button.command) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(!button.enabled)
+                    .padding(.top, 12)
+            }
         }
         .multilineTextAlignment(.center)
         .padding()
