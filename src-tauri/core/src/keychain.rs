@@ -19,7 +19,8 @@ pub fn set_password(profile_id: &str, password: &str) -> Result<(), String> {
         let write = std::fs::create_dir_all(file.parent().unwrap()).and_then(|_| std::fs::write(&file, password));
         return write.map_err(|e| format!("Failed to save password to Keychain: {}", e));
     }
-    // Delete first to avoid "duplicate item" errors
+    // Recria o item em vez de atualizá-lo: a permissão de ler sem diálogo é do binário que o criou, e a
+    // assinatura ad-hoc muda a cada build (ADR 0003). Regravar a senha a devolve a este build.
     let _ = delete_generic_password(SERVICE, &account);
     set_generic_password(SERVICE, &account, password.as_bytes())
         .map_err(|e| format!("Failed to save password to Keychain: {}", e))
@@ -84,6 +85,10 @@ mod tests {
         // Get
         let password = get_password(&test_id).unwrap();
         assert_eq!(password, Some("test-secret-123".to_string()));
+
+        // Sobrescreve
+        set_password(&test_id, "another-secret").unwrap();
+        assert_eq!(get_password(&test_id).unwrap(), Some("another-secret".to_string()));
 
         // Delete
         delete_password(&test_id).unwrap();
