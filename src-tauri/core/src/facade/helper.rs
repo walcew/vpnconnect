@@ -21,7 +21,8 @@ pub(super) fn listen(socket: PathBuf, actions: Sender<Action>) {
                 Watched::Opened => Action::HelperOpened,
                 Watched::Frame(Incoming::State { state, cert_digest, cause }) => Action::HelperState(state, cert_digest, cause),
                 Watched::Frame(Incoming::Bandwidth(totals)) => Action::HelperTotals(totals, Instant::now()),
-                Watched::Frame(_) => return,
+                Watched::Frame(Incoming::Expiring(expires_at)) => Action::Expiring(expires_at),
+                Watched::Frame(Incoming::Log(_)) => return,
                 Watched::Gone => Action::HelperGone,
             };
             let _ = actions.send(action);

@@ -8,4 +8,5 @@ signal(SIGPIPE, SIG_IGN)
 if wantsCli() {
     runCli()
 }
+Notifications.shared.start()
 VPNConnectApp.main()

@@ -35,17 +35,12 @@ final class AppModel: ObservableObject {
         }
 
         /// Antes do snapshot com o pedido: a sheet precisa da janela à vista.
-        // shortcut: não reabre uma janela fechada, que hoje encerra o app; a #86 usa `openWindow`.
         func onShowWindow() {
-            DispatchQueue.main.async {
-                NSApp.unhide(nil)
-                // Minimizada, a janela não "pode ser a principal". A sheet também é uma janela.
-                if let window = NSApp.windows.first(where: { ($0.isMiniaturized || $0.canBecomeMain) && $0.sheetParent == nil }) {
-                    window.deminiaturize(nil)
-                    window.makeKeyAndOrderFront(nil)
-                }
-                NSApp.activate(ignoringOtherApps: true)
-            }
+            DispatchQueue.main.async { showMainWindow() }
+        }
+
+        func onNotify(title: String, body: String) {
+            Notifications.shared.post(title: title, body: body)
         }
 
         /// O Rust decide quando e só manda http ou https. Se não abrir, fica o Open Browser Again.
@@ -55,6 +50,18 @@ final class AppModel: ObservableObject {
             }
         }
     }
+}
+
+/// Traz a janela principal para a frente, na thread principal.
+// shortcut: não reabre uma janela fechada, que hoje encerra o app; a #86 usa `openWindow`.
+func showMainWindow() {
+    NSApp.unhide(nil)
+    // Minimizada, a janela não "pode ser a principal". A sheet também é uma janela.
+    if let window = NSApp.windows.first(where: { ($0.isMiniaturized || $0.canBecomeMain) && $0.sheetParent == nil }) {
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+    }
+    NSApp.activate(ignoringOtherApps: true)
 }
 
 final class ThroughputModel: ObservableObject {

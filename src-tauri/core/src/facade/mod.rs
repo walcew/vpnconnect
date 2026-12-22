@@ -18,6 +18,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::helper_client::{Cause, Credentials, Totals};
 use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
+use crate::notices::{expiring_notice, SessionNotices};
 use crate::profile_store::ProfileStore;
 use crate::settings_store::SettingsStore;
 use crate::{cli, helper_client, keychain};
@@ -39,6 +40,8 @@ pub trait FacadeObserver: Send {
     /// Há um pedido novo: trazer a janela principal para a frente. Uma vez por pedido, antes do
     /// snapshot que o mostra.
     fn on_show_window(&self);
+    /// Mostrar esta notificação do sistema, uma vez. Vem antes do snapshot do que a causou.
+    fn on_notify(&self, title: String, body: String);
 }
 
 /// O que muda o estado: as ações da casca e o que o Helper conta.
@@ -57,6 +60,8 @@ enum Action {
     HelperState(ConnectionState, Option<String>, Option<Cause>),
     /// O canal de eventos abriu.
     HelperOpened,
+    /// A Sessão no ar expira neste instante (RFC 3339).
+    Expiring(String),
     /// O canal não reabriu: não há Helper no ar.
     HelperGone,
     /// Os totais da Sessão no ar, com o instante em que chegaram.
@@ -195,6 +200,9 @@ impl Facade {
                 if let Some(url) = state.open_url.take().filter(|url| is_web_url(url)) {
                     observer.on_open_url(encode_invalid(&url));
                 }
+                for (title, body) in state.notify.drain(..) {
+                    observer.on_notify(title, body);
+                }
                 if let Some(id) = state.session.asking().map(|a| a.id()).filter(|id| raised != Some(*id)) {
                     raised = Some(id);
                     observer.on_show_window();
@@ -234,6 +242,11 @@ struct State {
     history: History,
     /// O endereço que a casca ainda tem de abrir.
     open_url: Option<String>,
+    notices: SessionNotices,
+    /// Um estado do Helper já foi lido. O primeiro conta o que já estava no ar, e não notifica.
+    read: bool,
+    /// As notificações que a casca ainda tem de mostrar: título e corpo.
+    notify: Vec<(String, String)>,
     push_hint: Option<PushHint>,
     /// O id do último prazo pedido.
     last_timer: u64,
@@ -258,6 +271,9 @@ impl State {
             session: Session::new(),
             history: History::default(),
             open_url: None,
+            notices: SessionNotices::default(),
+            read: false,
+            notify: Vec::new(),
         };
         state.reload();
         state
@@ -302,6 +318,10 @@ impl State {
             Action::Trust(id) => self.trust(id),
             Action::CodeSent { id, result } => self.session.on_code_sent(id, result),
             Action::HelperState(state, cert_digest, cause) => {
+                let notices = self.notices.on_state(&state, cause);
+                if std::mem::replace(&mut self.read, true) {
+                    self.notify.extend(notices.into_iter().map(|(title, body)| (title.into(), body.into())));
+                }
                 if self.session.is_leftover(&state) {
                     return;
                 }
@@ -327,6 +347,11 @@ impl State {
             }
             Action::HelperOpened => self.session.on_helper_opened(),
             Action::HelperGone => self.session.on_helper_gone(),
+            Action::Expiring(expires_at) => {
+                // shortcut: o fuso é o de agora; uma mudança de horário nos minutos do aviso erraria a hora.
+                let notice = expiring_notice(&expires_at, (self.clock)().offset());
+                self.notify.extend(notice.map(|(title, body)| (title, body.into())));
+            }
             Action::HelperTotals(totals, at) => {
                 if let Some(since) = self.up_since() {
                     self.history.push(since, totals, at);

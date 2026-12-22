@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset};
 use serde_json::{json, Value};
-use vpnconnect_fake_helper::{change_to, current_state, refusal, response, FakeHelper};
+use vpnconnect_fake_helper::{change_to, current_state, event, refusal, response, FakeHelper};
 
 use super::*;
 use crate::models::{AuthType, Engine};
@@ -17,6 +17,7 @@ struct Observed {
     throughput: Sender<Throughput>,
     urls: Sender<String>,
     windows: Sender<()>,
+    notices: Sender<(String, String)>,
 }
 
 impl FacadeObserver for Observed {
@@ -35,6 +36,10 @@ impl FacadeObserver for Observed {
     fn on_show_window(&self) {
         let _ = self.windows.send(());
     }
+
+    fn on_notify(&self, title: String, body: String) {
+        let _ = self.notices.send((title, body));
+    }
 }
 
 /// A fachada sobre um diretório próprio: Profiles, settings, Keychain em arquivo e socket do Helper.
@@ -45,6 +50,7 @@ struct Shell {
     throughput: Receiver<Throughput>,
     urls: Receiver<String>,
     windows: Receiver<()>,
+    notices: Receiver<(String, String)>,
     /// Os prazos pedidos ao relógio, que só vencem quando o teste manda.
     timers: Receiver<(Duration, Expire)>,
     /// A hora e o fuso do Mac, que o teste escolhe.
@@ -77,6 +83,7 @@ impl Shell {
         let (opens, urls) = mpsc::channel();
         let (prazo, timers) = mpsc::channel();
         let (raises, windows) = mpsc::channel();
+        let (notifies, notices) = mpsc::channel();
         let now = Arc::new(Mutex::new(local("14:32")));
         let clock = now.clone();
         let home = Home {
@@ -89,8 +96,8 @@ impl Shell {
             }),
             clock: Box::new(move || *clock.lock().unwrap()),
         };
-        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens, windows: raises }));
-        Self { dir, facade, snapshots, throughput, urls, windows, timers, now, shown: RefCell::default() }
+        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens, windows: raises, notices: notifies }));
+        Self { dir, facade, snapshots, throughput, urls, windows, notices, timers, now, shown: RefCell::default() }
     }
 
     fn set_time(&self, time: &str) {
@@ -133,6 +140,11 @@ impl Shell {
     /// Nenhum endereço foi mandado abrir até o último snapshot lido: o efeito sai antes dele.
     fn assert_nothing_opened(&self) {
         assert_eq!(self.urls.try_recv().ok(), None);
+    }
+
+    /// Os títulos das notificações mandadas até o último snapshot lido: o efeito sai antes dele.
+    fn notified(&self) -> Vec<String> {
+        self.notices.try_iter().map(|(title, _)| title).collect()
     }
 
     /// O próximo prazo pedido ao relógio. Ele pode vir sem snapshot: depois da senha lida, o painel não muda.
@@ -1573,6 +1585,118 @@ fn an_end_without_a_cause_is_neither_a_drop_nor_an_expiry() {
     helper.emit(json!({"state": "disconnected", "reason": "Tunnel dropped: no answer from the gateway"}));
     let s = shell.until_title("Not connected");
     assert_eq!((status(&s, "alpha"), header(&s).subtitle.as_str()), (None, "Tunnel dropped: no answer from the gateway"));
+}
+
+fn full_tunnel(id: &str) -> Value {
+    let mut state = connected(id);
+    state["full_tunnel"] = json!(true);
+    state
+}
+
+fn resuming(id: &str) -> Value {
+    json!({"state": "connecting", "profile_id": id, "resuming": true})
+}
+
+const HINT: &str = "Use Connect in the app or the menu bar to reconnect.";
+const DROP_NOTICE: &str = "Disconnected: tunnel dropped";
+const FULL_NOTICE: &str = "Full tunnel: all traffic goes through the VPN";
+
+#[test]
+fn a_drop_or_an_expiry_seen_from_a_session_notifies_once() {
+    for (cause, title) in [("tunnel-dropped", DROP_NOTICE), ("expired", "Session expired")] {
+        // Também quando a reconexão automática desiste.
+        for between in [None, Some(resuming("alpha"))] {
+            let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+            shell.until_title("Connected");
+            if let Some(state) = between {
+                helper.emit(state);
+                shell.until_title("Reconnecting…");
+            }
+            helper.emit(lost(cause));
+            shell.until_title("Not connected");
+            assert_eq!(shell.notices.try_iter().collect::<Vec<_>>(), [(title.to_string(), HINT.to_string())]);
+
+            // O canal reaberto repete o estado.
+            write(&shell.dir, &[browser("alpha"), browser("mike")]);
+            helper.drop_connections();
+            shell.until("the reread", |s| s.profiles.len() == 2);
+            assert_eq!(shell.notified(), [""; 0]);
+        }
+    }
+}
+
+#[test]
+fn a_full_tunnel_session_notifies_when_it_comes_up_and_not_when_it_comes_back() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    shell.next();
+    helper.wait_for("status");
+    helper.emit(full_tunnel("alpha"));
+    shell.until_title("Connected");
+    let body = "The organization behind the VPN can see all of this Mac's traffic. To limit it, set the networks in the Profile.";
+    assert_eq!(shell.notices.try_iter().collect::<Vec<_>>(), [(FULL_NOTICE.to_string(), body.to_string())]);
+
+    helper.emit(resuming("alpha"));
+    shell.until_title("Reconnecting…");
+    helper.emit(full_tunnel("alpha"));
+    shell.until_title("Connected");
+    assert_eq!(shell.notified(), [""; 0]);
+}
+
+#[test]
+fn what_the_window_did_not_see_happen_does_not_notify() {
+    // Aberta com a Sessão já no ar, em full tunnel: a primeira leitura não é um acontecimento.
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], full_tunnel("alpha"));
+    shell.until_title("Connected");
+    // O canal reaberto repete o mesmo estado.
+    write(&shell.dir, &[browser("alpha"), browser("mike")]);
+    helper.drop_connections();
+    shell.until("the reread", |s| s.profiles.len() == 2);
+    assert_eq!(shell.notified(), [""; 0]);
+
+    // Aberta com o fim já acontecido, ou no meio de uma reconexão, sem ter visto a Sessão no ar.
+    for state in [lost("tunnel-dropped"), resuming("alpha")] {
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], state);
+        shell.next();
+        helper.wait_for("status");
+        helper.emit(lost("expired"));
+        write(&shell.dir, &[browser("alpha"), browser("mike")]);
+        helper.drop_connections();
+        shell.until("the reread", |s| s.profiles.len() == 2);
+        assert_eq!(shell.notified(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_failed_login_and_a_disconnect_do_not_notify() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    shell.next();
+    shell.press("Connect");
+    helper.wait_for("connect");
+    helper.emit(failed("Login failed: the gateway refused the user name or password"));
+    shell.until_title("Couldn’t connect");
+
+    shell.press("Connect");
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    shell.press("Disconnect");
+    shell.until_title("Disconnecting…");
+    helper.emit(idle());
+    shell.until_title("Not connected");
+
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(idle());
+    shell.until_title("Not connected");
+    assert_eq!(shell.notified(), [""; 0]);
+}
+
+#[test]
+fn the_expiring_warning_shows_the_local_time() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+    shell.until_title("Connected");
+    helper.broadcast(event(json!({"event": "expiring", "expires_at": "2026-03-04T20:30:00Z"})));
+    let notice = shell.notices.recv_timeout(Duration::from_secs(5)).expect("no notification");
+    assert_eq!(notice, ("Session expires at 02:15".to_string(), "Reconnect afterwards to keep using the VPN.".to_string()));
 }
 
 #[test]
