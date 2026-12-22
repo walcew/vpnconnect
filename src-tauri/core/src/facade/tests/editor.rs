@@ -970,9 +970,10 @@ fn a_keychain_that_refuses_keeps_the_profile_and_says_why() {
     assert_eq!((error(&s), sheet(&s).busy, &sheet(&s).delete), ("Failed to delete password from Keychain: denied", false, &delete_button(true, None)));
     assert_eq!((saved_names(&shell), shell.password("alpha").as_deref()), (vec!["alpha".into(), "mike".into()], Some("old")));
 
-    // De novo, agora aceito.
+    // De novo, agora aceito. O motivo de antes sai ao perguntar.
     shell.facade.ask_delete_profile(editor.id);
-    shell.until("the confirmation", |s| sheet(s).delete_confirmation.is_some());
+    let s = shell.until("the confirmation", |s| sheet(s).delete_confirmation.is_some());
+    assert_eq!(sheet(&s).error, None);
     shell.facade.delete_profile(editor.id);
     asked_to_delete(&asked);
     answer.send(true).unwrap();

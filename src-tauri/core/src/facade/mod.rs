@@ -614,6 +614,7 @@ impl State {
         self.reload();
         if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && !e.is_new && !e.busy()) {
             editor.phase = Phase::Confirming;
+            editor.error = None;
         }
     }
 
