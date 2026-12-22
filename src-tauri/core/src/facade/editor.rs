@@ -395,9 +395,9 @@ impl Editor {
     }
 }
 
-/// Um nome enorme esticaria o alerta até os botões saírem da tela. O corte é no meio: o fim costuma ser o
-/// que distingue um Profile do outro.
-fn shortened(name: &str) -> String {
+/// Um nome ou um erro enorme empurraria os botões para fora da tela. O corte é no meio: o fim costuma ser o
+/// que distingue um Profile do outro e o que diz onde olhar.
+pub(super) fn shortened(name: &str) -> String {
     let chars: Vec<char> = name.chars().collect();
     if chars.len() <= 120 {
         return name.into();

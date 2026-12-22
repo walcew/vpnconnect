@@ -1,7 +1,7 @@
 //! Settings: os ajustes do app, gravados um a um no mesmo arquivo que a CLI usa, e o Helper, com o aviso
 //! do painel enquanto ele não serve para conectar.
 
-use super::editor::Confirmation;
+use super::editor::{shortened, Confirmation};
 use super::snapshot::{Command, Notice, PanelButton, Tone};
 use crate::helper_installer::HelperStatus;
 use crate::settings_store::SettingsStore;
@@ -211,10 +211,12 @@ impl Settings {
             ),
         };
         if let Some(owner) = owner {
-            text = format!("{text}\nDisconnect {owner} before changing the Helper.");
+            text = format!("{text}\nDisconnect {} before changing the Helper.", shortened(owner));
         }
         if let Some(error) = &self.helper_error {
-            text = format!("{text}\n{error}");
+            let short = shortened(error);
+            let more = if short == *error { "" } else { "\nOpen Settings to read the whole message." };
+            text = format!("{text}\n{short}{more}");
         }
         let button = PanelButton {
             label: label.into(),

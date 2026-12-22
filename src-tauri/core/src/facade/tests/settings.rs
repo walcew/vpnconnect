@@ -346,6 +346,9 @@ fn a_cancelled_dialog_changes_nothing_and_says_so_until_the_next_try() {
     mac.answer(Err(AdminError::Failed(long.clone())), stopped());
     let s = shell.until("the failure", |s| s.settings.helper.error.is_some());
     assert_eq!((s.settings.helper.state.as_str(), s.settings.helper.error.as_deref()), ("Installed, but not running", Some(long.as_str())));
+    // No painel vai um resumo, para o motivo não empurrar o Connect e o Profile para fora da tela.
+    let text = notice(&s).expect("a notice").1;
+    assert!(text.len() < 300 && text.contains("\nInstallation failed: ") && text.ends_with("\nOpen Settings to read the whole message."), "{text}");
 
     // Um Helper que mudou por fora torna a falha assunto passado.
     mac.set(running());
@@ -413,12 +416,14 @@ fn the_helper_is_checked_again_when_it_comes_and_goes_outside_the_app() {
     let helper = FakeHelper::with_state(&socket, idle());
     until_helper(&shell, "Running");
 
-    // Reiniciado em outra versão: o canal reabre.
+    // Reiniciado em outra versão: o canal reabre. O `status` diz que o Helper já tem a conexão a derrubar.
+    wait_for_requests(&helper, "status", 1);
     mac.set(outdated());
     helper.drop_connections();
     until_helper(&shell, "Update available");
 
     // Desinstalado pela CLI: o canal cai e não reabre.
+    wait_for_requests(&helper, "status", 2);
     mac.set(missing());
     std::fs::remove_file(&socket).unwrap();
     helper.drop_connections();
@@ -440,4 +445,17 @@ fn an_old_check_that_answers_late_does_not_cover_a_newer_one() {
     answers.send(running()).unwrap();
     assert_eq!(shell.next().settings.helper.state, "Not installed");
     assert_eq!(shell.next().settings.helper.state, "Running");
+}
+
+#[test]
+fn an_enormous_name_of_the_session_owner_does_not_stretch_the_notice() {
+    let long = VpnProfile { name: "x".repeat(400), ..browser("alpha") };
+    let dir = home(&[long, browser("mike")]);
+    let _helper = FakeHelper::with_state(&dir.join("helper.sock"), connected("alpha"));
+    let (shell, _mac) = open_on(dir, outdated());
+    shell.until("the session", |s| header(s).title == "Connected");
+    shell.facade.select_profile("mike".into());
+    let s = shell.until("mike", |s| s.title == "mike");
+    let text = notice(&s).expect("a notice").1;
+    assert!(text.len() < 300 && text.contains('…'), "{text}");
 }
