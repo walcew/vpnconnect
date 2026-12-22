@@ -337,6 +337,7 @@ fn install_runs_once_and_shows_it_is_running() {
     let s = perform(&shell, Command::InstallHelper);
     let h = &s.settings.helper;
     assert_eq!((h.progress.as_deref(), labels(&h.buttons)), (Some("Installing the Helper…"), vec![("Install…", false)]));
+    assert_eq!(h.announcement, h.progress);
     let text = "Type your administrator password in the system dialog.";
     assert_eq!((notice(&s), connect_button(&s)), (Some(("Installing the Helper…", text, "Install Helper…", false)), false));
 
@@ -345,6 +346,7 @@ fn install_runs_once_and_shows_it_is_running() {
     mac.answer(Ok(()), running());
     let s = until_helper(&shell, "Running");
     assert_eq!((s.settings.helper.progress.as_deref(), s.settings.helper.error.as_deref(), notice(&s), connect_button(&s)), (None, None, None, true));
+    assert_eq!(s.settings.helper.announcement.as_deref(), Some("The Helper was installed."));
 
     // Um segundo pedido estaria na fila antes desta checagem.
     mac.set(stopped());
@@ -361,6 +363,8 @@ fn a_cancelled_dialog_changes_nothing_and_says_so_until_the_next_try() {
     let s = shell.until("the line", |s| s.settings.helper.error.is_some());
     assert_eq!(s.settings.helper.state, "Not installed");
     assert_eq!(s.settings.helper.error.as_deref(), Some("Installation cancelled by user"));
+    // O motivo é anunciado como erro, e não como fim de instalação.
+    assert_eq!(s.settings.helper.announcement, None);
     assert!(notice(&s).is_some_and(|n| n.1.ends_with("\nInstallation cancelled by user") && n.3));
 
     // Uma releitura sem mudança não apaga a linha; a tentativa seguinte, sim.
@@ -402,6 +406,7 @@ fn uninstall_asks_first() {
     mac.answer(Ok(()), missing());
     let s = until_helper(&shell, "Not installed");
     assert_eq!((labels(&s.settings.helper.buttons), mac.calls()), (vec![("Install…", true)], vec!["uninstall"]));
+    assert_eq!(s.settings.helper.announcement.as_deref(), Some("The Helper was removed."));
 }
 
 #[test]

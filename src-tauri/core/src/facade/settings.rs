@@ -28,6 +28,8 @@ pub struct HelperPanel {
     pub buttons: Vec<PanelButton>,
     /// A instalação ou remoção em andamento.
     pub progress: Option<String>,
+    /// O começo ou o fim com sucesso de uma delas, que o leitor de tela diz sem o foco estar ali.
+    pub announcement: Option<String>,
     /// Por que os botões estão desligados.
     pub hint: Option<String>,
     /// Como a última instalação ou remoção deu errado.
@@ -56,6 +58,13 @@ impl HelperJob {
         match self {
             Self::Install => "Installing the Helper…",
             Self::Uninstall => "Uninstalling the Helper…",
+        }
+    }
+
+    fn success(self) -> &'static str {
+        match self {
+            Self::Install => "The Helper was installed.",
+            Self::Uninstall => "The Helper was removed.",
         }
     }
 }
@@ -121,6 +130,7 @@ pub(super) struct Settings {
     helper: Option<HelperStatus>,
     job: Option<HelperJob>,
     helper_error: Option<String>,
+    succeeded: Option<&'static str>,
     /// A confirmação do Uninstall está aberta.
     confirming: bool,
     /// A última checagem achou o Helper instalado e calado.
@@ -129,7 +139,7 @@ pub(super) struct Settings {
 
 impl Settings {
     pub fn new(store: Result<SettingsStore, String>) -> Self {
-        let mut settings = Self { store, dns_fallback: true, error: None, helper: None, job: None, helper_error: None, confirming: false, was_stopped: false };
+        let mut settings = Self { store, dns_fallback: true, error: None, helper: None, job: None, helper_error: None, succeeded: None, confirming: false, was_stopped: false };
         settings.read();
         settings
     }
@@ -188,7 +198,7 @@ impl Settings {
             return false;
         }
         self.job = Some(job);
-        self.helper_error = None;
+        (self.helper_error, self.succeeded) = (None, None);
         self.confirming = false;
         true
     }
@@ -218,9 +228,12 @@ impl Settings {
     /// O estado conferido e, no fim de uma instalação ou remoção, como ela terminou.
     pub fn on_checked(&mut self, done: Option<Result<(), String>>, status: HelperStatus) {
         match done {
-            Some(result) => (self.job, self.helper_error) = (None, result.err()),
-            // Um Helper que mudou por fora torna a falha assunto passado.
-            None if self.helper.as_ref().is_some_and(|before| *before != status) => self.helper_error = None,
+            Some(result) => {
+                self.succeeded = self.job.take().filter(|_| result.is_ok()).map(HelperJob::success);
+                self.helper_error = result.err();
+            }
+            // Um Helper que mudou por fora torna o fim da última instalação assunto passado.
+            None if self.helper.as_ref().is_some_and(|before| *before != status) => (self.helper_error, self.succeeded) = (None, None),
             None => {}
         }
         self.helper = Some(status);
@@ -319,6 +332,7 @@ impl Settings {
                 .into(),
             buttons,
             progress: self.job.map(|job| job.progress().into()),
+            announcement: self.job.map(HelperJob::progress).or(self.succeeded).map(Into::into),
             hint: (locked && action.is_some() && self.job.is_none()).then(|| "Disconnect to change the Helper.".into()),
             error: self.helper_error.clone(),
             confirmation: self.confirming.then(|| Confirmation {

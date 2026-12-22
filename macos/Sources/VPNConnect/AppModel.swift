@@ -4,8 +4,9 @@ import VPNConnectCore
 /// O snapshot que a casca desenha e as ações que ela devolve ao Rust.
 final class AppModel: ObservableObject {
     @Published private(set) var snapshot: Snapshot? {
-        // Sem o foco no texto, o VoiceOver não diria que a instalação ou o ajuste deram errado.
+        // Sem o foco no texto, o VoiceOver não diria o que aconteceu com a instalação ou o ajuste.
         didSet {
+            announce(snapshot?.settings.helper.announcement, was: oldValue?.settings.helper.announcement)
             announce(snapshot?.settings.helper.error, was: oldValue?.settings.helper.error)
             announce(snapshot?.settings.dnsFallback.error, was: oldValue?.settings.dnsFallback.error)
         }
