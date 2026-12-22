@@ -1,5 +1,5 @@
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,8 +11,8 @@ use tokio::task::JoinSet;
 use crate::checkpoint::CheckPoint;
 use crate::engine::{Credentials, Engine, LoginError, Tuning, Tunnel, TunnelError, Waiting};
 use crate::fortinet::Fortinet;
-use crate::net::{self, Os, Packets};
-use crate::profile::{EngineKind, Profile};
+use crate::net::{self, Os, Packets, TunnelConfig};
+use crate::profile::{Auth, EngineKind, Profile};
 use crate::tls::{CertTrust, GatewayTls};
 use crate::LogFn;
 
@@ -37,6 +37,32 @@ const CLOCK_CHECK: Duration = Duration::from_secs(10);
 /// Teto do OTP pedido no meio do login; folga sobre os códigos que se conhecem.
 const MAX_OTP: usize = 256;
 
+/// Prazos da Reconexão automática (ADR 0007); os testes os encurtam.
+#[derive(Clone, Copy)]
+pub struct Reconnect {
+    /// Tempo de Mac acordado para o túnel voltar.
+    pub window: Duration,
+    /// Espera depois da primeira tentativa que falhou; dobra a cada falha até `max_wait`.
+    pub first_wait: Duration,
+    pub max_wait: Duration,
+    /// Tempo de túnel de pé que recomeça a janela.
+    pub stable: Duration,
+    /// Logins silenciosos por janela.
+    pub max_logins: u32,
+}
+
+impl Default for Reconnect {
+    fn default() -> Self {
+        Self {
+            window: Duration::from_secs(5 * 60),
+            first_wait: Duration::from_secs(1),
+            max_wait: Duration::from_secs(15),
+            stable: Duration::from_secs(60),
+            max_logins: 3,
+        }
+    }
+}
+
 /// Relógio de parede da sessão; o teste o adianta para simular o sleep do Mac.
 type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
@@ -52,14 +78,36 @@ enum End {
     Lost(String, Cause),
 }
 
+/// O túnel aberto pelo Engine: a configuração do gateway, os pacotes e a task.
+type Opened = (TunnelConfig, Packets, Tunnel);
+
+/// Razão do fim quando o gateway recusa a autenticação de um Profile sem login silencioso.
+const SESSION_ENDED: &str = "The session ended at the gateway; connect again to log in";
+
+/// A janela da Reconexão automática: até quando tentar e quantos logins silenciosos já houve nela.
+struct Window {
+    deadline: tokio::time::Instant,
+    logins: u32,
+}
+
+/// Uma tentativa da reconexão que não trouxe o túnel de volta.
+enum Retry {
+    /// Falha de rede ou de prazo: tenta de novo depois da espera.
+    Later(String),
+    /// A reconexão desiste e a Sessão termina assim.
+    Give(End),
+}
+
 /// Por que a sessão terminou sem o usuário pedir. `TunnelDropped` e `Expired` são de uma sessão
 /// conectada, e a GUI oferece reconectar; `LoginFailed` é a recusa do login, sem reconectar.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Cause {
-    /// Túnel morto: sondagem sem resposta, conexão fechada ou sessão encerrada pelo gateway.
+    /// Túnel morto: sondagem sem resposta, conexão fechada ou sessão encerrada pelo gateway; na
+    /// Reconexão automática, a janela acabou sem o túnel voltar ou o túnel caiu depois do teto de logins.
     TunnelDropped,
-    /// Chegou o `expires_at` (`auth-timeout` do gateway).
+    /// Precisa de um login que o Helper não faz sozinho: chegou o `expires_at` (`auth-timeout` do
+    /// gateway) ou, na Reconexão automática, o gateway recusou a autenticação ou a senha, ou pediu algo ao usuário.
     Expired,
     /// O gateway recusou o login (senha, OTP, push, provedor de identidade): nunca chegou a conectar.
     LoginFailed,
@@ -82,6 +130,9 @@ pub enum State {
     },
     Connecting {
         profile_id: String,
+        /// A Reconexão automática traz de volta uma Sessão que já esteve `connected`; só sai quando true.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        resuming: bool,
     },
     /// Listener SAML de pé; a GUI abre `url` no navegador e o usuário faz o login lá.
     WaitingSaml {
@@ -185,6 +236,7 @@ pub struct Session {
     expiry_warning: Duration,
     clock: Clock,
     bandwidth_interval: Duration,
+    reconnect: Reconnect,
 }
 
 impl Session {
@@ -212,6 +264,7 @@ impl Session {
             expiry_warning: EXPIRY_WARNING,
             clock: Arc::new(Utc::now),
             bandwidth_interval: BANDWIDTH_INTERVAL,
+            reconnect: Reconnect::default(),
         }
     }
 
@@ -240,6 +293,13 @@ impl Session {
     #[cfg(test)]
     pub fn with_expiry_warning(mut self, warning: Duration) -> Self {
         self.expiry_warning = warning;
+        self
+    }
+
+    /// Prazos curtos da Reconexão automática, só para testes.
+    #[cfg(test)]
+    pub fn with_reconnect(mut self, reconnect: Reconnect) -> Self {
+        self.reconnect = reconnect;
         self
     }
 
@@ -276,7 +336,7 @@ impl Session {
     }
 
     /// Começa a conexão e volta logo; o progresso chega pelos eventos de estado.
-    pub fn connect(self: &Arc<Self>, mut profile: Profile, credentials: Credentials) -> Result<(), String> {
+    pub fn connect(self: &Arc<Self>, mut profile: Profile, credentials: Credentials, auto_reconnect: bool) -> Result<(), String> {
         // Rede inválida recusa o connect antes de qualquer login, como o realm.
         profile.tunnel_networks = net::parse_tunnel_routes(&profile.tunnel_routes)?;
         let events = self.events.clone();
@@ -287,17 +347,17 @@ impl Session {
         match profile.engine {
             EngineKind::Fortinet => {
                 let engine = Fortinet::new(&profile, tls.clone(), log, self.tuning)?;
-                self.start(profile, engine, credentials, tls)
+                self.start(profile, engine, credentials, auto_reconnect, tls)
             }
             EngineKind::Checkpoint => {
                 let engine = CheckPoint::new(&profile, tls.clone(), log, self.tuning)?;
-                self.start(profile, engine, credentials, tls)
+                self.start(profile, engine, credentials, auto_reconnect, tls)
             }
         }
     }
 
     /// Reserva a sessão e conduz o Engine numa task supervisionada.
-    fn start<E: Engine + 'static>(self: &Arc<Self>, profile: Profile, mut engine: E, credentials: Credentials, tls: Arc<GatewayTls>) -> Result<(), String> {
+    fn start<E: Engine + 'static>(self: &Arc<Self>, profile: Profile, mut engine: E, credentials: Credentials, auto_reconnect: bool, tls: Arc<GatewayTls>) -> Result<(), String> {
         let cancel = Arc::new(Notify::new());
         {
             let mut inner = self.inner.lock().unwrap();
@@ -306,7 +366,7 @@ impl Session {
             }
             inner.cancel = Some(cancel.clone());
             inner.stopping = false;
-            let connecting = State::Connecting { profile_id: profile.id.clone() };
+            let connecting = State::Connecting { profile_id: profile.id.clone(), resuming: false };
             Self::set_state(&mut inner, &self.events, connecting);
         }
         let session = self.clone();
@@ -314,7 +374,7 @@ impl Session {
             // A sessão roda numa task supervisionada: um pânico não deixa rede aplicada
             // nem a sessão presa em connecting/connected.
             let s = session.clone();
-            let run = tokio::spawn(async move { s.drive(&profile, &mut engine, &credentials, &cancel).await });
+            let run = tokio::spawn(async move { s.drive(&profile, &mut engine, &credentials, auto_reconnect, &cancel).await });
             let (reason, cause) = match run.await {
                 Ok(End::Stopped) => (None, None),
                 Ok(End::Failed(reason)) => (Some(reason), None),
@@ -339,9 +399,10 @@ impl Session {
     }
 
     /// Aviso do observador de rede (troca de rota default ou wake). Só conta com o /32 do gateway
-    /// aplicado, mesmo antes do `connected`; a rajada é agrupada na sessão.
+    /// aplicado, mesmo antes do `connected`, ou durante a Reconexão automática; a rajada é agrupada na sessão.
     pub fn network_changed(&self) {
-        if net::has_gateway_route(&self.applied) {
+        let resuming = matches!(self.inner.lock().unwrap().state, State::Connecting { resuming: true, .. });
+        if resuming || net::has_gateway_route(&self.applied) {
             self.network.notify_one();
         }
     }
@@ -392,11 +453,11 @@ impl Session {
         if answer.send(otp.to_string()).is_err() {
             return Err("No login is waiting for an OTP".into());
         }
-        Self::set_state(&mut inner, &self.events, State::Connecting { profile_id });
+        Self::set_state(&mut inner, &self.events, State::Connecting { profile_id, resuming: false });
         Ok(())
     }
 
-    /// Cancela um login pendente (SAML, push, OTP ou ainda conectando). Conectada ou sem sessão, nada muda.
+    /// Cancela um login pendente (SAML, push, OTP, ainda conectando ou reconectando). Conectada ou sem sessão, nada muda.
     pub fn cancel(&self) {
         let stopped = {
             let mut inner = self.inner.lock().unwrap();
@@ -427,11 +488,14 @@ impl Session {
     }
 
     /// Conduz a sessão até o fim e diz como ela terminou.
-    async fn drive<E: Engine>(&self, profile: &Profile, engine: &mut E, credentials: &Credentials, cancel: &Notify) -> End {
+    async fn drive<E: Engine>(&self, profile: &Profile, engine: &mut E, credentials: &Credentials, auto_reconnect: bool, cancel: &Notify) -> End {
         self.log(format!("connecting to {}:{}", profile.host, profile.port));
         // O prazo de autenticação conta do login: push e navegador podem levar minutos antes do túnel.
-        let login_started = self.now();
+        let mut login_started = self.now();
+        // Login que esperou o usuário (OTP, push, navegador) não se refaz em silêncio.
+        let asked = AtomicBool::new(false);
         let waiting = |waiting: Waiting| {
+            asked.store(true, Ordering::Relaxed);
             let state = match waiting {
                 Waiting::Browser(url) => {
                     self.log("waiting for SAML login in the browser");
@@ -455,26 +519,50 @@ impl Session {
             r = engine.login(credentials, &waiting) => match r {
                 Ok(()) => {}
                 Err(LoginError::Refused(e)) => return End::Refused(e),
-                Err(LoginError::Failed(e)) => return End::Failed(e),
+                Err(LoginError::Failed(e) | LoginError::NeedsOtp(e)) => return End::Failed(e),
             },
             _ = cancel.notified() => return End::Stopped,
         };
-        let engine = &*engine;
         let opened = tokio::select! {
             r = engine.open_tunnel(login_started) => r,
             _ = cancel.notified() => {
-                self.logout(engine, LOGOUT_TIMEOUT).await;
+                self.logout(&*engine, LOGOUT_TIMEOUT).await;
                 return End::Stopped;
             }
         };
-        let (mut config, packets, mut tunnel) = match opened {
+        let mut opened = match opened {
             Ok(t) => t,
             Err(TunnelError::Refused(e) | TunnelError::Failed(e)) => {
-                self.logout(engine, LOGOUT_TIMEOUT).await;
+                self.logout(&*engine, LOGOUT_TIMEOUT).await;
                 return End::Failed(e);
             }
         };
+        let otp = credentials.otp.as_deref().is_some_and(|o| !o.trim().is_empty());
+        let silent = profile.auth == Auth::Password && !otp && !asked.load(Ordering::Relaxed);
+        // A janela da reconexão em curso; nenhuma até a primeira queda.
+        let mut current: Option<Window> = None;
+        loop {
+            let up = tokio::time::Instant::now();
+            let (reason, cause) = match self.serve(profile, &*engine, opened, cancel).await {
+                End::Lost(reason, cause) if auto_reconnect => (reason, cause),
+                end => return end,
+            };
+            if up.elapsed() >= self.reconnect.stable {
+                current = None;
+            }
+            // Relógio monotônico: no macOS ele para no sleep, e a janela conta só o tempo acordado.
+            let window = current.get_or_insert_with(|| Window { deadline: tokio::time::Instant::now() + self.reconnect.window, logins: 0 });
+            opened = match self.resume(profile, engine, credentials, silent, cause, reason, &mut login_started, window, cancel).await {
+                Ok(opened) => opened,
+                Err(end) => return end,
+            };
+        }
+    }
 
+    /// Aplica a rede do túnel aberto, anuncia `connected` e acompanha o túnel até ele cair, expirar ou
+    /// o usuário parar. Na volta, a rede já foi desfeita.
+    async fn serve<E: Engine>(&self, profile: &Profile, engine: &E, opened: Opened, cancel: &Notify) -> End {
+        let (mut config, packets, mut tunnel) = opened;
         // O fallback (DNS do sistema + Google) só entra sem DNS do gateway, para
         // resolvedores públicos não pegarem nomes internos do split DNS.
         if config.dns_servers.is_empty() && !profile.dns_fallback_servers.is_empty() {
@@ -487,7 +575,7 @@ impl Session {
         if !profile.dns_match_domains.is_empty() {
             config.dns_suffixes = profile.dns_match_domains.clone();
         }
-        // Ao sair do `drive`, o JoinSet aborta o medidor e o emissor de banda.
+        // Ao sair do `serve`, o JoinSet aborta o medidor e o emissor de banda.
         let mut tasks = JoinSet::new();
         let traffic = Traffic::default();
         let packets = meter(packets, &traffic, &mut tasks);
@@ -586,6 +674,157 @@ impl Session {
         end
     }
 
+    /// Traz de volta a Sessão cujo túnel caiu ou cuja autenticação expirou (ADR 0007), ou diz como ela
+    /// terminou. `silent` permite refazer o login com as credenciais do `connect`.
+    #[allow(clippy::too_many_arguments)]
+    async fn resume<E: Engine>(
+        &self,
+        profile: &Profile,
+        engine: &mut E,
+        credentials: &Credentials,
+        silent: bool,
+        cause: Cause,
+        reason: String,
+        login_started: &mut DateTime<Utc>,
+        window: &mut Window,
+        cancel: &Notify,
+    ) -> Result<Opened, End> {
+        let expired = matches!(cause, Cause::Expired);
+        if expired && !silent {
+            return Err(End::Lost(reason, cause));
+        }
+        if window.logins >= self.reconnect.max_logins {
+            return Err(self.too_many_logins());
+        }
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if !inner.stopping {
+                Self::set_state(&mut inner, &self.events, State::Connecting { profile_id: profile.id.clone(), resuming: true });
+            }
+        }
+        self.log(format!("reconnecting: {}", reason));
+        tokio::select! {
+            r = self.retry(engine, credentials, silent, expired, reason, login_started, window) => r,
+            _ = cancel.notified() => {
+                self.logout(&*engine, LOGOUT_TIMEOUT).await;
+                Err(End::Stopped)
+            }
+        }
+    }
+
+    /// Tenta até o túnel voltar, a reconexão desistir ou a janela acabar: a primeira tentativa na hora,
+    /// as seguintes depois de uma espera que dobra, ou logo depois de uma troca de rede.
+    #[allow(clippy::too_many_arguments)]
+    async fn retry<E: Engine>(
+        &self,
+        engine: &mut E,
+        credentials: &Credentials,
+        silent: bool,
+        expired: bool,
+        reason: String,
+        login_started: &mut DateTime<Utc>,
+        window: &mut Window,
+    ) -> Result<Opened, End> {
+        // Na expiração a autenticação já acabou: direto ao login.
+        let mut need_login = expired;
+        let (deadline, mut wait, mut last) = (window.deadline, self.reconnect.first_wait, reason);
+        loop {
+            match tokio::time::timeout_at(deadline, self.attempt(engine, credentials, silent, &mut need_login, login_started, window)).await {
+                Ok(Ok(opened)) => return Ok(opened),
+                Ok(Err(Retry::Give(end))) => return Err(end),
+                Ok(Err(Retry::Later(e))) => last = e,
+                Err(_) => break,
+            }
+            self.log(format!("reconnect attempt failed: {}", last));
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = self.network_settled() => self.log("network changed: trying to reconnect now"),
+                _ = tokio::time::sleep_until(deadline) => break,
+            }
+            wait = (wait * 2).min(self.reconnect.max_wait);
+        }
+        Err(End::Lost(format!("Could not reconnect: {}", last), Cause::TunnelDropped))
+    }
+
+    /// Uma tentativa: abre o túnel com a autenticação que o Engine tem e, se o gateway a recusa e
+    /// `silent` permite, refaz o login e abre de novo.
+    async fn attempt<E: Engine>(
+        &self,
+        engine: &mut E,
+        credentials: &Credentials,
+        silent: bool,
+        need_login: &mut bool,
+        login_started: &mut DateTime<Utc>,
+        window: &mut Window,
+    ) -> Result<Opened, Retry> {
+        let mut fresh = false;
+        loop {
+            if *need_login {
+                if window.logins >= self.reconnect.max_logins {
+                    return Err(Retry::Give(self.too_many_logins()));
+                }
+                let started = self.now();
+                self.silent_login(engine, credentials).await?;
+                self.log("logged in again with the saved password");
+                window.logins += 1;
+                (*need_login, *login_started, fresh) = (false, started, true);
+            }
+            match engine.open_tunnel(*login_started).await {
+                Ok(opened) => return Ok(opened),
+                // A recusa logo depois de um login novo fica para a próxima tentativa, sem outro login agora.
+                Err(TunnelError::Refused(e)) if fresh => return Err(Retry::Later(e)),
+                Err(TunnelError::Refused(e)) if silent => {
+                    self.log(format!("{}: logging in again", e));
+                    *need_login = true;
+                }
+                Err(TunnelError::Refused(e)) => {
+                    self.log(e);
+                    return Err(Retry::Give(End::Lost(SESSION_ENDED.into(), Cause::Expired)));
+                }
+                Err(TunnelError::Failed(e)) => return Err(Retry::Later(e)),
+            }
+        }
+    }
+
+    /// Refaz o login com as credenciais do `connect` sem nunca esperar o usuário: se o gateway pede
+    /// navegador, push ou código, a reconexão desiste, sem estado `waiting-*`.
+    async fn silent_login<E: Engine>(&self, engine: &mut E, credentials: &Credentials) -> Result<(), Retry> {
+        let asked = Mutex::new(None);
+        let abort = Notify::new();
+        // Soltar o `Waiting` já encerra a espera do OTP; o `abort` para as outras.
+        let waiting = |waiting: Waiting| {
+            let what = match waiting {
+                Waiting::Browser(_) => "a browser login",
+                Waiting::Push => "a push approval",
+                Waiting::Otp { .. } => "an OTP code",
+            };
+            *asked.lock().unwrap() = Some(what);
+            abort.notify_one();
+        };
+        let r = tokio::select! {
+            r = engine.login(credentials, &waiting) => r,
+            _ = abort.notified() => Ok(()),
+        };
+        let what = asked.lock().unwrap().take().or(matches!(r, Err(LoginError::NeedsOtp(_))).then_some("an OTP code"));
+        if let Some(what) = what {
+            self.log(format!("automatic login needs {}: giving up", what));
+            return Err(Retry::Give(End::Lost(format!("The gateway asked for {} to log in again; connect again", what), Cause::Expired)));
+        }
+        match r {
+            Ok(()) => Ok(()),
+            Err(LoginError::Refused(e)) => {
+                self.log(format!("automatic login refused: {}", e));
+                // Nunca outra tentativa: repetir a senha recusada pode bloquear a conta.
+                Err(Retry::Give(End::Lost("The gateway refused the saved password; connect again".into(), Cause::Expired)))
+            }
+            Err(LoginError::Failed(e) | LoginError::NeedsOtp(e)) => Err(Retry::Later(e)),
+        }
+    }
+
+    fn too_many_logins(&self) -> End {
+        End::Lost(format!("The tunnel kept dropping after {} automatic logins; connect again", self.reconnect.max_logins), Cause::TunnelDropped)
+    }
+
     /// Emite `expiring` na antecedência do aviso e volta no horário de expiração (nunca, sem
     /// horário). Além de dormir até o próximo prazo, confere o relógio de parede a cada
     /// `CLOCK_CHECK`: o relógio monotônico para durante o sleep do macOS, e assim o aviso e a
@@ -644,10 +883,10 @@ mod tests {
     use serde_json::{json, Value};
 
     use crate::net::Route;
-    use super::{Clock, Session};
+    use super::{Clock, Reconnect, Session};
     use crate::testing::fake_gateway::*;
     use crate::testing::fake_os::{Failure, FakeOs, OsCall, FIRST_VIA, NEW_VIA};
-    use crate::testing::{allow_all, client, disconnect, start_session, SAML_PORTS, start_with_bandwidth_interval, start_with_keepalive, start_with_os, start_with_push_timeout, start_with_roots, Client};
+    use crate::testing::{allow_all, client, disconnect, quick_reconnect, start_session, SAML_PORTS, start_with_bandwidth_interval, start_with_keepalive, start_with_os, start_with_push_timeout, start_with_roots, Client};
 
     fn connect_cmd(gw: &FakeGateway, password: &str) -> Value {
         json!({"v": 2, "cmd": "connect", "profile": gw.profile(), "password": password, "otp": null})
@@ -1995,6 +2234,269 @@ mod tests {
             let (os, left) = start_over_state_file(name, contents).await;
             assert!(os.calls().is_empty(), "{}: {:?}", name, os.calls());
             assert!(!left, "{}", name);
+        }
+    }
+
+    // ---- Reconexão automática ----
+
+    /// Conectada com `auto_reconnect` e os prazos curtos de `quick_reconnect`, que `session` pode
+    /// trocar; `otp` vai no `connect`.
+    async fn resumable(
+        options: GatewayOptions,
+        session: impl FnOnce(Session) -> Session,
+        otp: Option<&str>,
+    ) -> (FakeGateway, Client, std::sync::Arc<FakeOs>, Value, std::sync::Arc<Session>) {
+        let gw = FakeGateway::start(options).await;
+        let os = std::sync::Arc::new(FakeOs::default());
+        let (path, session) = start_session(allow_all(), session(Session::new(os.clone()).with_reconnect(quick_reconnect()))).await;
+        let mut c = client(&path).await;
+        let mut cmd = connect_cmd(&gw, PASSWORD);
+        cmd["otp"] = json!(otp);
+        cmd["auto_reconnect"] = json!(true);
+        let state = send_connect(&mut c, cmd).await;
+        assert_eq!(state["state"], "connected", "{}", state);
+        (gw, c, os, state, session)
+    }
+
+    /// O próximo estado é o `connecting` da reconexão.
+    async fn assert_resuming(c: &mut Client) {
+        let state = next_state(c).await;
+        assert_eq!(state, json!({"v": 2, "type": "event", "event": "state", "state": "connecting", "profile_id": PROFILE_ID, "resuming": true}));
+    }
+
+    /// O próximo estado é `connected`; devolve-o.
+    async fn assert_back(c: &mut Client) -> Value {
+        let state = next_state(c).await;
+        assert_eq!(state["state"], "connected", "{}", state);
+        state
+    }
+
+    /// Quantos segundos o `expires_at` andou de `before` para `after`.
+    fn expiry_moved(before: &Value, after: &Value) -> i64 {
+        let at = |s: &Value| chrono::DateTime::parse_from_rfc3339(s["expires_at"].as_str().unwrap()).unwrap();
+        (at(after) - at(before)).num_seconds()
+    }
+
+    async fn wait_until(what: &str, cond: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !cond() {
+            assert!(started.elapsed() < Duration::from_secs(3), "{}", what);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_tunnel_reopens_with_the_same_cookie_and_keeps_the_expiry() {
+        let (gw, mut c, os, before, _) = resumable(GatewayOptions::default(), |s| s, None).await;
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        let after = assert_back(&mut c).await;
+        assert_connected_state(&after);
+        assert_eq!(after["expires_at"], before["expires_at"]);
+        assert_eq!(gw.logins(), 1);
+        // A rede sai na queda e volta com o túnel.
+        let routes = SPLIT_ROUTES.map(|(a, m)| route(a, m));
+        let mut calls = applied_calls(&routes);
+        calls.extend([OsCall::RemoveDns, OsCall::Down, OsCall::RemoveGatewayRoute(GW, FIRST_VIA)]);
+        calls.extend(applied_calls(&routes));
+        assert_eq!(os.calls(), calls);
+        disconnect(&mut c).await;
+        assert_eq!(gw.logouts(), 1);
+    }
+
+    #[tokio::test]
+    async fn refused_cookie_logs_in_again_once_and_the_expiry_counts_from_the_new_login() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (clock, skew) = skewed_clock();
+        let (gw, mut c, _os, before, _) = resumable(GatewayOptions::default(), |s| s.with_clock(clock), None).await;
+        skew.store(100, SeqCst);
+        gw.expire_cookie();
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        let after = assert_back(&mut c).await;
+        assert_eq!(gw.logins(), 2);
+        let moved = expiry_moved(&before, &after);
+        assert!((99..=101).contains(&moved), "{}", moved);
+    }
+
+    #[tokio::test]
+    async fn refused_cookie_of_a_session_that_used_an_otp_ends_expired_without_a_login() {
+        let (gw, mut c, os, _, _) = resumable(GatewayOptions { require_otp: true, ..Default::default() }, |s| s, Some(OTP)).await;
+        gw.expire_cookie();
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        let state = next_state(&mut c).await;
+        assert_dropped(&state, "expired", "The session ended at the gateway");
+        assert_eq!(gw.logins(), 1);
+        assert_eq!(gw.realms().len(), 1);
+        assert!(os.applied().is_empty(), "left behind: {:?}", os.applied());
+    }
+
+    #[tokio::test]
+    async fn second_factor_asked_in_the_silent_login_ends_expired_without_waiting() {
+        for push in [false, true] {
+            let (gw, mut c, _os, _, _) = resumable(GatewayOptions::default(), |s| s, None).await;
+            if push {
+                gw.offer_push(Push::Approve);
+            } else {
+                gw.require_otp();
+            }
+            gw.expire_cookie();
+            gw.close_tunnel();
+            assert_resuming(&mut c).await;
+            // Direto ao `disconnected`, sem `waiting-push` nem `waiting-otp`.
+            let state = next_state(&mut c).await;
+            assert_dropped(&state, "expired", if push { "asked for a push approval" } else { "asked for an OTP code" });
+            assert_eq!(gw.logins(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_silent_login_ends_expired_after_exactly_one_attempt() {
+        let (gw, mut c, _os, _, _) = resumable(GatewayOptions::default(), |s| s, None).await;
+        gw.refuse_password();
+        gw.expire_cookie();
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        let state = next_state(&mut c).await;
+        assert_dropped(&state, "expired", "The gateway refused the saved password");
+        // O login do connect e uma só tentativa silenciosa.
+        assert_eq!(gw.realms().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn drop_after_three_silent_logins_in_the_same_window_ends_tunnel_dropped() {
+        let (gw, mut c, os, _, _) = resumable(GatewayOptions::default(), |s| s, None).await;
+        for _ in 0..3 {
+            gw.expire_cookie();
+            gw.close_tunnel();
+            assert_resuming(&mut c).await;
+            assert_back(&mut c).await;
+        }
+        gw.expire_cookie();
+        gw.close_tunnel();
+        let state = next_state(&mut c).await;
+        assert_dropped(&state, "tunnel-dropped", "after 3 automatic logins");
+        assert_eq!(gw.logins(), 4);
+        assert!(os.applied().is_empty(), "left behind: {:?}", os.applied());
+    }
+
+    #[tokio::test]
+    async fn tunnel_up_for_the_stable_time_starts_a_new_window() {
+        let stable = Duration::from_millis(200);
+        let (gw, mut c, _os, _, _) = resumable(GatewayOptions::default(), |s| s.with_reconnect(Reconnect { stable, ..quick_reconnect() }), None).await;
+        for _ in 0..4 {
+            tokio::time::sleep(stable * 2).await;
+            gw.expire_cookie();
+            gw.close_tunnel();
+            assert_resuming(&mut c).await;
+            assert_back(&mut c).await;
+        }
+        assert_eq!(gw.logins(), 5);
+    }
+
+    #[tokio::test]
+    async fn unreachable_gateway_is_retried_with_growing_waits_until_the_window_ends() {
+        let window = Duration::from_millis(1500);
+        let reconnect = Reconnect { window, first_wait: Duration::from_millis(100), max_wait: Duration::from_millis(400), ..quick_reconnect() };
+        let (gw, mut c, os, _, _) = resumable(GatewayOptions::default(), |s| s.with_reconnect(reconnect), None).await;
+        gw.set_offline(true);
+        let started = Instant::now();
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        let state = next_state(&mut c).await;
+        assert_dropped(&state, "tunnel-dropped", "Could not reconnect");
+        assert!(started.elapsed() >= window && started.elapsed() < window * 2, "took {:?}", started.elapsed());
+        // Tentativas em 0; 0,1; 0,3; 0,7 e 1,1 s (e talvez 1,5): com a espera fixa de 0,1 s seriam 15.
+        assert!((4..=6).contains(&gw.offline_attempts()), "{} attempts", gw.offline_attempts());
+        assert!(os.applied().is_empty(), "left behind: {:?}", os.applied());
+        assert_eq!(gw.logouts(), 0);
+    }
+
+    #[tokio::test]
+    async fn network_change_during_the_reconnection_tries_again_at_once() {
+        let reconnect = Reconnect { first_wait: Duration::from_secs(30), max_wait: Duration::from_secs(30), ..quick_reconnect() };
+        let (gw, mut c, _os, _, session) = resumable(GatewayOptions::default(), |s| s.with_reconnect(reconnect), None).await;
+        gw.set_offline(true);
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        wait_until("no first attempt", || gw.offline_attempts() == 1).await;
+        gw.set_offline(false);
+        session.network_changed();
+        // Sem o aviso, a próxima tentativa só sairia depois do fim da janela.
+        assert_back(&mut c).await;
+        assert_eq!(gw.offline_attempts(), 1);
+        assert_eq!(gw.logins(), 1);
+    }
+
+    #[tokio::test]
+    async fn expiry_of_a_password_session_logs_in_again_with_a_new_expiry() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (clock, skew) = skewed_clock();
+        let (gw, mut c, _os, before, _) = resumable(GatewayOptions::default(), |s| s.with_clock(clock).with_clock_check(KEEPALIVE), None).await;
+        skew.store(AUTH_TIMEOUT as i64 + 1, SeqCst);
+        assert_resuming(&mut c).await;
+        let after = assert_back(&mut c).await;
+        assert_eq!(gw.logins(), 2);
+        let moved = expiry_moved(&before, &after);
+        assert!((AUTH_TIMEOUT as i64..=AUTH_TIMEOUT as i64 + 2).contains(&moved), "{}", moved);
+    }
+
+    /// Sessão reconectando contra o gateway inalcançável, depois da primeira tentativa e longe da próxima.
+    async fn stuck_resuming() -> (FakeGateway, Client, std::sync::Arc<FakeOs>) {
+        let reconnect = Reconnect { first_wait: Duration::from_secs(30), max_wait: Duration::from_secs(30), ..quick_reconnect() };
+        let (gw, mut c, os, _, _) = resumable(GatewayOptions::default(), |s| s.with_reconnect(reconnect), None).await;
+        gw.set_offline(true);
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        wait_until("no first attempt", || gw.offline_attempts() == 1).await;
+        gw.set_offline(false);
+        (gw, c, os)
+    }
+
+    #[tokio::test]
+    async fn disconnect_or_cancel_during_the_reconnection_logs_out_without_a_cause() {
+        for cmd in ["disconnect", "cancel"] {
+            let (gw, mut c, os) = stuck_resuming().await;
+            c.send(json!({"v": 2, "cmd": cmd})).await;
+            assert_eq!(c.recv_skipping_logs().await, json!({"v": 2, "type": "response", "ok": true}));
+            assert_eq!(next_state(&mut c).await, json!({"v": 2, "type": "event", "event": "state", "state": "disconnected"}));
+            assert_eq!(gw.logouts(), 1, "{}", cmd);
+            assert_eq!(gw.logins(), 1, "{}", cmd);
+            assert!(os.applied().is_empty(), "left behind: {:?}", os.applied());
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_during_the_reconnection_is_refused() {
+        let (gw, mut c, _os) = stuck_resuming().await;
+        c.send(connect_cmd(&gw, PASSWORD)).await;
+        let r = c.recv_skipping_logs().await;
+        assert_eq!(r["ok"], false, "{}", r);
+        assert_eq!(r["error"], "A session is already active", "{}", r);
+        c.send(json!({"v": 2, "cmd": "status"})).await;
+        let status = c.recv_skipping_logs().await;
+        assert_eq!((&status["state"], &status["resuming"]), (&json!("connecting"), &json!(true)), "{}", status);
+    }
+
+    #[tokio::test]
+    async fn without_auto_reconnect_a_drop_ends_the_session_as_before() {
+        for flag in [Some(false), None] {
+            let gw = FakeGateway::start(GatewayOptions::default()).await;
+            let os = std::sync::Arc::new(FakeOs::default());
+            let (path, _session) = start_session(allow_all(), Session::new(os.clone()).with_reconnect(quick_reconnect())).await;
+            let mut c = client(&path).await;
+            let mut cmd = connect_cmd(&gw, PASSWORD);
+            if let Some(flag) = flag {
+                cmd["auto_reconnect"] = json!(flag);
+            }
+            assert_eq!(send_connect(&mut c, cmd).await["state"], "connected");
+            gw.expire_cookie();
+            gw.close_tunnel();
+            let state = next_state(&mut c).await;
+            assert_dropped(&state, "tunnel-dropped", "Tunnel dropped: connection closed by the gateway");
+            assert_eq!(gw.logins(), 1);
+            assert!(os.applied().is_empty(), "left behind: {:?}", os.applied());
         }
     }
 }

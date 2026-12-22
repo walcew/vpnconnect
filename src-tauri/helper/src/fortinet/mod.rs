@@ -153,7 +153,7 @@ impl Fortinet {
         let otp = credentials.otp.as_deref().map(str::trim).filter(|o| !o.is_empty());
         if otp.is_none() {
             if !challenge.push {
-                return Err(LoginError::Failed("Gateway requires an OTP code but none was provided".into()));
+                return Err(LoginError::NeedsOtp("Gateway requires an OTP code but none was provided".into()));
             }
             waiting(Waiting::Push);
         }
@@ -342,7 +342,7 @@ mod tests {
 
     async fn login(engine: &mut Fortinet) -> Result<(), String> {
         let credentials = Credentials { password: PASSWORD.into(), otp: None };
-        engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e))| e)
+        engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e))| e)
     }
 
     async fn open(engine: &Fortinet) -> Result<Tunnel, TunnelError> {

@@ -19,7 +19,7 @@ use tokio_rustls::rustls::RootCertStore;
 
 use crate::engine::Tuning;
 use crate::server::{bind, serve, Authorizer};
-use crate::session::Session;
+use crate::session::{Reconnect, Session};
 use crate::tls::CertTrust;
 use fake_os::FakeOs;
 
@@ -139,6 +139,11 @@ pub async fn disconnect(c: &mut Client) -> Value {
             return v;
         }
     }
+}
+
+/// Prazos curtos da Reconexão automática; o `stable` de produção deixa as quedas de um teste na mesma janela.
+pub fn quick_reconnect() -> Reconnect {
+    Reconnect { window: Duration::from_secs(5), first_wait: Duration::from_millis(50), max_wait: Duration::from_millis(200), ..Reconnect::default() }
 }
 
 pub fn allow_all() -> Authorizer {

@@ -15,7 +15,7 @@ use crate::session::Session;
 use crate::testing::fake_checkpoint::*;
 use crate::testing::fake_gateway::{FakeGateway, GatewayOptions, PASSWORD, PROFILE_ID};
 use crate::testing::fake_os::{FakeOs, OsCall};
-use crate::testing::{allow_all, client, disconnect, start_session, Client, SAML_PORTS};
+use crate::testing::{allow_all, client, disconnect, quick_reconnect, start_session, Client, SAML_PORTS};
 
 /// Sessão com o listener de login na porta do gateway falso; `bandwidth` encurta o intervalo da banda.
 async fn start(gw: &FakeCheckpoint, bandwidth: Option<Duration>) -> (PathBuf, Arc<FakeOs>) {
@@ -59,7 +59,12 @@ async fn browser(port: u16, line: &str) -> String {
 /// Conecta pelo IdP: espera o `waiting-saml`, entrega o código no listener e devolve o estado
 /// `connected` com todos os quadros vistos até ele.
 async fn idp_connect(c: &mut Client, gw: &FakeCheckpoint, profile: Value) -> (Value, Vec<Value>) {
-    c.send(connect_cmd(profile)).await;
+    idp_connect_with(c, gw, connect_cmd(profile)).await
+}
+
+/// `idp_connect` com este `connect`.
+async fn idp_connect_with(c: &mut Client, gw: &FakeCheckpoint, cmd: Value) -> (Value, Vec<Value>) {
+    c.send(cmd).await;
     let mut frames = Vec::new();
     loop {
         let v = c.recv().await.expect("server closed the connection");
@@ -1078,7 +1083,7 @@ fn engine(gw: &FakeCheckpoint) -> super::CheckPoint {
 async fn engine_login(engine: &mut super::CheckPoint) -> Result<(), String> {
     use crate::engine::{Credentials, Engine, LoginError};
     let credentials = Credentials { password: CP_PASSWORD.into(), otp: None };
-    engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e))| e)
+    engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e))| e)
 }
 
 async fn open(engine: &super::CheckPoint) -> Result<crate::engine::Tunnel, TunnelError> {
@@ -1149,5 +1154,127 @@ async fn new_login_is_refused_or_needs_an_otp_once_the_gateway_changes() {
     assert!(asked.into_inner() && matches!(r, Err(LoginError::Failed(_))));
     gw.refuse_password();
     assert_eq!(engine_login(&mut engine).await, Err("Login failed: Wrong user name or password".to_string()));
+    assert_eq!(gw.logins(), 1);
+}
+
+// ---- Reconexão automática ----
+
+fn resumable(mut cmd: Value) -> Value {
+    cmd["auto_reconnect"] = json!(true);
+    cmd
+}
+
+/// O próximo estado é o `connecting` da reconexão.
+async fn assert_resuming(c: &mut Client) {
+    let state = next_state(c).await;
+    assert_eq!(state, json!({"v": 2, "type": "event", "event": "state", "state": "connecting", "profile_id": PROFILE_ID, "resuming": true}));
+}
+
+/// Conectada pelo IdP com `auto_reconnect`.
+async fn idp_resumable(options: CheckpointOptions) -> (FakeCheckpoint, Client, Arc<FakeOs>, Value) {
+    let gw = FakeCheckpoint::start(options).await;
+    let (path, os, _session) = start_built(&gw, Tuning::default(), |s| s.with_reconnect(quick_reconnect())).await;
+    let mut c = client(&path).await;
+    let (state, _) = idp_connect_with(&mut c, &gw, resumable(connect_cmd(gw.profile()))).await;
+    (gw, c, os, state)
+}
+
+/// Conectada por senha com `auto_reconnect`, respondendo o OTP que o gateway pede sem `no_otp`;
+/// `build` acrescenta à sessão.
+async fn password_resumable(no_otp: bool, build: impl FnOnce(Session) -> Session) -> (FakeCheckpoint, Client, Arc<FakeOs>, Value) {
+    let gw = FakeCheckpoint::start(CheckpointOptions { no_otp, ..password_options() }).await;
+    let (path, os, _session) = start_built(&gw, Tuning::default(), |s| build(s.with_reconnect(quick_reconnect()))).await;
+    let mut c = client(&path).await;
+    let mut state = next_state_after(&mut c, resumable(password_connect_cmd(gw.password_profile(), CP_PASSWORD))).await;
+    if state["state"] == "waiting-otp" {
+        assert_eq!(answer(&mut c, EMAIL_OTP).await["ok"], true);
+        state = loop {
+            let v = next_state(&mut c).await;
+            if v["state"] != "connecting" {
+                break v;
+            }
+        };
+    }
+    assert_eq!(state["state"], "connected", "{}", state);
+    (gw, c, os, state)
+}
+
+#[tokio::test]
+async fn dropped_idp_tunnel_reopens_with_the_same_session_key_without_a_login() {
+    let _ports = SAML_PORTS.lock().await;
+    let (gw, mut c, os, before) = idp_resumable(CheckpointOptions::default()).await;
+    gw.close_tunnel();
+    assert_resuming(&mut c).await;
+    let after = next_state(&mut c).await;
+    assert_eq!(after["state"], "connected", "{}", after);
+    assert_eq!(after["expires_at"], before["expires_at"]);
+    assert_eq!(gw.logins(), 1);
+    // A rede saiu na queda e voltou com o túnel.
+    assert_eq!(os.calls().iter().filter(|c| matches!(c, OsCall::Up { .. })).count(), 2);
+    assert!(os.calls().contains(&OsCall::Down));
+    assert_eq!(disconnect(&mut c).await["state"], "disconnected");
+}
+
+#[tokio::test]
+async fn refused_session_key_logs_in_again_with_the_password_once() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let skew = Skew::default();
+    let (gw, mut c, _os, before) = password_resumable(true, |s| skewed(s, &skew)).await;
+    skew.store(100, SeqCst);
+    gw.expire_session();
+    gw.close_tunnel();
+    assert_resuming(&mut c).await;
+    let after = next_state(&mut c).await;
+    assert_eq!(after["state"], "connected", "{}", after);
+    assert_eq!(gw.logins(), 2);
+    let at = |s: &Value| chrono::DateTime::parse_from_rfc3339(s["expires_at"].as_str().unwrap()).unwrap();
+    let moved = (at(&after) - at(&before)).num_seconds();
+    assert!((99..=101).contains(&moved), "{}", moved);
+}
+
+#[tokio::test]
+async fn refused_session_key_of_an_idp_profile_ends_expired_without_a_login() {
+    let _ports = SAML_PORTS.lock().await;
+    let (gw, mut c, os, _) = idp_resumable(CheckpointOptions::default()).await;
+    gw.expire_session();
+    gw.close_tunnel();
+    assert_resuming(&mut c).await;
+    // Direto ao `disconnected`, sem `waiting-saml` nem navegador.
+    let state = next_state(&mut c).await;
+    assert_dropped(&state, &os, "expired", "The session ended at the gateway");
+    assert_eq!(gw.logins(), 1);
+}
+
+#[tokio::test]
+async fn refused_session_key_after_an_emailed_otp_ends_expired_without_a_login() {
+    let (gw, mut c, os, _) = password_resumable(false, |s| s).await;
+    gw.expire_session();
+    gw.close_tunnel();
+    assert_resuming(&mut c).await;
+    let state = next_state(&mut c).await;
+    assert_dropped(&state, &os, "expired", "The session ended at the gateway");
+    assert_eq!(gw.logins(), 1);
+}
+
+#[tokio::test]
+async fn otp_asked_in_the_silent_login_ends_expired_without_waiting() {
+    let (gw, mut c, os, _) = password_resumable(true, |s| s).await;
+    gw.require_otp();
+    gw.expire_session();
+    gw.close_tunnel();
+    assert_resuming(&mut c).await;
+    // Direto ao `disconnected`, sem `waiting-otp`.
+    let state = next_state(&mut c).await;
+    assert_dropped(&state, &os, "expired", "The gateway asked for an OTP code");
+    assert_eq!(gw.logins(), 1);
+}
+
+#[tokio::test]
+async fn expiry_of_an_idp_session_ends_expired_as_before() {
+    let _ports = SAML_PORTS.lock().await;
+    let (gw, mut c, os, _) = idp_resumable(CheckpointOptions { auth_timeout: Some(2), ..Default::default() }).await;
+    // O `expiring` não é estado: `next_state` o pula.
+    let state = next_state(&mut c).await;
+    assert_dropped(&state, &os, "expired", "Session expired");
     assert_eq!(gw.logins(), 1);
 }

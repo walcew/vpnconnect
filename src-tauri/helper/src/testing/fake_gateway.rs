@@ -105,6 +105,10 @@ struct Shared {
     close_tunnel: Notify,
     stop_reading: Notify,
     terminate: Notify,
+    /// Fecha toda conexão nova sem TLS, como um gateway fora do alcance.
+    offline: AtomicBool,
+    /// Conexões fechadas assim.
+    offline_attempts: AtomicUsize,
     from_client: mpsc::UnboundedSender<Vec<u8>>,
     to_client: Mutex<Option<mpsc::UnboundedReceiver<Vec<u8>>>>,
 }
@@ -148,6 +152,8 @@ impl FakeGateway {
             close_tunnel: Notify::new(),
             stop_reading: Notify::new(),
             terminate: Notify::new(),
+            offline: AtomicBool::new(false),
+            offline_attempts: AtomicUsize::new(0),
             from_client: from_tx,
             to_client: Mutex::new(Some(to_rx)),
         });
@@ -155,6 +161,10 @@ impl FakeGateway {
         tokio::spawn(async move {
             loop {
                 let (tcp, _) = listener.accept().await.unwrap();
+                if s.offline.load(Ordering::SeqCst) {
+                    s.offline_attempts.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
                 let (acceptor, s) = (acceptor.clone(), s.clone());
                 tokio::spawn(async move {
                     if let Ok(tls) = acceptor.accept(tcp).await {
@@ -226,6 +236,16 @@ impl FakeGateway {
     /// Daqui em diante o login oferece push com esta resposta, como `push`.
     pub fn offer_push(&self, push: Push) {
         *self.shared.push.lock().unwrap() = Some(push);
+    }
+
+    /// Com `true`, fecha toda conexão nova antes do TLS, como um gateway inalcançável; o túnel aberto continua.
+    pub fn set_offline(&self, offline: bool) {
+        self.shared.offline.store(offline, Ordering::SeqCst);
+    }
+
+    /// Conexões fechadas enquanto o gateway estava inalcançável.
+    pub fn offline_attempts(&self) -> usize {
+        self.shared.offline_attempts.load(Ordering::SeqCst)
     }
 
     /// Fecha o TLS do túnel aberto (close_notify e FIN), como um gateway que encerra a conexão.

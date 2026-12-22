@@ -31,6 +31,9 @@ pub enum Request {
         /// Código OTP; ausente e com o gateway oferecendo push, o Engine pede o push.
         #[serde(default)]
         otp: Option<String>,
+        /// Reconexão automática desta Sessão (ADR 0007); ausente vale desligada.
+        #[serde(default)]
+        auto_reconnect: bool,
     },
     /// OTP que o gateway pediu no meio do login (`waiting-otp`); só no corpo, nunca em log.
     Otp { otp: String },

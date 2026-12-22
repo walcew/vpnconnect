@@ -164,7 +164,7 @@ fn handle_request(session: &Arc<Session>, parsed: serde_json::Result<Value>) -> 
             session.cancel();
             Response::ok(None)
         }
-        Ok(Request::Connect { profile, password, otp }) => match session.connect(*profile, Credentials { password, otp }) {
+        Ok(Request::Connect { profile, password, otp, auto_reconnect }) => match session.connect(*profile, Credentials { password, otp }, auto_reconnect) {
             Ok(()) => Response::ok(None),
             Err(e) => Response::error(e),
         },

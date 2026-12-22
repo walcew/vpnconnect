@@ -35,9 +35,12 @@ pub enum LoginError {
     /// Fortinet: usuário ou senha, OTP, push negado ou expirado, desafio de token incompleto e
     /// SAML sem cookie de sessão.
     Refused(String),
-    /// Qualquer outra falha. No Fortinet: rede, TLS, OTP exigido e não informado e o resto
-    /// do SAML (porta local ocupada, prazo do navegador).
+    /// Qualquer outra falha. No Fortinet: rede, TLS e o resto do SAML (porta local ocupada, prazo
+    /// do navegador).
     Failed(String),
+    /// O gateway exige um OTP que as credenciais não trazem e não oferece push (Fortinet): só o
+    /// usuário resolve, e a Reconexão automática desiste em vez de tentar de novo.
+    NeedsOtp(String),
 }
 
 /// Por que a abertura do túnel falhou.
