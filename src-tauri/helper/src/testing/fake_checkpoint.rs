@@ -81,6 +81,8 @@ pub struct CheckpointOptions {
     pub refuse_client_settings: bool,
     /// Faixas do `ClientSettings` no lugar de `RANGES` + `GATEWAY_RANGE`.
     pub settings_ranges: Option<Vec<(&'static str, &'static str)>>,
+    /// O login por senha termina sem o desafio do OTP; `require_otp()` volta a pedi-lo.
+    pub no_otp: bool,
 }
 
 struct Shared {
@@ -99,6 +101,13 @@ struct Shared {
     requests: Mutex<Vec<Sexp>>,
     /// O que o `MultiChallange` precisa levar: o código do IdP ou, depois da senha, o OTP.
     expected_input: Mutex<&'static str>,
+    /// A chave que o login entrega e o `client_hello` precisa apresentar; começa em `ACTIVE_KEY`.
+    active_key: Mutex<String>,
+    /// Logins concluídos (chave entregue), por senha ou IdP.
+    logins: AtomicUsize,
+    refuse_password: AtomicBool,
+    /// O login por senha pede o OTP depois da senha.
+    ask_otp: AtomicBool,
     from_client: mpsc::UnboundedSender<Vec<u8>>,
     to_client: Mutex<Option<mpsc::UnboundedReceiver<Vec<u8>>>>,
 }
@@ -122,6 +131,7 @@ impl FakeCheckpoint {
         let port = listener.local_addr().unwrap().port();
         let (from_tx, from_rx) = mpsc::unbounded_channel();
         let (to_tx, to_rx) = mpsc::unbounded_channel();
+        let ask_otp = !options.no_otp;
         let shared = Arc::new(Shared {
             options,
             logouts: AtomicUsize::new(0),
@@ -133,6 +143,10 @@ impl FakeCheckpoint {
             tunnel_live: AtomicBool::new(false),
             requests: Mutex::new(Vec::new()),
             expected_input: Mutex::new(IDP_CODE),
+            active_key: Mutex::new(ACTIVE_KEY.to_string()),
+            logins: AtomicUsize::new(0),
+            refuse_password: AtomicBool::new(false),
+            ask_otp: AtomicBool::new(ask_otp),
             from_client: from_tx,
             to_client: Mutex::new(Some(to_rx)),
         });
@@ -179,6 +193,27 @@ impl FakeCheckpoint {
 
     pub fn keepalives(&self) -> usize {
         self.shared.keepalives.load(Ordering::SeqCst)
+    }
+
+    /// Logins concluídos: chave da sessão entregue, por senha ou pelo IdP.
+    pub fn logins(&self) -> usize {
+        self.shared.logins.load(Ordering::SeqCst)
+    }
+
+    /// Invalida a chave entregue até aqui: o `client_hello` com ela recebe `disconnect` com código
+    /// 201, como o gateway depois de minutos sem túnel, e o próximo login entrega uma chave nova.
+    pub fn expire_session(&self) {
+        self.shared.active_key.lock().unwrap().push_str("-renewed");
+    }
+
+    /// Daqui em diante o login por senha recusa a senha.
+    pub fn refuse_password(&self) {
+        self.shared.refuse_password.store(true, Ordering::SeqCst);
+    }
+
+    /// Daqui em diante o login por senha pede o OTP depois da senha, mesmo com `no_otp`.
+    pub fn require_otp(&self) {
+        self.shared.ask_otp.store(true, Ordering::SeqCst);
     }
 
     /// Fecha o túnel do lado do gateway (close_notify do TLS).
@@ -259,12 +294,15 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
         ),
         "UserPass" if body.text("RequestData:selectedLoginOption") == Some(PASSWORD_OPTION) => {
             let field = |k: &str| body.text(&format!("RequestData:{}", k)).and_then(|v| sexp::deobfuscate(v).ok());
-            if field("username").as_deref() == Some(USERNAME.as_bytes()) && field("password").as_deref() == Some(CP_PASSWORD.as_bytes()) {
+            let refused = shared.refuse_password.load(Ordering::SeqCst);
+            if refused || field("username").as_deref() != Some(USERNAME.as_bytes()) || field("password").as_deref() != Some(CP_PASSWORD.as_bytes()) {
+                let data = format!("\t\t:authn_status (done)\n\t\t:is_authenticated (false)\n\t\t:error_message ({})", sexp::obfuscate(b"Wrong user name or password"));
+                response("UserPass", "", RETURN_OK, &data)
+            } else if !shared.ask_otp.load(Ordering::SeqCst) {
+                response("UserPass", "", RETURN_OK, &logged_in(&shared))
+            } else {
                 *shared.expected_input.lock().unwrap() = EMAIL_OTP;
                 let data = format!("\t\t:authn_status (continue)\n\t\t:session_id ({})\n\t\t:prompt ({})", AUTH_SESSION, sexp::obfuscate(OTP_PROMPT.as_bytes()));
-                response("UserPass", "", RETURN_OK, &data)
-            } else {
-                let data = format!("\t\t:authn_status (done)\n\t\t:is_authenticated (false)\n\t\t:error_message ({})", sexp::obfuscate(b"Wrong user name or password"));
                 response("UserPass", "", RETURN_OK, &data)
             }
         }
@@ -275,12 +313,7 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
                 && body.text("RequestData:auth_session_id") == Some(AUTH_SESSION)
                 && code.as_deref() == Some(expected.as_bytes());
             let data = if ok {
-                format!(
-                    "\t\t:authn_status (done)\n\t\t:is_authenticated (true)\n\t\t:active_key ({})\n\t\t:session_id ({})\n\t\t:active_key_timeout ({})",
-                    sexp::obfuscate(ACTIVE_KEY.as_bytes()),
-                    SESSION_ID,
-                    AUTH_TIMEOUT
-                )
+                logged_in(&shared)
             } else {
                 format!("\t\t:authn_status (done)\n\t\t:is_authenticated (false)\n\t\t:error_message ({})", sexp::obfuscate(b"Authentication failed"))
             };
@@ -313,6 +346,17 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
     let http = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", reply.len(), reply);
     let _ = stream.write_all(http.as_bytes()).await;
     let _ = stream.shutdown().await;
+}
+
+/// Dados do passo que conclui o login com a chave atual; conta o login.
+fn logged_in(shared: &Shared) -> String {
+    shared.logins.fetch_add(1, Ordering::SeqCst);
+    format!(
+        "\t\t:authn_status (done)\n\t\t:is_authenticated (true)\n\t\t:active_key ({})\n\t\t:session_id ({})\n\t\t:active_key_timeout ({})",
+        sexp::obfuscate(shared.active_key.lock().unwrap().as_bytes()),
+        SESSION_ID,
+        AUTH_TIMEOUT
+    )
 }
 
 fn response(kind: &str, session_id: &str, code: &str, data: &str) -> String {
@@ -397,7 +441,7 @@ async fn tunnel<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream: S, f
     let Some((CONTROL, hello)) = read_frame(&mut rd, first_len).await else { return };
     let hello = sexp::parse(&String::from_utf8_lossy(&hello)).expect("client_hello is not an S-expression");
     assert_eq!(hello.name(), Some("client_hello"), "first tunnel frame");
-    if hello.text("cookie") != Some(ACTIVE_KEY) {
+    if hello.text("cookie") != Some(shared.active_key.lock().unwrap().as_str()) {
         let _ = wr.write_all(&control("(disconnect\n\t:code (201)\n\t:message (\"Authentication failed\"))")).await;
         return;
     }

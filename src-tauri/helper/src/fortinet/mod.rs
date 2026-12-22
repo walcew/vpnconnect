@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::browser_login;
 use crate::http;
-use crate::engine::{self, Credentials, LoginError, Tuning, Tunnel, Waiting};
+use crate::engine::{self, Credentials, LoginError, Tuning, Tunnel, TunnelError, Waiting};
 use crate::net::{Packets, TunnelConfig};
 use crate::profile::{Auth, Profile};
 use crate::tls::GatewayTls;
@@ -267,22 +267,28 @@ impl engine::Engine for Fortinet {
     }
 
     /// Lê a config do túnel, abre o `sslvpn-tunnel` e negocia o PPP até o IPCP subir.
-    /// `login_started` é o início do login, de onde o `auth-timeout` conta.
-    async fn open_tunnel(&self, login_started: chrono::DateTime<chrono::Utc>) -> Result<(TunnelConfig, Packets, Tunnel), String> {
-        let cookie = self.cookie()?;
-        let resp = self.request("GET", "/remote/fortisslvpn_xml", "sslvpn", Some(&svpn_header(cookie)), None).await?;
+    /// `login_started` é o início do login, de onde o `auth-timeout` conta. Só a config respondida
+    /// com redirect, 401 ou 403 é recusa da autenticação (`Refused`).
+    async fn open_tunnel(&self, login_started: chrono::DateTime<chrono::Utc>) -> Result<(TunnelConfig, Packets, Tunnel), TunnelError> {
+        use TunnelError::Failed;
+        let cookie = self.cookie().map_err(Failed)?;
+        let resp = self.request("GET", "/remote/fortisslvpn_xml", "sslvpn", Some(&svpn_header(cookie)), None).await.map_err(Failed)?;
         if resp.status != 200 {
-            return Err(format!("Gateway refused the tunnel configuration (HTTP {})", resp.status));
+            let reason = format!("Gateway refused the tunnel configuration (HTTP {})", resp.status);
+            // O FortiGate responde 302 ao cookie que já não vale (ADR 0007).
+            let refused = (300..400).contains(&resp.status) || matches!(resp.status, 401 | 403);
+            return Err(if refused { TunnelError::Refused(reason) } else { Failed(reason) });
         }
-        let xml = xml::parse(&resp.body)?;
+        let xml = xml::parse(&resp.body).map_err(Failed)?;
         let mtu = xml.mtu.unwrap_or(DEFAULT_MTU);
 
         let mut stream = tokio::time::timeout(STEP_TIMEOUT, self.tls.connect())
             .await
-            .map_err(|_| "Tunnel connection timed out".to_string())??;
-        let gateway = stream.get_ref().0.peer_addr().map_err(|e| e.to_string())?.ip();
+            .map_err(|_| Failed("Tunnel connection timed out".into()))?
+            .map_err(Failed)?;
+        let gateway = stream.get_ref().0.peer_addr().map_err(|e| Failed(e.to_string()))?.ip();
         let req = format!("GET /remote/sslvpn-tunnel HTTP/1.1\r\nHost: sslvpn\r\nCookie: {}\r\n\r\n", svpn_header(cookie));
-        stream.write_all(req.as_bytes()).await.map_err(|e| format!("Tunnel request failed: {}", e))?;
+        stream.write_all(req.as_bytes()).await.map_err(|e| Failed(format!("Tunnel request failed: {}", e)))?;
 
         let (to_iface, rx) = mpsc::channel(256);
         let (tx, from_iface) = mpsc::channel(256);
@@ -292,8 +298,8 @@ impl engine::Engine for Fortinet {
         let mut tunnel = Tunnel::new(tokio::spawn(ppp), probe);
         let up = match tokio::time::timeout(STEP_TIMEOUT, up_rx).await {
             Ok(Ok(up)) => up,
-            Ok(Err(_)) => return Err(tunnel.closed().await),
-            Err(_) => return Err("PPP negotiation timed out".into()),
+            Ok(Err(_)) => return Err(Failed(tunnel.closed().await)),
+            Err(_) => return Err(Failed("PPP negotiation timed out".into())),
         };
 
         let config = TunnelConfig {
@@ -313,5 +319,99 @@ impl engine::Engine for Fortinet {
     async fn logout(&self) -> Result<(), String> {
         let cookie = svpn_header(self.cookie()?);
         self.request("GET", "/remote/logout", &http::host_header(&self.host, self.port), Some(&cookie), None).await.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! O Engine Fortinet sozinho diante do gateway falso: reabrir o túnel e refazer o login.
+
+    use chrono::Utc;
+
+    use super::*;
+    use crate::engine::Engine;
+    use crate::testing::fake_gateway::*;
+    use crate::tls::CertTrust;
+
+    fn engine(gw: &FakeGateway) -> Fortinet {
+        let profile: Profile = serde_json::from_value(gw.profile()).unwrap();
+        let log: LogFn = Arc::new(|_| {});
+        let tls = Arc::new(GatewayTls::new(&profile, &Arc::new(CertTrust::system()), log.clone()).unwrap());
+        Fortinet::new(&profile, tls, log, Tuning::default()).unwrap()
+    }
+
+    async fn login(engine: &mut Fortinet) -> Result<(), String> {
+        let credentials = Credentials { password: PASSWORD.into(), otp: None };
+        engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e))| e)
+    }
+
+    async fn open(engine: &Fortinet) -> Result<Tunnel, TunnelError> {
+        engine.open_tunnel(Utc::now()).await.map(|(_, _, tunnel)| tunnel)
+    }
+
+    /// Túnel aberto e depois fechado pelo gateway, com o Engine logado uma vez.
+    async fn dropped() -> (FakeGateway, Fortinet) {
+        let gw = FakeGateway::start(GatewayOptions::default()).await;
+        let mut engine = engine(&gw);
+        login(&mut engine).await.unwrap();
+        let Ok(mut tunnel) = open(&engine).await else { panic!("first tunnel did not open") };
+        gw.close_tunnel();
+        tunnel.closed().await;
+        (gw, engine)
+    }
+
+    #[tokio::test]
+    async fn tunnel_reopens_with_the_same_cookie_after_the_gateway_closed_it() {
+        let (gw, engine) = dropped().await;
+        assert!(open(&engine).await.is_ok(), "tunnel did not reopen");
+        assert_eq!(gw.logins(), 1);
+    }
+
+    #[tokio::test]
+    async fn expired_cookie_is_refused_without_a_new_login() {
+        let (gw, engine) = dropped().await;
+        gw.expire_cookie();
+        match open(&engine).await {
+            Err(TunnelError::Refused(e)) => assert_eq!(e, "Gateway refused the tunnel configuration (HTTP 302)"),
+            Err(TunnelError::Failed(e)) => panic!("failed instead of refused: {}", e),
+            Ok(_) => panic!("expired cookie opened the tunnel"),
+        }
+        assert_eq!(gw.logins(), 1);
+    }
+
+    #[tokio::test]
+    async fn login_again_on_the_same_engine_reopens_with_the_new_cookie() {
+        let (gw, mut engine) = dropped().await;
+        gw.expire_cookie();
+        assert!(matches!(open(&engine).await, Err(TunnelError::Refused(_))));
+        login(&mut engine).await.unwrap();
+        assert!(open(&engine).await.is_ok(), "tunnel did not reopen after the new login");
+        assert_eq!(gw.logins(), 2);
+    }
+
+    #[tokio::test]
+    async fn unreachable_gateway_is_a_tunnel_failure_not_a_refusal() {
+        let (gw, mut engine) = dropped().await;
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut profile: Profile = serde_json::from_value(gw.profile()).unwrap();
+        profile.port = closed.local_addr().unwrap().port();
+        drop(closed);
+        engine.tls = Arc::new(GatewayTls::new(&profile, &Arc::new(CertTrust::system()), engine.log.clone()).unwrap());
+        assert!(matches!(open(&engine).await, Err(TunnelError::Failed(e)) if e.starts_with("Cannot reach 127.0.0.1:")));
+    }
+
+    #[tokio::test]
+    async fn new_login_is_refused_or_needs_a_second_factor_once_the_gateway_changes() {
+        let (gw, mut engine) = dropped().await;
+        gw.require_otp();
+        assert_eq!(login(&mut engine).await, Err("Gateway requires an OTP code but none was provided".to_string()));
+        gw.offer_push(Push::Deny);
+        let pushed = std::sync::atomic::AtomicBool::new(false);
+        let credentials = Credentials { password: PASSWORD.into(), otp: None };
+        let r = engine.login(&credentials, &|w| pushed.store(matches!(w, Waiting::Push), std::sync::atomic::Ordering::SeqCst)).await;
+        assert!(pushed.into_inner() && matches!(r, Err(LoginError::Refused(_))));
+        gw.refuse_password();
+        assert_eq!(login(&mut engine).await, Err("Login failed: invalid username or password".to_string()));
+        assert_eq!(gw.logins(), 1);
     }
 }

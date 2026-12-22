@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::engine::Tuning;
+use crate::engine::{Tuning, TunnelError};
 use crate::net::Route;
 use crate::checkpoint::slim::DISCONNECT_CODE;
 use crate::session::Session;
@@ -1064,4 +1064,90 @@ async fn login_answer_without_authn_status_is_not_login_failed() {
     assert!(state["reason"].as_str().unwrap().contains("Unexpected gateway answer to the login"), "{}", state);
     assert!(state.get("cause").is_none(), "{}", state);
     assert!(os.calls().is_empty());
+}
+
+// ---- O Engine sozinho: reabrir o túnel e refazer o login ----
+
+fn engine(gw: &FakeCheckpoint) -> super::CheckPoint {
+    let profile: crate::profile::Profile = serde_json::from_value(gw.password_profile()).unwrap();
+    let log: crate::LogFn = Arc::new(|_| {});
+    let tls = Arc::new(crate::tls::GatewayTls::new(&profile, &Arc::new(crate::tls::CertTrust::system()), log.clone()).unwrap());
+    super::CheckPoint::new(&profile, tls, log, Tuning::default()).unwrap()
+}
+
+async fn engine_login(engine: &mut super::CheckPoint) -> Result<(), String> {
+    use crate::engine::{Credentials, Engine, LoginError};
+    let credentials = Credentials { password: CP_PASSWORD.into(), otp: None };
+    engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e))| e)
+}
+
+async fn open(engine: &super::CheckPoint) -> Result<crate::engine::Tunnel, TunnelError> {
+    use crate::engine::Engine;
+    engine.open_tunnel(chrono::Utc::now()).await.map(|(_, _, tunnel)| tunnel)
+}
+
+/// Túnel aberto e depois fechado pelo gateway, com o Engine logado uma vez por senha sem OTP.
+async fn dropped() -> (FakeCheckpoint, super::CheckPoint) {
+    let gw = FakeCheckpoint::start(CheckpointOptions { no_otp: true, ..password_options() }).await;
+    let mut engine = engine(&gw);
+    engine_login(&mut engine).await.unwrap();
+    let Ok(mut tunnel) = open(&engine).await else { panic!("first tunnel did not open") };
+    gw.close_tunnel();
+    tunnel.closed().await;
+    (gw, engine)
+}
+
+#[tokio::test]
+async fn tunnel_reopens_with_the_same_session_key_after_the_gateway_closed_it() {
+    let (gw, engine) = dropped().await;
+    assert!(open(&engine).await.is_ok(), "tunnel did not reopen");
+    assert_eq!(gw.logins(), 1);
+}
+
+#[tokio::test]
+async fn expired_session_key_is_refused_without_a_new_login() {
+    let (gw, engine) = dropped().await;
+    gw.expire_session();
+    match open(&engine).await {
+        Err(TunnelError::Refused(e)) => assert!(e.starts_with("Gateway refused the tunnel (") && e.contains("201"), "{}", e),
+        Err(TunnelError::Failed(e)) => panic!("failed instead of refused: {}", e),
+        Ok(_) => panic!("expired session key opened the tunnel"),
+    }
+    assert_eq!(gw.logins(), 1);
+}
+
+#[tokio::test]
+async fn login_again_on_the_same_engine_reopens_with_the_new_session_key() {
+    let (gw, mut engine) = dropped().await;
+    gw.expire_session();
+    assert!(matches!(open(&engine).await, Err(TunnelError::Refused(_))));
+    engine_login(&mut engine).await.unwrap();
+    assert!(open(&engine).await.is_ok(), "tunnel did not reopen after the new login");
+    assert_eq!(gw.logins(), 2);
+}
+
+#[tokio::test]
+async fn unreachable_gateway_is_a_tunnel_failure_not_a_refusal() {
+    let (gw, mut engine) = dropped().await;
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut profile: crate::profile::Profile = serde_json::from_value(gw.password_profile()).unwrap();
+    profile.port = closed.local_addr().unwrap().port();
+    drop(closed);
+    engine.tls = Arc::new(crate::tls::GatewayTls::new(&profile, &Arc::new(crate::tls::CertTrust::system()), engine.log.clone()).unwrap());
+    assert!(matches!(open(&engine).await, Err(TunnelError::Failed(e)) if e.starts_with("Cannot reach 127.0.0.1:")));
+}
+
+#[tokio::test]
+async fn new_login_is_refused_or_needs_an_otp_once_the_gateway_changes() {
+    use crate::engine::{Credentials, Engine, LoginError, Waiting};
+    let (gw, mut engine) = dropped().await;
+    gw.require_otp();
+    let asked = std::sync::atomic::AtomicBool::new(false);
+    let credentials = Credentials { password: CP_PASSWORD.into(), otp: None };
+    // Soltar o `answer` encerra a espera do OTP na hora.
+    let r = engine.login(&credentials, &|w| asked.store(matches!(w, Waiting::Otp { .. }), std::sync::atomic::Ordering::SeqCst)).await;
+    assert!(asked.into_inner() && matches!(r, Err(LoginError::Failed(_))));
+    gw.refuse_password();
+    assert_eq!(engine_login(&mut engine).await, Err("Login failed: Wrong user name or password".to_string()));
+    assert_eq!(gw.logins(), 1);
 }

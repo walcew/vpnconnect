@@ -19,7 +19,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, Notify};
 
 use crate::browser_login;
-use crate::engine::{self, Credentials, LoginError, Tuning, Tunnel, Waiting};
+use crate::engine::{self, Credentials, LoginError, Tuning, Tunnel, TunnelError, Waiting};
 use crate::http;
 use crate::net::{Packets, Route, TunnelConfig};
 use crate::profile::{Auth, Profile};
@@ -389,33 +389,37 @@ impl engine::Engine for CheckPoint {
     }
 
     /// Abre o túnel SSL, apresenta a chave da sessão, lê a rede do `hello_reply` e pede as faixas
-    /// de rede com `ClientSettings`.
-    async fn open_tunnel(&self, login_started: DateTime<Utc>) -> Result<(TunnelConfig, Packets, Tunnel), String> {
-        let session = self.session.as_ref().ok_or("Not logged in")?;
-        let mut stream = tokio::time::timeout(STEP_TIMEOUT, self.tls.connect()).await.map_err(|_| "Tunnel connection timed out".to_string())??;
-        let gateway = stream.get_ref().0.peer_addr().map_err(|e| e.to_string())?.ip();
-        slim::write(&mut stream, &slim::control(&self.client_hello(&session.key)), STEP_TIMEOUT).await?;
+    /// de rede com `ClientSettings`. Só o `disconnect` em resposta ao `client_hello` é recusa da
+    /// autenticação (`Refused`).
+    async fn open_tunnel(&self, login_started: DateTime<Utc>) -> Result<(TunnelConfig, Packets, Tunnel), TunnelError> {
+        use TunnelError::Failed;
+        let session = self.session.as_ref().ok_or_else(|| Failed("Not logged in".into()))?;
+        let mut stream =
+            tokio::time::timeout(STEP_TIMEOUT, self.tls.connect()).await.map_err(|_| Failed("Tunnel connection timed out".into()))?.map_err(Failed)?;
+        let gateway = stream.get_ref().0.peer_addr().map_err(|e| Failed(e.to_string()))?.ip();
+        slim::write(&mut stream, &slim::control(&self.client_hello(&session.key)), STEP_TIMEOUT).await.map_err(Failed)?;
         let mut buf = Vec::new();
         let reply = tokio::time::timeout(STEP_TIMEOUT, slim::read_control(&mut stream, &mut buf))
             .await
-            .map_err(|_| "Tunnel hello timed out".to_string())??;
+            .map_err(|_| Failed("Tunnel hello timed out".into()))?
+            .map_err(Failed)?;
         match reply.name() {
             Some("hello_reply") => {}
-            Some("disconnect") => return Err(format!("Gateway refused the tunnel ({})", slim::disconnect_reason(&reply))),
-            other => return Err(format!("Unexpected tunnel answer {:?}", other)),
+            Some("disconnect") => return Err(TunnelError::Refused(format!("Gateway refused the tunnel ({})", slim::disconnect_reason(&reply)))),
+            other => return Err(Failed(format!("Unexpected tunnel answer {:?}", other))),
         }
-        let ip: Ipv4Addr = reply.text("OM:ipaddr").and_then(|v| v.parse().ok()).ok_or("The gateway assigned no tunnel address")?;
+        let ip: Ipv4Addr = reply.text("OM:ipaddr").and_then(|v| v.parse().ok()).ok_or_else(|| Failed("The gateway assigned no tunnel address".into()))?;
         // O gateway de validação não manda `range` no `hello_reply`: as faixas vêm do `ClientSettings`.
         // Se ele falhar sem `range` no hello, o túnel falha: sem rota ele pareceria conectado e não passaria nada.
         let mut ranges = range_list(reply.get("range"));
         match self.request("ClientSettings", &session.id, settings_request()).await {
             Ok(data) => ranges.extend(range_list(data.get("updated_policies:range:settings"))),
             Err(e) if !ranges.is_empty() => (self.log)(format!("using the hello_reply ranges only: {}", e)),
-            Err(e) => return Err(format!("Could not get the network ranges from the gateway: {}", e)),
+            Err(e) => return Err(Failed(format!("Could not get the network ranges from the gateway: {}", e))),
         }
-        let routes = range_routes(&ranges, &self.log)?;
+        let routes = range_routes(&ranges, &self.log).map_err(Failed)?;
         if routes.is_empty() {
-            return Err("The gateway announced no network ranges for the tunnel".into());
+            return Err(Failed("The gateway announced no network ranges for the tunnel".into()));
         }
         let auth_timeout = self.timeout_secs(&reply, "authentication", MAX_AUTH_TIMEOUT_SECS);
         let keepalive = self.timeout_secs(&reply, "keepalive", MAX_KEEPALIVE_SECS).map_or(DEFAULT_KEEPALIVE, Duration::from_secs);

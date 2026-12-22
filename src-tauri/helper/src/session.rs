@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::JoinSet;
 
 use crate::checkpoint::CheckPoint;
-use crate::engine::{Credentials, Engine, LoginError, Tuning, Tunnel, Waiting};
+use crate::engine::{Credentials, Engine, LoginError, Tuning, Tunnel, TunnelError, Waiting};
 use crate::fortinet::Fortinet;
 use crate::net::{self, Os, Packets};
 use crate::profile::{EngineKind, Profile};
@@ -469,7 +469,7 @@ impl Session {
         };
         let (mut config, packets, mut tunnel) = match opened {
             Ok(t) => t,
-            Err(e) => {
+            Err(TunnelError::Refused(e) | TunnelError::Failed(e)) => {
                 self.logout(engine, LOGOUT_TIMEOUT).await;
                 return End::Failed(e);
             }

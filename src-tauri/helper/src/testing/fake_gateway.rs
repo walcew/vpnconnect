@@ -4,7 +4,7 @@
 //! (LCP, IPCP e echo) e `logout`. Modos novos entram como campos em `GatewayOptions`.
 
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -94,6 +94,14 @@ struct Shared {
     echo_requests: AtomicUsize,
     /// `realm` de cada `logincheck` por senha, na ordem em que chegaram.
     realms: Mutex<Vec<String>>,
+    /// O `SVPNCOOKIE` que o login entrega e o túnel aceita; começa em `COOKIE`.
+    cookie: Mutex<String>,
+    /// Logins concluídos (cookie entregue), por senha ou SAML.
+    logins: AtomicUsize,
+    refuse_password: AtomicBool,
+    /// `require_otp` e `push` das opções, que `require_otp()` e `offer_push()` mudam com o gateway de pé.
+    require_otp: AtomicBool,
+    push: Mutex<Option<Push>>,
     close_tunnel: Notify,
     stop_reading: Notify,
     terminate: Notify,
@@ -124,6 +132,7 @@ impl FakeGateway {
 
         let (from_tx, from_rx) = mpsc::unbounded_channel();
         let (to_tx, to_rx) = mpsc::unbounded_channel();
+        let (require_otp, push) = (options.require_otp, options.push);
         let shared = Arc::new(Shared {
             options,
             sso_port,
@@ -131,6 +140,11 @@ impl FakeGateway {
             echo_replies: AtomicUsize::new(0),
             echo_requests: AtomicUsize::new(0),
             realms: Mutex::new(Vec::new()),
+            cookie: Mutex::new(COOKIE.to_string()),
+            logins: AtomicUsize::new(0),
+            refuse_password: AtomicBool::new(false),
+            require_otp: AtomicBool::new(require_otp),
+            push: Mutex::new(push),
             close_tunnel: Notify::new(),
             stop_reading: Notify::new(),
             terminate: Notify::new(),
@@ -188,6 +202,32 @@ impl FakeGateway {
         self.shared.realms.lock().unwrap().clone()
     }
 
+    /// Logins concluídos: cookie entregue pelo `logincheck` ou pelo SAML.
+    pub fn logins(&self) -> usize {
+        self.shared.logins.load(Ordering::SeqCst)
+    }
+
+    /// Invalida o cookie entregue até aqui: o `fortisslvpn_xml` com ele recebe 302, como o FortiGate
+    /// depois da queda do túnel, e o próximo login entrega um cookie novo.
+    pub fn expire_cookie(&self) {
+        self.shared.cookie.lock().unwrap().push_str("-renewed");
+    }
+
+    /// Daqui em diante o primeiro passo do login recusa a senha.
+    pub fn refuse_password(&self) {
+        self.shared.refuse_password.store(true, Ordering::SeqCst);
+    }
+
+    /// Daqui em diante o login pede o OTP, como `require_otp`.
+    pub fn require_otp(&self) {
+        self.shared.require_otp.store(true, Ordering::SeqCst);
+    }
+
+    /// Daqui em diante o login oferece push com esta resposta, como `push`.
+    pub fn offer_push(&self, push: Push) {
+        *self.shared.push.lock().unwrap() = Some(push);
+    }
+
     /// Fecha o TLS do túnel aberto (close_notify e FIN), como um gateway que encerra a conexão.
     pub fn close_tunnel(&self) {
         self.shared.close_tunnel.notify_one();
@@ -224,14 +264,16 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
     if header("user-agent").is_none() && !request_line.starts_with("GET /remote/sslvpn-tunnel ") {
         return;
     }
-    let has_cookie = header("cookie").as_deref() == Some(&format!("SVPNCOOKIE={}", COOKIE));
+    let cookie = shared.cookie.lock().unwrap().clone();
+    let has_cookie = header("cookie").as_deref() == Some(&format!("SVPNCOOKIE={}", cookie));
+    let (require_otp, push) = (shared.require_otp.load(Ordering::SeqCst), *shared.push.lock().unwrap());
 
     let response = if request_line.starts_with("POST /remote/logincheck ") {
         let form = parse_form(body);
         let field = |name: &str| form.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
-        let granted = http(&format!("Set-Cookie: SVPNCOOKIE={}; path=/; secure; httponly\r\n", COOKIE), "ret=1,redir=/remote/fortisslvpn_xml");
+        let granted = http(&format!("Set-Cookie: SVPNCOOKIE={}; path=/; secure; httponly\r\n", cookie), "ret=1,redir=/remote/fortisslvpn_xml");
         let denied = http("Set-Cookie: SVPNCOOKIE=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT\r\n", "ret=0,redir=/remote/login?&err=sslvpn_login_permission_denied");
-        let token_mode = shared.options.require_otp || shared.options.push.is_some();
+        let token_mode = require_otp || push.is_some();
         if field("username") == Some("") {
             // Passo comum depois do SAML: sem credencial, vale o cookie de sessão do `auth_id`.
             let ok = shared.options.saml_cookie_on_logincheck
@@ -249,14 +291,14 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
                 && field("ajax") == Some("1")
                 && field("credential").is_none();
             let approved = if field("code").is_some() {
-                shared.options.require_otp && field("code") == Some(OTP)
+                require_otp && field("code") == Some(OTP)
             } else if field("ftm_push") == Some("1") {
-                if matches!(shared.options.push, Some(Push::Silent)) {
+                if matches!(push, Some(Push::Silent)) {
                     let _ = stream.read(&mut [0u8; 1]).await; // segura a conexão até o cliente desistir
                     return;
                 }
                 tokio::time::sleep(PUSH_DELAY).await;
-                matches!(shared.options.push, Some(Push::Approve))
+                matches!(push, Some(Push::Approve))
             } else {
                 false
             };
@@ -267,11 +309,12 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
                 && field("credential") == Some(PASSWORD)
                 && field("just_logged_in") == Some("1")
                 && field("redir") == Some("/remote/index")
-                && field("ajax") == Some("1");
+                && field("ajax") == Some("1")
+                && !shared.refuse_password.load(Ordering::SeqCst);
             if !ok {
                 denied
             } else if token_mode {
-                let tokeninfo = if shared.options.push.is_some() { "ftm_push" } else { "" };
+                let tokeninfo = if push.is_some() { "ftm_push" } else { "" };
                 let fields: String = CHALLENGE
                     .iter()
                     .filter(|(k, _)| !(shared.options.incomplete_challenge && *k == "reqid"))
@@ -289,10 +332,12 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
         if shared.options.saml_cookie_on_logincheck {
             http(&format!("Set-Cookie: {}; path=/; secure; httponly\r\n", SAML_SESSION), "")
         } else {
-            http(&format!("Set-Cookie: SVPNCOOKIE={}; path=/; secure; httponly\r\n", COOKIE), "")
+            http(&format!("Set-Cookie: SVPNCOOKIE={}; path=/; secure; httponly\r\n", cookie), "")
         }
     } else if request_line.starts_with("GET /remote/fortisslvpn_xml ") && has_cookie && header("host").as_deref() == Some("sslvpn") {
         http("", &xml(&shared.options))
+    } else if request_line.starts_with("GET /remote/fortisslvpn_xml ") && header("host").as_deref() == Some("sslvpn") {
+        "HTTP/1.1 302 Found\r\nLocation: /remote/login\r\nContent-Length: 0\r\n\r\n".to_string()
     } else if request_line.starts_with("GET /remote/sslvpn-tunnel ") && has_cookie && header("host").as_deref() == Some("sslvpn") {
         return ppp_server(stream, shared).await;
     } else if request_line.starts_with("GET /remote/logout ") {
@@ -305,6 +350,10 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
     } else {
         "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_string()
     };
+    // Toda entrega do cookie válido (`logincheck` ou `saml/auth_id`) é um login concluído.
+    if response.contains(&format!("SVPNCOOKIE={};", cookie)) {
+        shared.logins.fetch_add(1, Ordering::SeqCst);
+    }
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.shutdown().await;
 }
