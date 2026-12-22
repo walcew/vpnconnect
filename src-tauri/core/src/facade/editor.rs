@@ -58,10 +58,7 @@ pub fn change_engine(draft: ProfileDraft, engine: Engine) -> ProfileDraft {
     ProfileDraft {
         engine,
         port: if untouched { engine.default_port().to_string() } else { draft.port },
-        auth_type: match engine {
-            Engine::Fortinet => AuthType::Password,
-            Engine::Checkpoint => AuthType::Saml,
-        },
+        auth_type: engine.default_auth_type(),
         ..draft
     }
 }
@@ -285,8 +282,6 @@ impl Editor {
         }
         if draft.auth_type != base.auth_type {
             p.auth_type = draft.auth_type.clone();
-            // O login no navegador não tem OTP.
-            p.otp_required &= p.auth_type == AuthType::Password;
         }
         p.trusted_certs.retain(|digest| !draft.removed_certs.contains(digest));
         // Um nome repetido de antes não impede de mudar o resto.

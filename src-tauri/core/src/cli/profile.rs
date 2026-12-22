@@ -27,9 +27,7 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
                 args::Engine::Fortinet => Engine::Fortinet,
                 args::Engine::Checkpoint => Engine::Checkpoint,
             };
-            // Sem --auth, o Check Point entra pelo IdP, como antes do login por senha existir.
-            let auth_type = if engine == Engine::Checkpoint { AuthType::Saml } else { AuthType::Password };
-            let mut p = VpnProfile { engine, port: engine.default_port(), auth_type, ..VpnProfile::default() };
+            let mut p = VpnProfile { engine, port: engine.default_port(), auth_type: engine.default_auth_type(), ..VpnProfile::default() };
             apply(&mut p, Some(name), Some(host), &fields)?;
             ensure_name_free(&store, &p)?;
             save(out, &store, p)?;
@@ -124,10 +122,6 @@ fn apply(p: &mut VpnProfile, name: Option<String>, host: Option<String>, f: &Fie
     }
     if f.otp_required || f.no_otp_required {
         p.otp_required = f.otp_required;
-    }
-    // O editor da GUI não oferece OTP para SAML.
-    if p.auth_type == AuthType::Saml {
-        p.otp_required = false;
     }
     if f.auto_trust || f.no_auto_trust {
         p.ignore_cert_errors = f.auto_trust;

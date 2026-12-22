@@ -30,6 +30,14 @@ impl Engine {
             Engine::Checkpoint => 443,
         }
     }
+
+    /// A forma de login de um Profile novo: o Check Point começa pelo IdP.
+    pub fn default_auth_type(self) -> AuthType {
+        match self {
+            Engine::Fortinet => AuthType::Password,
+            Engine::Checkpoint => AuthType::Saml,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -85,15 +93,15 @@ impl Default for VpnProfile {
 }
 
 impl VpnProfile {
-    /// A regra do Engine sobre o que o Profile guarda, comum à GUI e à CLI: o Check Point não tem
-    /// `otp_required` (o gateway pede o OTP no meio do login) e no SAML não tem usuário. Chamada em
-    /// `ProfileStore::save_profile`.
+    /// O que o Profile guarda para o Engine e a forma de login, comum à GUI e à CLI: o SAML não tem
+    /// `otp_required`, nem o Check Point (o gateway pede o OTP no meio do login), que no SAML também não
+    /// tem usuário. Chamada em `ProfileStore::validated`.
     pub fn normalize_for_engine(&mut self) {
-        if self.engine == Engine::Checkpoint {
-            self.otp_required = false;
-            if self.auth_type == AuthType::Saml {
-                self.username = None;
-            }
+        let browser = self.auth_type == AuthType::Saml;
+        let checkpoint = self.engine == Engine::Checkpoint;
+        self.otp_required &= !browser && !checkpoint;
+        if browser && checkpoint {
+            self.username = None;
         }
     }
 
@@ -352,7 +360,12 @@ mod tests {
         saml.normalize_for_engine();
         assert_eq!((saml.auth_type, saml.username, saml.otp_required), (AuthType::Saml, None, false));
 
-        // O Fortinet fica como está.
+        // Nenhum login no navegador tem OTP; no Fortinet o usuário fica, para a volta à senha.
+        let mut browser = VpnProfile { auth_type: AuthType::Saml, username: Some("alice".into()), otp_required: true, ..VpnProfile::default() };
+        browser.normalize_for_engine();
+        assert_eq!((browser.auth_type, browser.username.as_deref(), browser.otp_required), (AuthType::Saml, Some("alice"), false));
+
+        // O Fortinet por senha fica como está.
         let mut fortinet = VpnProfile { username: Some("alice".into()), otp_required: true, ..VpnProfile::default() };
         fortinet.normalize_for_engine();
         assert_eq!((fortinet.auth_type, fortinet.username.as_deref(), fortinet.otp_required), (AuthType::Password, Some("alice"), true));
