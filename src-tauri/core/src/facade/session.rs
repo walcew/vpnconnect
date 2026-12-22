@@ -1,5 +1,5 @@
 //! A Sessão como a janela a mostra: o que o Helper conta pelos eventos, que são a única fonte da
-//! verdade, mais o pedido desta janela que ele ainda não confirmou e a troca de um Profile para outro.
+//! verdade, mais o Connect desta janela que ainda não saiu e o pedido dela que o Helper não confirmou.
 
 use chrono::{DateTime, Utc};
 
@@ -9,8 +9,8 @@ use crate::models::{ConnectionState, VpnProfile};
 const HELPER_GONE: &str = "The Helper stopped responding, so the session ended.";
 
 pub(super) enum Status<'a> {
-    /// O destino de uma troca, à espera do fim da Sessão em outro Profile.
-    Switching,
+    /// O Connect que ainda não saiu para o Helper: espera a senha e, numa troca, o fim da Sessão.
+    Waiting,
     Connecting,
     WaitingSignIn,
     WaitingApproval,
@@ -24,17 +24,17 @@ pub(super) enum Status<'a> {
     Ended(&'a str),
 }
 
-/// O que a fachada tem de pedir ao Helper, ou ao Keychain, para o estado andar.
+/// O que a fachada tem de pedir para o estado andar.
 pub(super) enum Step {
-    /// Lê as credenciais do destino de uma troca, antes de mexer na Sessão.
+    /// Lê as credenciais, antes de mexer na Sessão.
     Prepare(u64, VpnProfile),
-    /// Sem credenciais, o `connect` as lê na hora.
-    Connect(u64, VpnProfile, Option<Credentials>),
-    Disconnect(u64),
+    Connect(u64, VpnProfile, Credentials),
+    /// O id do pedido e o Profile cuja Sessão ele encerra.
+    Disconnect(u64, String),
 }
 
-/// O Connect em outro Profile com Sessão: espera as credenciais dele e o fim da Sessão atual.
-struct Switch {
+/// Um Connect à espera das credenciais e, com Sessão em outro Profile (a troca), do fim dela.
+struct Attempt {
     /// O do pedido das credenciais.
     id: u64,
     to: VpnProfile,
@@ -56,7 +56,7 @@ pub(super) struct Session {
     /// Como terminou a última tentativa; vale até a próxima, em qualquer Profile.
     end: Option<EndReason>,
     disconnect_error: Option<DisconnectError>,
-    switch: Option<Switch>,
+    attempt: Option<Attempt>,
     /// O Profile de uma Sessão que o `disconnect` já encerrou, mas o canal de eventos ainda não: o que
     /// chegar dele é de antes do fim.
     leftover: Option<String>,
@@ -87,13 +87,14 @@ struct EndReason {
 
 impl Session {
     pub fn new() -> Self {
-        Self { helper: ConnectionState::Disconnected, pending: None, end: None, disconnect_error: None, switch: None, leftover: None, last_request: 0 }
+        Self { helper: ConnectionState::Disconnected, pending: None, end: None, disconnect_error: None, attempt: None, leftover: None, last_request: 0 }
     }
 
-    /// O estado de um Profile: destino da troca, dono da Sessão ou última tentativa; `None` nos outros.
+    /// O estado de um Profile: o do Connect que espera, o dono da Sessão ou a última tentativa; `None`
+    /// nos outros.
     pub fn status_of(&self, profile_id: &str) -> Option<Status<'_>> {
-        if self.switch_target().is_some_and(|to| to.id == profile_id) {
-            return Some(Status::Switching);
+        if self.waiting().is_some_and(|to| to.id == profile_id) {
+            return Some(Status::Waiting);
         }
         if let Some((_, status)) = self.live().filter(|(owner, _)| *owner == profile_id) {
             return Some(status);
@@ -125,77 +126,72 @@ impl Session {
         self.disconnect_error.as_ref()
     }
 
-    /// O destino da troca em curso.
-    pub fn switch_target(&self) -> Option<&VpnProfile> {
-        self.switch.as_ref().map(|s| &s.to)
+    /// O Profile do Connect que ainda não saiu.
+    pub fn waiting(&self) -> Option<&VpnProfile> {
+        self.attempt.as_ref().map(|a| &a.to)
     }
 
     /// Começa uma tentativa, ou a troca se a Sessão é de outro Profile; `None` se não há o que fazer:
-    /// o Profile já é o dono dela ou o destino da troca.
+    /// o Profile já é o dono dela ou já espera a vez.
     pub fn connect(&mut self, to: VpnProfile) -> Option<Step> {
-        if self.switch_target().is_some_and(|t| t.id == to.id) || self.live().is_some_and(|(owner, _)| owner == to.id) {
+        if self.waiting().is_some_and(|t| t.id == to.id) || self.live().is_some_and(|(owner, _)| owner == to.id) {
             return None;
         }
         self.end = None;
-        if self.live().is_none() {
-            self.switch = None;
-            return Some(self.send_connect(to, None));
-        }
         self.disconnect_error = None;
         self.last_request += 1;
         let id = self.last_request;
-        self.switch = Some(Switch { id, to: to.clone(), creds: None });
+        self.attempt = Some(Attempt { id, to: to.clone(), creds: None });
         Some(Step::Prepare(id, to))
     }
 
-    fn send_connect(&mut self, to: VpnProfile, creds: Option<Credentials>) -> Step {
-        // Os eventos da tentativa nova são do mesmo Profile: o fim que o canal perdeu não os esconde.
-        self.leftover.take_if(|id| *id == to.id);
-        let id = self.request(to.id.clone(), RequestKind::Connect { accepted: false });
-        Step::Connect(id, to, creds)
-    }
-
-    /// As credenciais do destino da troca, ou o que falta nelas, que a encerra sem tocar na Sessão.
-    pub fn on_prepared(&mut self, id: u64, result: Result<Credentials, String>) {
-        let Some(mut switch) = self.switch.take_if(|s| s.id == id) else { return };
+    /// As credenciais da tentativa `id`, ou o que falta nelas, que a encerra sem tocar na Sessão.
+    #[must_use]
+    pub fn on_prepared(&mut self, id: u64, result: Result<Credentials, String>) -> Option<Step> {
         match result {
-            Ok(creds) => {
-                switch.creds = Some(creds);
-                self.switch = Some(switch);
+            Ok(creds) => self.attempt.as_mut().filter(|a| a.id == id)?.creds = Some(creds),
+            Err(reason) => {
+                let profile_id = self.attempt.take_if(|a| a.id == id)?.to.id;
+                self.end = Some(EndReason { profile_id, reason, was_up: false });
             }
-            Err(reason) => self.end = Some(EndReason { profile_id: switch.to.id, reason, was_up: false }),
         }
+        self.advance()
     }
 
-    /// O passo seguinte da troca, com as credenciais já lidas: encerrar a Sessão atual e, sem ela,
+    /// O passo seguinte da tentativa, com as credenciais já lidas: encerrar a Sessão atual e, sem ela,
     /// conectar.
-    pub fn advance(&mut self) -> Option<Step> {
-        self.switch.as_ref()?.creds.as_ref()?;
+    fn advance(&mut self) -> Option<Step> {
+        self.attempt.as_ref()?.creds.as_ref()?;
         match self.live() {
             // O fim já foi pedido: é a resposta dele que traz de volta aqui.
             Some((_, Status::Disconnecting)) => None,
             Some((owner, _)) => {
                 let owner = owner.to_string();
-                Some(Step::Disconnect(self.request(owner, RequestKind::Disconnect)))
+                let id = self.request(owner.clone(), RequestKind::Disconnect);
+                Some(Step::Disconnect(id, owner))
             }
             None => {
-                let Switch { to, creds, .. } = self.switch.take()?;
+                let Attempt { to, creds, .. } = self.attempt.take()?;
                 self.end = None;
-                Some(self.send_connect(to, creds))
+                // Os eventos da tentativa nova são do mesmo Profile: o fim que o canal perdeu não os esconde.
+                self.leftover.take_if(|id| *id == to.id);
+                let id = self.request(to.id.clone(), RequestKind::Connect { accepted: false });
+                Some(Step::Connect(id, to, creds?))
             }
         }
     }
 
-    /// Desiste da troca para este Profile; `false` se não há uma.
-    pub fn cancel_switch(&mut self, profile_id: &str) -> bool {
-        self.switch.take_if(|s| s.to.id == profile_id).is_some()
+    /// Desiste do Connect que espera para este Profile; `false` se não há um.
+    pub fn cancel_waiting(&mut self, profile_id: &str) -> bool {
+        self.attempt.take_if(|a| a.to.id == profile_id).is_some()
     }
 
-    /// Encerra a Sessão ou o login em curso, e a troca junto; `None` sem nada a encerrar.
-    pub fn disconnect(&mut self) -> Option<u64> {
-        self.switch = None;
+    /// Encerra a Sessão ou o login em curso, e o Connect que espera junto; `None` sem nada a pedir.
+    pub fn disconnect(&mut self) -> Option<Step> {
+        self.attempt = None;
         let owner = self.live()?.0.to_string();
-        Some(self.request(owner, RequestKind::Disconnect))
+        let id = self.request(owner.clone(), RequestKind::Disconnect);
+        Some(Step::Disconnect(id, owner))
     }
 
     /// O id do `connect` que ainda não virou estado do Helper.
@@ -215,9 +211,17 @@ impl Session {
         self.last_request
     }
 
-    /// A resposta ao pedido `id`.
-    pub fn on_answer(&mut self, id: u64, result: Result<(), String>) {
-        let Some(p) = self.pending.take_if(|p| p.id == id) else { return };
+    /// A resposta ao pedido `id`. Uma tentativa que espera o fim anda aqui, mesmo que um evento já
+    /// tenha esquecido o pedido.
+    #[must_use]
+    pub fn on_answer(&mut self, id: u64, result: Result<(), String>) -> Option<Step> {
+        if let Some(p) = self.pending.take_if(|p| p.id == id) {
+            self.answered(p, result);
+        }
+        self.advance()
+    }
+
+    fn answered(&mut self, p: Pending, result: Result<(), String>) {
         match (p.kind, result) {
             // O estado da tentativa vem por evento: até lá, segue conectando.
             (RequestKind::Connect { .. }, Ok(())) => self.pending = Some(Pending { kind: RequestKind::Connect { accepted: true }, ..p }),
@@ -231,7 +235,7 @@ impl Session {
             }
             // A Sessão continua: a troca para aqui.
             (RequestKind::Disconnect, Err(reason)) => {
-                let asked_on = self.switch.take().map_or_else(|| p.profile_id.clone(), |s| s.to.id);
+                let asked_on = self.attempt.take().map_or_else(|| p.profile_id.clone(), |a| a.to.id);
                 self.disconnect_error = Some(DisconnectError { asked_on, owner: p.profile_id, reason });
             }
         }
@@ -269,22 +273,32 @@ impl Session {
         }
     }
 
+    /// O canal de eventos abriu: o que ele mandar já não é de antes de fim nenhum.
+    pub fn on_helper_opened(&mut self) {
+        self.leftover = None;
+    }
+
+    /// O estado é de uma Sessão que não é a do dono atual: outro cliente a abriu.
+    pub fn is_another(&self, state: &ConnectionState) -> bool {
+        state.profile_id().is_some_and(|id| !self.live().is_some_and(|(owner, _)| owner == id))
+    }
+
     /// O Helper sumiu, e com ele a Sessão ou o login.
     pub fn on_helper_gone(&mut self) {
-        self.leftover = None;
         self.settle(ConnectionState::Error { message: HELPER_GONE.into() });
     }
 
     fn settle(&mut self, state: ConnectionState) {
-        // A Sessão de um Profile que não é o dono atual foi aberta por outro cliente.
-        let another = state.profile_id().is_some_and(|id| !self.live().is_some_and(|(owner, _)| owner == id));
+        let another = self.is_another(&state);
         let before = std::mem::replace(&mut self.helper, state);
         if self.helper != before {
-            self.disconnect_error = None;
+            // O motivo de uma troca que parou é do destino dela: fica até a próxima ação ou Sessão.
+            self.disconnect_error.take_if(|e| e.asked_on == e.owner);
         }
         if another {
             self.end = None;
-            self.switch = None;
+            self.attempt = None;
+            self.disconnect_error = None;
         }
         if self.helper.profile_id().is_some() {
             // Durante um Disconnect, é o estado de antes do fim.

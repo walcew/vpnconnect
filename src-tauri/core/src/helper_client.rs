@@ -237,8 +237,9 @@ pub fn disconnect(path: &Path) -> Result<(), HelperError> {
     request(path, &json!({"v": 2, "cmd": "disconnect"})).map(|_| ())
 }
 
-/// Quanto [`end_session`] espera pelo `disconnected` depois de pedir o `disconnect`.
-const END_TIMEOUT: Duration = Duration::from_secs(30);
+/// Quanto [`end_session`] espera pelo `disconnected` depois de pedir o `disconnect`. Curto nos testes
+/// deste crate, que esperam o prazo vencer.
+const END_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 
 /// O estado final de um [`end_session`], como o Helper o mandou.
 pub enum SessionEnd {
@@ -249,11 +250,13 @@ pub enum SessionEnd {
     StillActive(String),
 }
 
-/// Encerra a Sessão conectada ou o login pendente, venha de onde vier, e espera o fim.
-pub fn end_session(path: &Path) -> Result<SessionEnd, HelperError> {
+/// Encerra a Sessão conectada ou o login pendente e espera o fim. Com `only`, só se for desse Profile:
+/// a de outro não é tocada e conta como não haver Sessão. Sem ele, venha de onde vier.
+pub fn end_session(path: &Path, only: Option<&str>) -> Result<SessionEnd, HelperError> {
     let mut channel = Channel::open(path)?;
     let current = channel.request(&status_request())?;
-    if current["state"] == "disconnected" {
+    let another = current["profile_id"].as_str().is_some_and(|id| only.is_some_and(|only| only != id));
+    if current["state"] == "disconnected" || another {
         return Ok(SessionEnd::NoSession(current));
     }
     // Lê tudo em ordem: se a Sessão acabou nesse meio tempo, o `disconnected` pode vir antes da resposta.
@@ -342,13 +345,14 @@ pub fn parse_frame(frame: &Value) -> Option<Incoming> {
 
 /// Uma conexão longa: pede `status` e repassa estados e logs até ela cair.
 /// `Err` só quando nem conectou.
-fn listen_once(path: &Path, on: &mut impl FnMut(Incoming)) -> Result<(), String> {
+fn listen_once(path: &Path, on: &mut impl FnMut(Watched)) -> Result<(), String> {
     let stream = open(path)?;
     send(&stream, &status_request())?;
+    on(Watched::Opened);
     for line in BufReader::new(&stream).lines() {
         let Ok(line) = line else { break };
         if let Some(incoming) = serde_json::from_str(&line).ok().as_ref().and_then(parse_frame) {
-            on(incoming);
+            on(Watched::Frame(incoming));
         }
     }
     Ok(())
@@ -357,22 +361,31 @@ fn listen_once(path: &Path, on: &mut impl FnMut(Incoming)) -> Result<(), String>
 /// Mantém a conexão de eventos aberta para sempre, reabrindo com espera
 /// crescente (1s a 15s) quando o Helper some.
 pub fn run_events(path: &Path, mut on: impl FnMut(Incoming)) {
-    watch(path, |incoming| {
-        if let Some(incoming) = incoming {
+    watch(path, |watched| {
+        if let Watched::Frame(incoming) = watched {
             on(incoming);
         }
     })
 }
 
-/// Como [`run_events`], e chama com `None` a cada tentativa de abrir que falha: não há Helper no ar,
-/// nem Sessão, que vive no processo dele. A queda que reabre logo não conta.
-pub fn watch(path: &Path, mut on: impl FnMut(Option<Incoming>)) {
+/// O que o canal de eventos de [`watch`] conta.
+pub enum Watched {
+    /// O canal abriu: o que vem a seguir é o estado de agora em diante.
+    Opened,
+    Frame(Incoming),
+    /// Uma tentativa de abrir falhou: não há Helper no ar, nem Sessão, que vive no processo dele.
+    Gone,
+}
+
+/// Como [`run_events`], e conta também quando o canal abre e quando não consegue abrir. A queda que
+/// reabre logo não passa por [`Watched::Gone`].
+pub fn watch(path: &Path, mut on: impl FnMut(Watched)) {
     let mut delay = RECONNECT_MIN;
     loop {
-        delay = match listen_once(path, &mut |incoming| on(Some(incoming))) {
+        delay = match listen_once(path, &mut on) {
             Ok(()) => RECONNECT_MIN,
             Err(e) => {
-                on(None);
+                on(Watched::Gone);
                 log::debug!("Helper event channel unavailable: {}", e);
                 next_delay(delay)
             }
@@ -540,7 +553,7 @@ mod tests {
             _ => vec![event(json!({"event": "state", "state": "disconnected"})), ok()],
         });
         let (tx, done) = mpsc::channel();
-        std::thread::spawn(move || tx.send(matches!(end_session(&path), Ok(SessionEnd::Ended(_)))));
+        std::thread::spawn(move || tx.send(matches!(end_session(&path, None), Ok(SessionEnd::Ended(_)))));
         assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true));
     }
 

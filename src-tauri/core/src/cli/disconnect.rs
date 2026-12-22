@@ -5,7 +5,7 @@ use super::{status, CliError, Out};
 use crate::helper_client::{self, SessionEnd};
 
 pub fn run(out: &Out) -> Result<(), CliError> {
-    match helper_client::end_session(&helper_client::socket_path())? {
+    match helper_client::end_session(&helper_client::socket_path(), None)? {
         SessionEnd::NoSession(state) => {
             eprintln!("No active session");
             status::print(out, state);

@@ -35,9 +35,11 @@ enum Action {
     Perform(Command),
     /// Um estado do canal de eventos do Helper.
     HelperState(ConnectionState),
+    /// O canal de eventos abriu.
+    HelperOpened,
     /// O canal não reabriu: não há Helper no ar.
     HelperGone,
-    /// As credenciais do destino de uma troca, lidas para o pedido `id`.
+    /// As credenciais de uma tentativa, lidas para o pedido `id`.
     Prepared { id: u64, result: Result<Credentials, String> },
     /// O fim do pedido `id` ao Helper.
     Answer { id: u64, result: Result<(), String> },
@@ -57,8 +59,8 @@ struct Home {
 /// Busca a senha de um Profile, pelo id.
 type PasswordLookup = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>;
 
-/// As ações voltam na hora: quem as aplica é a thread da fachada, dona do estado. O que bloqueia (o
-/// Keychain, o socket do Helper) roda em outras duas, que devolvem o resultado como ação.
+/// As ações voltam na hora: quem as aplica é a thread da fachada, dona do estado. O que bloqueia roda
+/// fora dela (o Keychain numa thread, o socket do Helper em outras duas) e devolve o resultado como ação.
 ///
 /// A casca cria uma só e fica com ela o tempo todo: as threads vivem até o processo sair, porque a
 /// que ouve o Helper não tem como ser interrompida.
@@ -138,7 +140,7 @@ struct State {
 impl State {
     fn new(home: Home, answers: Sender<Action>) -> Self {
         let mut state = Self {
-            helper: Requests::start(Requester { settings: home.settings, password: home.password, socket: home.socket }, answers),
+            helper: Requests::start(home.password, Requester { settings: home.settings, socket: home.socket }, answers),
             store: home.profiles,
             profiles: Ok(Vec::new()),
             selected_id: None,
@@ -162,9 +164,9 @@ impl State {
             Action::Reload => self.reload(),
             Action::Perform(Command::Connect { profile_id }) => self.connect(&profile_id),
             Action::Perform(Command::Disconnect) => self.disconnect(),
-            Action::Perform(Command::CancelSwitch { profile_id }) => {
-                // A troca pode já ter chegado ao connect entre o snapshot e o clique: o Cancel vale para ele.
-                if !self.session.cancel_switch(&profile_id) && self.session.live().is_some_and(|(owner, _)| owner == profile_id) {
+            Action::Perform(Command::CancelConnect { profile_id }) => {
+                // Com o Connect já no Helper, o Cancel é o Disconnect dele.
+                if !self.session.cancel_waiting(&profile_id) && self.session.live().is_some_and(|(owner, _)| owner == profile_id) {
                     self.disconnect();
                 }
             }
@@ -176,6 +178,10 @@ impl State {
                 if state.profile_id().is_some() {
                     self.cancel_unsent();
                 }
+                // Nem um `disconnect` na fila, pedido para a anterior, pode sair depois dela.
+                if self.session.is_another(&state) {
+                    self.helper.discard();
+                }
                 if let Some(id) = self.session.on_state(state) {
                     self.helper.status(id);
                 }
@@ -186,14 +192,15 @@ impl State {
                     self.selected_id = owner.filter(|id| self.has(id)).or(self.selected_id.take());
                 }
             }
+            Action::HelperOpened => self.session.on_helper_opened(),
             Action::HelperGone => self.session.on_helper_gone(),
             Action::Prepared { id, result } => {
-                self.session.on_prepared(id, result);
-                self.advance();
+                let step = self.session.on_prepared(id, result);
+                self.run(step);
             }
             Action::Answer { id, result } => {
-                self.session.on_answer(id, result);
-                self.advance();
+                let step = self.session.on_answer(id, result);
+                self.run(step);
             }
             Action::Status { id, state } => self.session.on_status(id, state),
         }
@@ -225,13 +232,7 @@ impl State {
         if self.cancel_unsent() {
             return;
         }
-        if let Some(id) = self.session.disconnect() {
-            self.helper.disconnect(id);
-        }
-    }
-
-    fn advance(&mut self) {
-        let step = self.session.advance();
+        let step = self.session.disconnect();
         self.run(step);
     }
 
@@ -239,7 +240,7 @@ impl State {
         match step {
             Some(Step::Prepare(id, profile)) => self.helper.prepare(id, profile),
             Some(Step::Connect(id, profile, creds)) => self.helper.connect(id, profile, creds),
-            Some(Step::Disconnect(id)) => self.helper.disconnect(id),
+            Some(Step::Disconnect(id, owner)) => self.helper.disconnect(id, owner),
             None => {}
         }
     }

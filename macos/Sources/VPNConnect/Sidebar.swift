@@ -16,8 +16,7 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        // A ação primária da lista: duplo clique, ou Return com o foco nela. O clique simples segue
-        // selecionando na hora. O menu de contexto fica vazio.
+        // É o caminho do sistema para a ação primária da lista no macOS 13.
         .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { ids in
             if let id = ids.first { onConnect(id) }
         }

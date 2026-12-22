@@ -73,8 +73,9 @@ pub enum Command {
     Connect { profile_id: String },
     /// Encerra a Sessão ou cancela o login em curso.
     Disconnect,
-    /// Desiste da troca para este Profile; a Sessão que já está terminando não volta.
-    CancelSwitch { profile_id: String },
+    /// Desiste do login deste Profile, tenha ou não saído para o Helper. Numa troca, a Sessão que já está
+    /// terminando não volta.
+    CancelConnect { profile_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -123,7 +124,7 @@ fn row(p: &VpnProfile, session: &Session) -> ProfileRow {
 
 fn row_status(status: &Status) -> Option<RowStatus> {
     let text = match status {
-        Status::Switching | Status::Connecting => "Connecting…",
+        Status::Waiting | Status::Connecting => "Connecting…",
         Status::WaitingSignIn => "Waiting for sign-in…",
         Status::WaitingApproval => "Waiting for approval…",
         Status::WaitingCode => "Waiting for code…",
@@ -141,7 +142,7 @@ fn tone(status: &Status) -> Tone {
         Status::Connected(_) => Tone::Connected,
         Status::Failed(_) => Tone::Failed,
         Status::Ended(_) => Tone::Off,
-        Status::Switching
+        Status::Waiting
         | Status::Connecting
         | Status::WaitingSignIn
         | Status::WaitingApproval
@@ -155,6 +156,11 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
     let button = |label: &str, command| PanelButton { label: label.into(), enabled: true, command };
     let connect = || button("Connect", Command::Connect { profile_id: p.id.clone() });
     let name_of = |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str());
+    // Um motivo não tira o aviso: o Connect daqui ainda encerra a Sessão de outro Profile.
+    let with_warning = |reason: String| match connect_warning(name_of, session) {
+        Some(warning) => format!("{reason}\n{warning}"),
+        None => reason,
+    };
     let (tone, title, mut subtitle, buttons) = match session.status_of(&p.id) {
         None => {
             let subtitle = connect_warning(name_of, session).unwrap_or_else(|| "Ready to connect.".into());
@@ -162,7 +168,7 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
         }
         Some(status) => {
             let (title, subtitle) = match &status {
-                Status::Switching => ("Connecting…", switching(p, name_of, session)),
+                Status::Waiting => ("Connecting…", waiting(p, name_of, session)),
                 Status::Connecting => ("Connecting…", format!("Signing in to {}", p.host)),
                 Status::WaitingSignIn => ("Waiting for sign-in", format!("Finish signing in to {} in your browser.", p.name)),
                 Status::WaitingApproval => ("Waiting for approval on your phone", format!("Approve the FortiToken push to sign in to {}.", p.name)),
@@ -170,20 +176,15 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
                 Status::Connected(since) => ("Connected", format!("Since {}", local_time(*since))),
                 Status::Reconnecting => ("Reconnecting…", format!("Bringing the session with {} back.", p.host)),
                 Status::Disconnecting => ("Disconnecting…", format!("Ending the session with {}", p.host)),
-                // Com Sessão em outro Profile, o Connect daqui ainda a encerra: o aviso continua.
-                Status::Failed(reason) => {
-                    let warning = connect_warning(name_of, session);
-                    ("Couldn’t connect", warning.map_or_else(|| reason.to_string(), |w| format!("{reason}\n{w}")))
-                }
+                Status::Failed(reason) => ("Couldn’t connect", with_warning(reason.to_string())),
                 Status::Ended(reason) => ("Not connected", reason.to_string()),
             };
             let buttons = match &status {
-                Status::Switching => vec![button("Cancel", Command::CancelSwitch { profile_id: p.id.clone() })],
                 Status::Connected(_) | Status::Reconnecting => vec![button("Disconnect", Command::Disconnect)],
                 Status::Disconnecting => vec![],
                 Status::Failed(_) | Status::Ended(_) => vec![connect()],
-                Status::Connecting | Status::WaitingSignIn | Status::WaitingApproval | Status::WaitingCode => {
-                    vec![button("Cancel", Command::Disconnect)]
+                Status::Waiting | Status::Connecting | Status::WaitingSignIn | Status::WaitingApproval | Status::WaitingCode => {
+                    vec![button("Cancel", Command::CancelConnect { profile_id: p.id.clone() })]
                 }
             };
             (tone(&status), title, subtitle, buttons)
@@ -193,14 +194,14 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
         subtitle = if e.owner == p.id {
             format!("Couldn’t disconnect: {}", e.reason)
         } else {
-            format!("Couldn’t disconnect {}: {}", name_of(&e.owner).unwrap_or("the other Profile"), e.reason)
+            with_warning(format!("Couldn’t disconnect {}: {}", name_of(&e.owner).unwrap_or("the other Profile"), e.reason))
         };
     }
     PanelHeader { tone, title: title.into(), subtitle, buttons }
 }
 
-/// O que o destino da troca espera.
-fn switching<'a>(p: &VpnProfile, name_of: impl Fn(&str) -> Option<&'a str>, session: &Session) -> String {
+/// O que o Connect que ainda não saiu espera.
+fn waiting<'a>(p: &VpnProfile, name_of: impl Fn(&str) -> Option<&'a str>, session: &Session) -> String {
     let Some((owner, status)) = session.live() else { return format!("Signing in to {}", p.host) };
     let owner = name_of(owner);
     if matches!(status, Status::Disconnecting) {
@@ -212,8 +213,14 @@ fn switching<'a>(p: &VpnProfile, name_of: impl Fn(&str) -> Option<&'a str>, sess
 
 /// O que o Connect de um Profile fará com o que está em curso em outro; `None` se não há nada.
 fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Session) -> Option<String> {
-    if let Some(target) = session.switch_target() {
-        return Some(format!("{} is about to connect. Connecting here replaces it.", target.name));
+    if let Some(to) = session.waiting() {
+        return Some(match session.live() {
+            Some((owner, _)) => {
+                let owner = name_of(owner).unwrap_or("the other Profile");
+                format!("{} will connect after {owner} disconnects. Connecting here replaces it.", to.name)
+            }
+            None => format!("{} is connecting. Connecting here cancels it first.", to.name),
+        });
     }
     let (owner, status) = session.live()?;
     let owner = name_of(owner).unwrap_or("Another Profile");
@@ -224,7 +231,7 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
         Status::Connecting | Status::WaitingSignIn | Status::WaitingApproval | Status::WaitingCode => {
             format!("{owner} is connecting. Connecting here cancels it first.")
         }
-        Status::Switching | Status::Failed(_) | Status::Ended(_) => return None,
+        Status::Waiting | Status::Failed(_) | Status::Ended(_) => return None,
     })
 }
 

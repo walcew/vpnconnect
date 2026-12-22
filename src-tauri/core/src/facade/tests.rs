@@ -411,7 +411,7 @@ fn a_login_cancelled_while_the_keychain_waits_ends_at_once_and_never_reaches_the
     let s = shell.next();
     assert_eq!((face(&s), status(&s, "alpha")), (("Not connected", Tone::Off, vec!["Connect"]), None));
 
-    // Os pedidos saem em ordem: quando o connect do mike chega, a vez do alpha já passou.
+    // As senhas são lidas em ordem: quando o connect do mike chega, a vez do alpha já passou.
     shell.facade.perform(Command::Connect { profile_id: "mike".into() });
     answer.send(()).unwrap();
     answer.send(()).unwrap();
@@ -653,7 +653,8 @@ fn a_refused_disconnect_stops_the_switch_and_shows_the_reason_where_connect_was_
     shell.until_title("Connected");
     select(&shell, "mike");
     shell.press("Connect");
-    let s = shell.until("the refusal", |s| header(s).subtitle == "Couldn’t disconnect alpha: Not now");
+    let refused = "Couldn’t disconnect alpha: Not now\nalpha is connected. Connecting here disconnects it first.";
+    let s = shell.until("the refusal", |s| header(s).subtitle == refused);
     assert_eq!(face(&s), ("Not connected", Tone::Off, vec!["Connect"]));
     assert_eq!((status(&s, "alpha"), status(&s, "mike")), (Some(("Connected", Tone::Connected)), None));
     assert_eq!(asked(&helper), ["disconnect"]);
@@ -719,7 +720,7 @@ fn connect_on_a_third_profile_replaces_the_target_of_the_switch() {
     shell.press("Connect");
     helper.wait_for("disconnect");
     let s = select(&shell, "zulu");
-    assert_eq!(header(&s).subtitle, "mike is about to connect. Connecting here replaces it.");
+    assert_eq!(header(&s).subtitle, "mike will connect after alpha disconnects. Connecting here replaces it.");
     shell.press("Connect");
     let s = shell.next();
     assert_eq!((status(&s, "mike"), status(&s, "zulu")), (None, Some(("Connecting…", Tone::Busy))));
@@ -774,17 +775,18 @@ fn the_session_is_kept_while_the_keychain_waits_and_cancel_leaves_it_alone() {
 }
 
 #[test]
-fn disconnect_during_a_switch_ends_the_session_and_drops_the_switch() {
+fn disconnect_reaches_the_helper_while_the_keychain_of_the_target_waits() {
     let (shell, helper, answer) = switching_with_a_slow_keychain();
     select(&shell, "alpha");
     shell.press("Disconnect");
     let s = shell.until_title("Disconnecting…");
     assert_eq!(status(&s, "mike"), None);
-    answer.send(()).unwrap();
+    // O Keychain do mike segue sem resposta.
     helper.wait_for("disconnect");
     helper.emit(idle());
     shell.until("the end", |s| status(s, "alpha").is_none());
     assert_eq!(asked(&helper), ["disconnect"]);
+    drop(answer);
 }
 
 #[test]
@@ -811,6 +813,21 @@ fn a_session_started_by_the_cli_during_a_switch_drops_it() {
     shell.press("Disconnect");
     helper.wait_for("disconnect");
     assert_eq!(asked(&helper), ["disconnect"]);
+}
+
+#[test]
+fn a_connect_waiting_for_the_keychain_holds_no_request_to_the_helper() {
+    let (shell, helper, answer) = with_slow_keychain(&["alpha", "mike"]);
+    helper.wait_for("status");
+    shell.press("Connect");
+    shell.until_title("Connecting…");
+    // A CLI conecta o mike, e o Disconnect dele sai com o Keychain do alpha ainda sem resposta.
+    helper.emit(connected("mike"));
+    shell.until("the other session", |s| status(s, "mike").is_some());
+    select(&shell, "mike");
+    shell.press("Disconnect");
+    helper.wait_for("disconnect");
+    drop(answer);
 }
 
 #[test]
@@ -888,6 +905,136 @@ fn what_the_event_channel_still_had_from_before_the_end_does_not_touch_the_new_l
     shell.until("the next session", |s| status(s, "alpha") == Some(("Connected", Tone::Connected)));
 }
 
+/// O `disconnect` na fila atrás de um `connect` que o Helper ainda não respondeu: a Sessão acaba por
+/// fora e outra começa antes de ele sair.
+#[test]
+fn a_disconnect_still_queued_never_ends_the_session_that_came_after() {
+    for next in ["alpha", "mike"] {
+        let dir = home(&[browser("alpha"), browser("mike")]);
+        let (release, held) = mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), move |r| match r["cmd"].as_str() {
+            Some("connect") => {
+                let _ = held.lock().unwrap().recv();
+                vec![response(json!({}))]
+            }
+            Some("disconnect") => vec![change_to(idle()), response(json!({}))],
+            _ => vec![current_state()],
+        });
+        let shell = Shell::open_in(dir);
+        shell.next();
+        helper.wait_for("status");
+        shell.press("Connect");
+        helper.wait_for("connect");
+        shell.until_title("Connecting…");
+        shell.press("Cancel");
+        shell.until_title("Disconnecting…");
+        helper.emit(idle());
+        shell.until_title("Not connected");
+        helper.emit(connected(next));
+        shell.until("the next session", |s| status(s, next) == Some(("Connected", Tone::Connected)));
+        release.send(()).unwrap();
+        // Um `disconnect` que saísse derrubaria a Sessão nova: espera, com prazo, o snapshot disso.
+        let after = shell.snapshots.recv_timeout(Duration::from_millis(500));
+        assert!(after.is_err(), "{next}: {after:#?}");
+        assert_eq!(asked(&helper), ["connect"], "{next}");
+    }
+}
+
+#[test]
+fn a_disconnect_that_finds_the_session_of_another_profile_leaves_it_alone() {
+    let dir = home(&[browser("alpha"), browser("mike")]);
+    let (release, held) = mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let armed = hold.clone();
+    let helper = FakeHelper::start(&dir.join("helper.sock"), connected("alpha"), move |r| {
+        if r["cmd"] == "status" && armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = held.lock().unwrap().recv();
+        }
+        vec![current_state()]
+    });
+    let shell = Shell::open_in(dir);
+    shell.until_title("Connected");
+    hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    shell.press("Disconnect");
+    wait_for_requests(&helper, "status", 2);
+    helper.emit(connected("mike"));
+    release.send(()).unwrap();
+    shell.until("the other session", |s| status(s, "mike") == Some(("Connected", Tone::Connected)));
+    assert!(!asked(&helper).contains(&"disconnect".to_string()), "{:?}", asked(&helper));
+}
+
+#[test]
+fn a_session_reopened_before_the_channel_did_is_shown() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+    shell.until_title("Connected");
+    // O Helper reinicia: o canal de eventos só reabre daqui a um segundo.
+    helper.drop_connections();
+    helper.emit(idle());
+    shell.press("Disconnect");
+    shell.until_title("Not connected");
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+}
+
+/// Uma troca de alpha para mike em que o Helper fecha a conexão no meio do `disconnect`.
+fn switching_with_a_dying_helper() -> (Shell, FakeHelper) {
+    let dir = home(&[browser("alpha"), browser("mike")]);
+    let helper = FakeHelper::start(&dir.join("helper.sock"), connected("alpha"), |r| match r["cmd"].as_str() {
+        Some("disconnect") => vec![vpnconnect_fake_helper::hang_up()],
+        _ => vec![current_state()],
+    });
+    let shell = Shell::open_in(dir);
+    shell.until_title("Connected");
+    select(&shell, "mike");
+    shell.press("Connect");
+    shell.until("the failure", |s| header(s).subtitle.starts_with("Couldn’t disconnect alpha: Helper closed the connection"));
+    (shell, helper)
+}
+
+#[test]
+fn the_reason_of_a_switch_stays_after_the_helper_comes_back() {
+    let (shell, helper) = switching_with_a_dying_helper();
+    write(&shell.dir, &[browser("alpha"), browser("mike"), browser("zulu")]);
+    helper.emit(idle());
+    helper.drop_connections();
+    let s = shell.until("the new Helper", |s| s.profiles.len() == 3 && status(s, "alpha").is_none());
+    assert_eq!(header(&s).subtitle, "Couldn’t disconnect alpha: Helper closed the connection");
+    assert_eq!(asked(&helper), ["disconnect"]);
+
+    // A próxima ação o leva.
+    shell.press("Connect");
+    helper.wait_for("connect");
+    shell.until("the next attempt", |s| header(s).subtitle == "Signing in to mike.example");
+}
+
+#[test]
+fn a_helper_that_dies_during_a_switch_ends_both() {
+    let (shell, helper) = switching_with_a_dying_helper();
+    // Sem o socket, a reabertura do canal falha.
+    std::fs::remove_file(shell.dir.join("helper.sock")).unwrap();
+    helper.drop_connections();
+    let s = shell.until("the Helper gone", |s| status(s, "alpha").is_none());
+    assert_eq!(status(&s, "mike"), None);
+    assert_eq!(header(&s).subtitle, "Couldn’t disconnect alpha: Helper closed the connection");
+    let s = select(&shell, "alpha");
+    assert_eq!(header(&s).subtitle, "The Helper stopped responding, so the session ended.");
+    assert_eq!(asked(&helper), ["disconnect"]);
+}
+
+#[test]
+fn a_disconnect_that_times_out_stops_the_switch() {
+    // O Helper aceita o `disconnect` e a Sessão continua; nos testes o prazo do fim é curto.
+    let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], connected("alpha"));
+    shell.until_title("Connected");
+    select(&shell, "mike");
+    shell.press("Connect");
+    let s = shell.until("the timeout", |s| header(s).subtitle.starts_with("Couldn’t disconnect alpha: The session is still"));
+    assert_eq!((status(&s, "alpha"), status(&s, "mike")), (Some(("Connected", Tone::Connected)), None));
+    assert_eq!(asked(&helper), ["disconnect"]);
+}
+
 #[test]
 fn an_end_the_event_channel_lost_does_not_hide_the_next_login_of_the_same_profile() {
     let (shell, helper, release) = with_private_end(&[browser("alpha")]);
@@ -915,7 +1062,8 @@ fn the_session_of_a_profile_that_is_not_in_the_list_can_be_switched_from() {
     let (shell, _helper) = with_refusing_helper(&[browser("alpha")], "ghost");
     shell.until("the session", |s| header(s).subtitle != "Ready to connect.");
     shell.press("Connect");
-    shell.until("the refusal", |s| header(s).subtitle == "Couldn’t disconnect the other Profile: Not now");
+    let refused = "Couldn’t disconnect the other Profile: Not now\nAnother Profile is connected. Connecting here disconnects it first.";
+    shell.until("the refusal", |s| header(s).subtitle == refused);
 }
 
 #[test]
