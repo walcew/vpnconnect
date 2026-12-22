@@ -33,6 +33,7 @@ enum HelperRequest {
     Connect(Box<VpnProfile>, Credentials, Option<String>),
     /// Encerra a Sessão deste Profile, e só a dele.
     Disconnect(String),
+    Code(String),
     Status,
 }
 
@@ -70,6 +71,7 @@ impl Requests {
                         let result = if take(&taken, id) { requester.disconnect(&owner) } else { Ok(()) };
                         Action::Answer { id, result }
                     }
+                    HelperRequest::Code(code) => Action::CodeSent { id, result: requester.send_code(&code) },
                     HelperRequest::Status => Action::Status { id, state: requester.status() },
                 };
                 let _ = answers.send(answer);
@@ -100,6 +102,10 @@ impl Requests {
     pub fn disconnect(&self, id: u64, owner: String) {
         self.unsent.store(id, SeqCst);
         self.push(id, HelperRequest::Disconnect(owner));
+    }
+
+    pub fn send_code(&self, id: u64, code: String) {
+        self.push(id, HelperRequest::Code(code));
     }
 
     /// Pergunta o estado atual, para a tentativa do pedido `id`.
@@ -140,6 +146,10 @@ impl Requester {
         }
         let otp = profile.otp_to_send(otp);
         Ok(helper_client::connect(&self.socket, profile, creds, otp, &dns_fallback, settings.auto_reconnect)?)
+    }
+
+    fn send_code(&self, code: &str) -> Result<(), String> {
+        Ok(helper_client::send_otp(&self.socket, code)?)
     }
 
     fn disconnect(&self, owner: &str) -> Result<(), String> {

@@ -207,7 +207,7 @@ pub(super) fn snapshot(
         title: selected.map_or("VPN Connect", |p| &p.name).into(),
         sidebar_title: "Profiles".into(),
         profiles: list.iter().map(|p| row(p, session)).collect(),
-        request: session.asking().map(login_request),
+        request: session.asking().map(|asking| login_request(asking, list)),
         selected_id: selected.map(|p| p.id.clone()),
         panel: match (selected, profiles) {
             (Some(p), _) => {
@@ -223,18 +223,21 @@ pub(super) fn snapshot(
     }
 }
 
-fn login_request(asking: Asking) -> LoginRequest {
-    let Asking::Otp(id, to) = asking;
-    let code = LoginInput::Code { label: "Code".into(), placeholder: "123456".into() };
-    LoginRequest {
-        id,
-        title: "One-time password".into(),
-        message: format!("Enter the code from your authenticator app to connect to {}.", to.name),
-        error: None,
-        input: code,
-        cancel: "Cancel".into(),
-        confirm: "Connect".into(),
-    }
+fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {
+    let id = asking.id();
+    let code = || LoginInput::Code { label: "Code".into(), placeholder: "123456".into() };
+    let (title, message, error, input, confirm) = match asking {
+        Asking::Otp(_, to) => {
+            let message = format!("Enter the code from your authenticator app to connect to {}.", to.name);
+            ("One-time password", message, None, code(), "Connect")
+        }
+        Asking::Code { profile_id, prompt, error, .. } => {
+            let name = profiles.iter().find(|p| p.id == profile_id).map_or("this Profile", |p| &p.name);
+            let message = format!("Signing in to {name}.\n{prompt}");
+            ("Enter the code from the gateway", message, error.map(str::to_string), code(), "Continue")
+        }
+    };
+    LoginRequest { id, title: title.into(), message, error, input, cancel: "Cancel".into(), confirm: confirm.into() }
 }
 
 fn row(p: &VpnProfile, session: &Session) -> ProfileRow {
@@ -312,7 +315,11 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
                     ("Waiting for sign-in", subtitle)
                 }
                 Status::WaitingApproval => ("Waiting for approval on your phone", format!("Approve the FortiToken push to sign in to {}.", p.name)),
-                Status::WaitingCode => ("Connecting…", format!("{} is waiting for a code.", p.host)),
+                Status::WaitingCode => {
+                    let waiting = format!("{} is waiting for a code.", p.host);
+                    let elsewhere = || format!("{waiting} Enter it where this login was started.");
+                    ("Connecting…", if session.is_own(&p.id) { waiting } else { elsewhere() })
+                }
                 Status::Connected(up) => {
                     let since = TimeText::Since { at: up.since.timestamp() };
                     subtitle_time = Some(since);

@@ -43,6 +43,8 @@ pub(super) enum Step {
     Connect(u64, VpnProfile, Credentials, Option<String>),
     /// O id do pedido e o Profile cuja Sessão ele encerra.
     Disconnect(u64, String),
+    /// O id do pedido e o código que a pessoa digitou para o gateway.
+    SendCode(u64, String),
 }
 
 /// Um Connect à espera das credenciais e, com Sessão em outro Profile (a troca), do fim dela.
@@ -62,15 +64,26 @@ impl Attempt {
     }
 }
 
+/// O código que o gateway espera: existe enquanto o Helper está em `waiting-otp`.
+struct CodeAsk {
+    id: u64,
+    /// A resposta saiu: o pedido não aparece mais.
+    sent: bool,
+    /// Por que a resposta anterior não saiu.
+    error: Option<String>,
+}
+
 /// O que um login pede à pessoa agora, com o id que a resposta devolve.
 pub(super) enum Asking<'a> {
     Otp(u64, &'a VpnProfile),
+    Code { id: u64, profile_id: &'a str, prompt: &'a str, error: Option<&'a str> },
 }
 
 impl Asking<'_> {
     pub fn id(&self) -> u64 {
-        let Self::Otp(id, _) = self;
-        *id
+        match self {
+            Self::Otp(id, _) | Self::Code { id, .. } => *id,
+        }
     }
 }
 
@@ -91,6 +104,7 @@ pub(super) struct Session {
     disconnect_error: Option<DisconnectError>,
     attempt: Option<Attempt>,
     own: Option<OwnLogin>,
+    code: Option<CodeAsk>,
     /// O Profile de uma Sessão que o `disconnect` já encerrou, mas o canal de eventos ainda não: o que
     /// chegar dele é de antes do fim.
     leftover: Option<String>,
@@ -148,7 +162,7 @@ struct EndReason {
 
 impl Session {
     pub fn new() -> Self {
-        Self { helper: ConnectionState::Disconnected, pending: None, end: None, disconnect_error: None, attempt: None, own: None, leftover: None, up: false, last_request: 0 }
+        Self { helper: ConnectionState::Disconnected, pending: None, end: None, disconnect_error: None, attempt: None, own: None, code: None, leftover: None, up: false, last_request: 0 }
     }
 
     /// O estado de um Profile: o do Connect que espera, o dono da Sessão ou a última tentativa; `None`
@@ -232,23 +246,65 @@ impl Session {
         self.advance()
     }
 
-    /// O pedido pendente; um por vez.
+    /// O pedido pendente; um por vez. O OTP de uma troca vem primeiro, porque é a última ação da pessoa.
     pub fn asking(&self) -> Option<Asking<'_>> {
-        let attempt = self.attempt.as_ref().filter(|a| a.asks_otp())?;
-        Some(Asking::Otp(attempt.id, &attempt.to))
+        if let Some(attempt) = self.attempt.as_ref().filter(|a| a.asks_otp()) {
+            return Some(Asking::Otp(attempt.id, &attempt.to));
+        }
+        let code = self.code.as_ref().filter(|c| !c.sent)?;
+        let ConnectionState::WaitingOtp { profile_id, prompt } = &self.helper else { return None };
+        // O código de um login de outro cliente fica com ele: a CLI já o pede no terminal.
+        self.is_own(profile_id).then(|| Asking::Code { id: code.id, profile_id, prompt, error: code.error.as_deref() })
+    }
+
+    /// O login em curso deste Profile é o que esta janela pediu.
+    pub fn is_own(&self, profile_id: &str) -> bool {
+        self.own.as_ref().is_some_and(|own| own.profile_id == profile_id)
     }
 
     /// A resposta ao pedido `id`, já conferida; a de um pedido que passou não faz nada.
     #[must_use]
     pub fn submit_code(&mut self, id: u64, code: String) -> Option<Step> {
-        self.attempt.as_mut().filter(|a| a.id == id && a.asks_otp())?.otp = Some(code);
-        self.advance()
+        match self.asking().filter(|a| a.id() == id)? {
+            Asking::Otp(..) => {
+                self.attempt.as_mut()?.otp = Some(code);
+                self.advance()
+            }
+            Asking::Code { .. } => {
+                self.code.as_mut()?.sent = true;
+                Some(Step::SendCode(id, code))
+            }
+        }
     }
 
     /// Desiste do pedido `id` e do login dele. No OTP, a Sessão atual não é tocada.
-    pub fn cancel_request(&mut self, id: u64) {
-        if self.asking().is_some_and(|a| a.id() == id) {
-            self.attempt = None;
+    #[must_use]
+    pub fn cancel_request(&mut self, id: u64) -> Option<Step> {
+        match self.asking().filter(|a| a.id() == id)? {
+            Asking::Otp(..) => {
+                self.attempt = None;
+                None
+            }
+            Asking::Code { .. } => self.disconnect(),
+        }
+    }
+
+    /// O fim do envio do código do pedido `id`.
+    pub fn on_code_sent(&mut self, id: u64, result: Result<(), String>) {
+        let Some(code) = self.code.as_mut().filter(|c| c.id == id) else { return };
+        match result {
+            // O Helper saiu de `waiting-otp` antes de responder. Valendo já aqui, o próximo `waiting-otp`
+            // é outro código, mesmo que o canal perca o que veio no meio.
+            Ok(()) => {
+                if let ConnectionState::WaitingOtp { profile_id, .. } = &self.helper {
+                    self.helper = ConnectionState::Connecting { profile_id: profile_id.clone(), resuming: false };
+                }
+                self.code = None;
+            }
+            Err(e) => {
+                self.last_request += 1;
+                *code = CodeAsk { id: self.last_request, sent: false, error: Some(format!("Couldn’t send the code: {e}")) };
+            }
         }
     }
 
@@ -401,6 +457,15 @@ impl Session {
     fn settle(&mut self, state: ConnectionState) {
         let another = self.is_another(&state);
         let before = std::mem::replace(&mut self.helper, state);
+        // O mesmo `waiting-otp` de novo é o canal reaberto: o pedido segue como está.
+        match &self.helper {
+            ConnectionState::WaitingOtp { .. } if self.helper == before => {}
+            ConnectionState::WaitingOtp { .. } => {
+                self.last_request += 1;
+                self.code = Some(CodeAsk { id: self.last_request, sent: false, error: None });
+            }
+            _ => self.code = None,
+        }
         if self.helper != before {
             // O motivo de uma troca que parou é do destino dela: fica até a próxima ação ou Sessão.
             self.disconnect_error.take_if(|e| e.asked_on == e.owner);

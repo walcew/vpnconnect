@@ -1998,3 +1998,137 @@ fn the_code_rule_is_the_one_of_the_helper() {
     assert_eq!(check("12\u{e9}"), (false, true));
     assert_eq!(check(&"1".repeat(257)), (false, true));
 }
+
+fn waiting_otp(id: &str, prompt: &str) -> Value {
+    json!({"state": "waiting-otp", "profile_id": id, "prompt": prompt})
+}
+
+const PROMPT: &str = "Enter the code sent to j***@example.com";
+
+/// A janela conecta o `alpha`, de navegador, e o gateway pede o código. O Helper responde ao `otp` com
+/// `answer`.
+fn asked_for_a_code(answer: Vec<Value>) -> (Shell, FakeHelper) {
+    let dir = home(&[browser("alpha"), browser("mike")]);
+    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), move |r| match r["cmd"].as_str() {
+        Some("connect") => vec![change_to(connecting("alpha")), response(json!({}))],
+        Some("otp") => answer.clone(),
+        _ => vec![current_state()],
+    });
+    let shell = Shell::open_in(dir);
+    shell.next();
+    helper.wait_for("status");
+    shell.press("Connect");
+    helper.wait_for("connect");
+    helper.emit(waiting_otp("alpha", PROMPT));
+    (shell, helper)
+}
+
+/// Como o Helper real: ao aceitar o código, volta a `connecting` antes de responder.
+fn accepts_the_code() -> Vec<Value> {
+    vec![change_to(connecting("alpha")), response(json!({}))]
+}
+
+fn codes(helper: &FakeHelper) -> Vec<String> {
+    let requests = helper.requests();
+    requests.iter().filter(|r| r["cmd"] == "otp").map(|r| r["otp"].as_str().unwrap().into()).collect()
+}
+
+#[test]
+fn the_code_the_gateway_asks_for_goes_to_the_helper() {
+    let (shell, helper) = asked_for_a_code(accepts_the_code());
+    let s = shell.until("a request", |s| s.request.is_some());
+    assert_eq!(status(&s, "alpha"), Some(("Waiting for code…", Tone::Busy)));
+    assert_eq!(header(&s).subtitle, "alpha.example is waiting for a code.");
+    let request = s.request.unwrap();
+    assert_eq!(
+        (request.title.as_str(), request.message.as_str(), request.cancel.as_str(), request.confirm.as_str()),
+        ("Enter the code from the gateway", format!("Signing in to alpha.\n{PROMPT}").as_str(), "Cancel", "Continue")
+    );
+
+    // O canal que reabre com o mesmo estado mantém o pedido.
+    write(&shell.dir, &[browser("alpha")]);
+    helper.drop_connections();
+    let s = shell.until("the reread", |s| s.profiles.len() == 1);
+    assert_eq!(s.request.map(|r| r.id), Some(request.id));
+
+    shell.facade.submit_code(request.id, " 9876 ".into());
+    assert_eq!(shell.next().request, None);
+    wait_for_requests(&helper, "otp", 1);
+    assert_eq!(codes(&helper), ["9876"]);
+    // Respondido, não volta quando o canal reabre; a resposta repetida não sai de novo.
+    shell.facade.submit_code(request.id, "9876".into());
+    write(&shell.dir, &[browser("alpha"), browser("mike")]);
+    helper.drop_connections();
+    let s = shell.until("the reread", |s| s.profiles.len() == 2);
+    assert_eq!((s.request, codes(&helper).len()), (None, 1));
+}
+
+#[test]
+fn a_second_code_of_the_same_login_opens_a_new_request() {
+    let (shell, helper) = asked_for_a_code(accepts_the_code());
+    let first = shell.until_request().id;
+    shell.facade.submit_code(first, "0000".into());
+    wait_for_requests(&helper, "otp", 1);
+    helper.emit(waiting_otp("alpha", PROMPT));
+    let second = shell.until_request().id;
+    assert_ne!(first, second);
+}
+
+#[test]
+fn a_second_code_is_asked_even_if_the_channel_lost_what_came_between() {
+    // O Helper aceita o código, e o `connecting` não chega à janela.
+    let (shell, helper) = asked_for_a_code(vec![response(json!({}))]);
+    let first = shell.until_request().id;
+    shell.facade.submit_code(first, "0000".into());
+    // A resposta aceita tira o painel da espera do código.
+    shell.until("the answer", |s| status(s, "alpha") == Some(("Connecting…", Tone::Busy)));
+    helper.emit(waiting_otp("alpha", PROMPT));
+    assert_ne!(shell.until_request().id, first);
+}
+
+#[test]
+fn a_code_the_helper_did_not_take_is_asked_again_with_the_reason() {
+    let (shell, helper) = asked_for_a_code(vec![refusal("Not now")]);
+    let first = shell.until_request().id;
+    shell.facade.submit_code(first, "0000".into());
+    let again = shell.until("the error", |s| s.request.as_ref().is_some_and(|r| r.error.is_some())).request.unwrap();
+    assert_eq!(again.error.as_deref(), Some("Couldn’t send the code: Not now"));
+    assert_ne!(again.id, first);
+    assert_eq!(codes(&helper), ["0000"]);
+}
+
+#[test]
+fn cancel_on_the_code_cancels_the_login() {
+    let (shell, helper) = asked_for_a_code(accepts_the_code());
+    let request = shell.until_request();
+    shell.facade.cancel_request(request.id);
+    assert_eq!(shell.next().request, None);
+    wait_for_requests(&helper, "disconnect", 1);
+    assert!(codes(&helper).is_empty());
+}
+
+#[test]
+fn the_code_request_ends_with_the_login_or_with_an_answer_from_elsewhere() {
+    // A CLI respondeu (`vpnconnect otp`), o login falhou, outra Sessão começou.
+    for state in [connecting("alpha"), failed("Login failed: wrong code"), connected("alpha"), waiting_otp("mike", "Code?")] {
+        let (shell, helper) = asked_for_a_code(accepts_the_code());
+        shell.until_request();
+        helper.emit(state);
+        assert_eq!(shell.next().request, None);
+    }
+
+    let (shell, helper) = asked_for_a_code(accepts_the_code());
+    shell.until_request();
+    std::fs::remove_file(shell.dir.join("helper.sock")).unwrap();
+    helper.drop_connections();
+    assert_eq!(shell.next().request, None);
+}
+
+#[test]
+fn the_code_of_a_login_started_elsewhere_is_left_to_where_it_started() {
+    let (shell, _helper) = Shell::with_helper(&[browser("alpha")], waiting_otp("alpha", PROMPT));
+    let s = shell.until_title("Connecting…");
+    assert_eq!((&s.request, status(&s, "alpha")), (&None, Some(("Waiting for code…", Tone::Busy))));
+    assert_eq!(header(&s).subtitle, "alpha.example is waiting for a code. Enter it where this login was started.");
+    assert_eq!(face(&s).2, ["Cancel"]);
+}

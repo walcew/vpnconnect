@@ -46,6 +46,8 @@ enum Action {
     /// A resposta ao pedido `id` com o que a pessoa digitou.
     SubmitCode(u64, String),
     CancelRequest(u64),
+    /// O fim do envio do código do pedido `id`.
+    CodeSent { id: u64, result: Result<(), String> },
     /// Um estado do canal de eventos do Helper.
     HelperState(ConnectionState),
     /// O canal de eventos abriu.
@@ -265,7 +267,11 @@ impl State {
                     self.run(step);
                 }
             }
-            Action::CancelRequest(id) => self.session.cancel_request(id),
+            Action::CancelRequest(id) => {
+                let step = self.session.cancel_request(id);
+                self.run(step);
+            }
+            Action::CodeSent { id, result } => self.session.on_code_sent(id, result),
             Action::HelperState(state) => {
                 if self.session.is_leftover(&state) {
                     return;
@@ -370,6 +376,7 @@ impl State {
             Some(Step::Prepare(id, profile)) => self.helper.prepare(id, profile),
             Some(Step::Connect(id, profile, creds, otp)) => self.helper.connect(id, profile, creds, otp),
             Some(Step::Disconnect(id, owner)) => self.helper.disconnect(id, owner),
+            Some(Step::SendCode(id, code)) => self.helper.send_code(id, code),
             None => {}
         }
     }
