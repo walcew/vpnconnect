@@ -12,6 +12,10 @@ _Avoid_: Connection, account, server
 O daemon privilegiado que roda como root. É o dono da sessão: hospeda o Engine, cria o túnel, aplica rotas e DNS e desfaz tudo quando a sessão termina. A GUI e a CLI `vpnconnect` são clientes iguais do socket dele.
 _Avoid_: Daemon, service, agent
 
+**Sessão**:
+A conexão viva de um Profile com o seu gateway, do login até o Disconnect, a expiração ou a queda do túnel. Existe no máximo uma por vez, e o Helper é o dono dela. Na GUI e na CLI, _session_.
+_Avoid_: Conexão, connection, túnel (o túnel é só a parte de rede da sessão)
+
 **Engine**:
 A implementação de um protocolo de VPN dentro do Helper: faz o login e o túnel e entrega a configuração à camada de rede. Existem dois: o Fortinet SSL VPN e o Check Point (túnel SSL, com o login pelo IdP ou por senha). O Profile escolhe o seu na criação (`engine`).
 _Avoid_: Motor externo, backend, driver
