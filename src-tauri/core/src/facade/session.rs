@@ -22,7 +22,11 @@ pub(super) enum Status<'a> {
     Disconnecting,
     /// O login ou a conexão falhou: o motivo.
     Failed(&'a str),
-    /// A Sessão terminou sem ninguém pedir: o motivo.
+    /// O túnel da Sessão caiu: a hora, HH:MM.
+    Dropped(&'a str),
+    /// A autenticação da Sessão expirou: a hora, HH:MM.
+    Expired(&'a str),
+    /// A Sessão terminou sem ninguém pedir e sem o Helper dizer que caiu ou expirou: o motivo.
     Ended(&'a str),
 }
 
@@ -158,9 +162,7 @@ enum RequestKind {
 
 struct EndReason {
     profile_id: String,
-    reason: String,
-    /// A Sessão chegou a `connected`.
-    was_up: bool,
+    how: Ending,
     /// O certificado a confiar, no login desta janela que o gateway não passou na verificação. Some
     /// junto com o motivo, na tentativa seguinte.
     cert: Option<CertAsk>,
@@ -173,9 +175,21 @@ pub(super) struct CertAsk {
     pub gateway: (String, u16),
 }
 
+/// Como a última tentativa terminou.
+pub(super) enum Ending {
+    /// O login ou a conexão falhou: o motivo.
+    Failed(String),
+    /// A queda que o Helper declarou no `cause`, com a hora, HH:MM.
+    Dropped(String),
+    /// A expiração que o Helper declarou no `cause`, com a hora, HH:MM.
+    Expired(String),
+    /// A Sessão no ar terminou sem `cause` (o Helper sumiu, por exemplo): o motivo.
+    Ended(String),
+}
+
 impl EndReason {
     fn failed(profile_id: String, reason: String) -> Self {
-        Self { profile_id, reason, was_up: false, cert: None }
+        Self { profile_id, how: Ending::Failed(reason), cert: None }
     }
 }
 
@@ -194,7 +208,12 @@ impl Session {
             return Some(status);
         }
         let e = self.end.as_ref().filter(|e| e.profile_id == profile_id)?;
-        Some(if e.was_up { Status::Ended(&e.reason) } else { Status::Failed(&e.reason) })
+        Some(match &e.how {
+            Ending::Failed(reason) => Status::Failed(reason),
+            Ending::Dropped(at) => Status::Dropped(at),
+            Ending::Expired(at) => Status::Expired(at),
+            Ending::Ended(reason) => Status::Ended(reason),
+        })
     }
 
     /// O Profile da Sessão ou do login em curso, ainda que terminando, e o estado dele.
@@ -473,21 +492,23 @@ impl Session {
     /// Um fim logo depois do `connect` aceito tanto pode ser o de antes, atrasado, quanto o da
     /// tentativa, se o canal caiu enquanto ela corria. Só o Helper sabe: devolve o id do pedido, para
     /// perguntar o estado e entregá-lo em [`Session::on_status`].
-    pub fn on_state(&mut self, state: ConnectionState, cert_digest: Option<String>) -> Option<u64> {
+    ///
+    /// `lost` é a queda ou a expiração que este estado declara, se declara.
+    pub fn on_state(&mut self, state: ConnectionState, cert_digest: Option<String>, lost: Option<Ending>) -> Option<u64> {
         if let Some(Pending { id, kind: RequestKind::Connect { accepted: true }, .. }) = self.pending {
             if state.profile_id().is_none() {
                 return Some(id);
             }
         }
-        self.settle(state, cert_digest);
+        self.settle(state, cert_digest, lost);
         None
     }
 
     /// O estado que o Helper informou depois de aceitar o `connect` do pedido `id`. Com a tentativa
     /// viva não há o que fazer: os estados dela vêm por evento.
-    pub fn on_status(&mut self, id: u64, state: ConnectionState, cert_digest: Option<String>) {
+    pub fn on_status(&mut self, id: u64, state: ConnectionState, cert_digest: Option<String>, lost: Option<Ending>) {
         if self.connect_request() == Some(id) && state.profile_id().is_none() {
-            self.settle(state, cert_digest);
+            self.settle(state, cert_digest, lost);
         }
     }
 
@@ -505,7 +526,7 @@ impl Session {
     /// O Helper sumiu, e com ele a Sessão ou o login.
     pub fn on_helper_gone(&mut self) {
         let fell = std::mem::take(&mut self.up);
-        self.settle(ConnectionState::Error { message: HELPER_GONE.into() }, None);
+        self.settle(ConnectionState::Error { message: HELPER_GONE.into() }, None, None);
         if !fell {
             return;
         }
@@ -518,7 +539,7 @@ impl Session {
         }
     }
 
-    fn settle(&mut self, state: ConnectionState, cert_digest: Option<String>) {
+    fn settle(&mut self, state: ConnectionState, cert_digest: Option<String>, lost: Option<Ending>) {
         let another = self.is_another(&state);
         let before = std::mem::replace(&mut self.helper, state);
         // O mesmo `waiting-otp` de novo é o canal reaberto: o pedido segue como está.
@@ -567,7 +588,11 @@ impl Session {
                 self.last_request += 1;
                 CertAsk { id: self.last_request, digest, gateway: own.gateway }
             });
-            self.end = Some(EndReason { profile_id, reason: message.clone(), was_up, cert });
+            let how = lost.unwrap_or_else(|| {
+                let reason = message.clone();
+                if was_up { Ending::Ended(reason) } else { Ending::Failed(reason) }
+            });
+            self.end = Some(EndReason { profile_id, how, cert });
         }
     }
 }

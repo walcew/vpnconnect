@@ -291,6 +291,8 @@ fn row_status(status: &Status) -> Option<RowStatus> {
         Status::Reconnecting => "Reconnecting…",
         Status::Disconnecting => "Disconnecting…",
         Status::Failed(_) => "Couldn’t connect",
+        Status::Dropped(at) => return Some(RowStatus { text: format!("Tunnel dropped · {at}"), tone: tone(status) }),
+        Status::Expired(at) => return Some(RowStatus { text: format!("Session expired · {at}"), tone: tone(status) }),
         Status::Ended(_) => return None,
     };
     Some(RowStatus { text: text.into(), tone: tone(status) })
@@ -299,8 +301,8 @@ fn row_status(status: &Status) -> Option<RowStatus> {
 fn tone(status: &Status) -> Tone {
     match status {
         Status::Connected(_) => Tone::Connected,
-        Status::Failed(_) => Tone::Failed,
-        Status::Ended(_) => Tone::Off,
+        Status::Failed(_) | Status::Dropped(_) => Tone::Failed,
+        Status::Expired(_) | Status::Ended(_) => Tone::Off,
         Status::Waiting
         | Status::Connecting
         | Status::WaitingSignIn(_)
@@ -352,12 +354,14 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
                 Status::Reconnecting => ("Reconnecting…", format!("Bringing the session with {} back.", p.host)),
                 Status::Disconnecting => ("Disconnecting…", format!("Ending the session with {}", p.host)),
                 Status::Failed(reason) => ("Couldn’t connect", with_warning(reason.to_string())),
+                Status::Dropped(at) => ("Not connected", with_warning(format!("The tunnel dropped at {at}. Connect to start a new session."))),
+                Status::Expired(at) => ("Not connected", with_warning(format!("The session expired at {at}. Connect to sign in again."))),
                 Status::Ended(reason) => ("Not connected", reason.to_string()),
             };
             let buttons = match &status {
                 Status::Connected(_) | Status::Reconnecting => vec![button("Disconnect", Command::Disconnect)],
                 Status::Disconnecting => vec![],
-                Status::Failed(_) | Status::Ended(_) => vec![connect()],
+                Status::Failed(_) | Status::Dropped(_) | Status::Expired(_) | Status::Ended(_) => vec![connect()],
                 Status::WaitingSignIn(url) if is_web_url(url) => vec![
                     button("Open Browser Again", Command::OpenBrowser { profile_id: p.id.clone() }),
                     cancel(),
@@ -411,7 +415,7 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
         Status::Connecting | Status::WaitingSignIn(_) | Status::WaitingApproval | Status::WaitingCode => {
             format!("{owner} is connecting. Connecting here cancels it first.")
         }
-        Status::Waiting | Status::Failed(_) | Status::Ended(_) => return None,
+        Status::Waiting | Status::Failed(_) | Status::Dropped(_) | Status::Expired(_) | Status::Ended(_) => return None,
     })
 }
 

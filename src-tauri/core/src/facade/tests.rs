@@ -1,8 +1,10 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, FixedOffset};
 use serde_json::{json, Value};
 use vpnconnect_fake_helper::{change_to, current_state, refusal, response, FakeHelper};
 
@@ -45,6 +47,8 @@ struct Shell {
     windows: Receiver<()>,
     /// Os prazos pedidos ao relógio, que só vencem quando o teste manda.
     timers: Receiver<(Duration, Expire)>,
+    /// A hora e o fuso do Mac, que o teste escolhe.
+    now: Arc<Mutex<DateTime<FixedOffset>>>,
     /// O que a janela mostra agora.
     shown: RefCell<Option<Snapshot>>,
 }
@@ -71,19 +75,26 @@ impl Shell {
         let (tx, snapshots) = mpsc::channel();
         let (samples, throughput) = mpsc::channel();
         let (opens, urls) = mpsc::channel();
-        let (clock, timers) = mpsc::channel();
+        let (prazo, timers) = mpsc::channel();
         let (raises, windows) = mpsc::channel();
+        let now = Arc::new(Mutex::new(local("14:32")));
+        let clock = now.clone();
         let home = Home {
             profiles: Ok(ProfileStore::with_path(dir.join("profiles.json"))),
             settings: Ok(SettingsStore::with_path(dir.join("settings.json"))),
             password: Box::new(password),
             socket: dir.join("helper.sock"),
             after: Box::new(move |wait, expire| {
-                let _ = clock.send((wait, expire));
+                let _ = prazo.send((wait, expire));
             }),
+            clock: Box::new(move || *clock.lock().unwrap()),
         };
         let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens, windows: raises }));
-        Self { dir, facade, snapshots, throughput, urls, windows, timers, shown: RefCell::default() }
+        Self { dir, facade, snapshots, throughput, urls, windows, timers, now, shown: RefCell::default() }
+    }
+
+    fn set_time(&self, time: &str) {
+        *self.now.lock().unwrap() = local(time);
     }
 
     fn next(&self) -> Snapshot {
@@ -149,6 +160,11 @@ impl Drop for Shell {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// Um horário do dia num fuso fixo, diferente do da máquina de quem testa ou do CI.
+fn local(time: &str) -> DateTime<FixedOffset> {
+    DateTime::parse_from_rfc3339(&format!("2026-03-04T{time}:00+05:45")).unwrap()
 }
 
 /// Um diretório com estes Profiles. Curto: o caminho do socket do Unix tem limite de ~100 bytes.
@@ -1050,9 +1066,11 @@ fn disconnect_reaches_the_helper_while_the_keychain_of_the_target_waits() {
 fn a_session_that_ends_on_its_own_during_a_switch_leaves_only_the_connect_to_do() {
     let (shell, helper, answer) = switching_with_a_slow_keychain();
     helper.emit(json!({"state": "disconnected", "reason": "Tunnel dropped: no answer from the gateway", "cause": "tunnel-dropped"}));
-    let s = shell.until("the end", |s| status(s, "alpha").is_none());
+    let s = shell.until("the end", |s| status(s, "alpha") == Some(DROPPED));
     assert_eq!(header(&s).subtitle, "Signing in to mike.example");
     answer.send(()).unwrap();
+    // O `connect` do mike é a próxima tentativa: o motivo do alpha sai.
+    shell.until("the attempt", |s| status(s, "alpha").is_none());
     helper.wait_for("connect");
     assert_eq!((asked(&helper), connects(&helper)), (vec!["connect".to_string()], vec!["mike".to_string()]));
 }
@@ -1468,14 +1486,93 @@ fn a_session_the_helper_keeps_after_a_failed_disconnect_stays_on_screen_with_the
     assert_eq!((s.profiles.len(), header(&s).subtitle.as_str()), (2, "Couldn’t disconnect: Not now"));
 }
 
+/// O `disconnected` de uma Sessão que o Helper perdeu, com o `cause` dele.
+fn lost(cause: &str) -> Value {
+    json!({"state": "disconnected", "reason": "What the Helper says", "cause": cause})
+}
+
+const DROPPED: (&str, Tone) = ("Tunnel dropped · 14:32", Tone::Failed);
+
 #[test]
-fn a_session_that_ended_on_its_own_does_not_read_as_a_failed_login() {
+fn a_dropped_tunnel_or_an_expired_session_says_what_happened_and_when() {
+    let cases = [
+        ("tunnel-dropped", DROPPED, Tone::Failed, "The tunnel dropped at 14:32. Connect to start a new session."),
+        ("expired", ("Session expired · 14:32", Tone::Off), Tone::Off, "The session expired at 14:32. Connect to sign in again."),
+    ];
+    for (cause, row, tone, subtitle) in cases {
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+        shell.until_title("Connected");
+        helper.emit(lost(cause));
+        let s = shell.until_title("Not connected");
+        assert_eq!((status(&s, "alpha"), face(&s), header(&s).subtitle.as_str()), (Some(row), ("Not connected", tone, vec!["Connect"]), subtitle));
+        assert_eq!(s.profiles[0].spoken_label, format!("alpha, Fortinet SSL VPN, {}", row.0));
+
+        // A hora é a do fim: o canal reaberto repete o estado mais tarde, e a lista mudada mostra a releitura.
+        shell.set_time("15:07");
+        write(&shell.dir, &[browser("alpha"), browser("mike")]);
+        helper.drop_connections();
+        let s = shell.until("the reread", |s| s.profiles.len() == 2);
+        assert_eq!((status(&s, "alpha"), header(&s).subtitle.as_str()), (Some(row), subtitle));
+    }
+}
+
+/// A janela com o alpha já de túnel caído, visto por ela.
+fn with_dropped_session() -> (Shell, FakeHelper) {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(lost("tunnel-dropped"));
+    shell.until_title("Not connected");
+    (shell, helper)
+}
+
+#[test]
+fn the_reason_stays_until_the_next_attempt_on_any_profile() {
+    // Selecionar outro Profile não é tentativa; o Connect dele, daqui, é.
+    let (shell, _helper) = with_dropped_session();
+    let s = select(&shell, "mike");
+    assert_eq!((status(&s, "alpha"), header(&s).subtitle.as_str()), (Some(DROPPED), "Ready to connect."));
+    shell.press("Connect");
+    let s = shell.until_title("Connecting…");
+    assert_eq!(status(&s, "alpha"), None);
+
+    // O da CLI também.
+    let (shell, helper) = with_dropped_session();
+    helper.emit(connecting("mike"));
+    let s = shell.until("the CLI login", |s| status(s, "mike").is_some());
+    assert_eq!(status(&s, "alpha"), None);
+}
+
+#[test]
+fn an_attempt_given_up_at_the_one_time_password_already_cleared_the_reason() {
+    // O Connect é a tentativa: o Cancel da sheet não traz o motivo antigo de volta.
+    let (shell, helper) = with_otp_profile(connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(lost("tunnel-dropped"));
+    shell.until_title("Not connected");
+    select(&shell, "mike");
+    shell.press("Connect");
+    let s = shell.until("the password request", |s| s.request.is_some());
+    assert_eq!(status(&s, "alpha"), None);
+    shell.facade.cancel_request(s.request.unwrap().id);
+    let s = shell.until("no request", |s| s.request.is_none());
+    assert_eq!((status(&s, "alpha"), status(&s, "mike")), (None, None));
+}
+
+#[test]
+fn an_end_without_a_cause_is_neither_a_drop_nor_an_expiry() {
+    // O Disconnect de outro cliente.
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
     shell.until_title("Connected");
-    helper.emit(json!({"state": "disconnected", "reason": "Tunnel dropped: no answer from the gateway", "cause": "tunnel-dropped"}));
+    helper.emit(idle());
+    let s = shell.until_title("Not connected");
+    assert_eq!((status(&s, "alpha"), header(&s).subtitle.as_str()), (None, "Ready to connect."));
+
+    // Um fim com motivo e sem `cause`, como o de um Helper antigo: o painel mostra o do Helper.
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(json!({"state": "disconnected", "reason": "Tunnel dropped: no answer from the gateway"}));
     let s = shell.until_title("Not connected");
     assert_eq!((status(&s, "alpha"), header(&s).subtitle.as_str()), (None, "Tunnel dropped: no answer from the gateway"));
-    assert_eq!(face(&s).2, ["Connect"]);
 }
 
 #[test]

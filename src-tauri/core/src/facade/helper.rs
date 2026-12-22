@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::{Action, PasswordLookup};
-use crate::helper_client::{self, Credentials, Incoming, SessionEnd, Watched};
+use crate::helper_client::{self, Cause, Credentials, Incoming, SessionEnd, Watched};
 use crate::models::{ConnectionState, VpnProfile};
 use crate::preconnect;
 use crate::settings_store::SettingsStore;
@@ -19,7 +19,7 @@ pub(super) fn listen(socket: PathBuf, actions: Sender<Action>) {
         helper_client::watch(&socket, |watched| {
             let action = match watched {
                 Watched::Opened => Action::HelperOpened,
-                Watched::Frame(Incoming::State { state, cert_digest, .. }) => Action::HelperState(state, cert_digest),
+                Watched::Frame(Incoming::State { state, cert_digest, cause }) => Action::HelperState(state, cert_digest, cause),
                 Watched::Frame(Incoming::Bandwidth(totals)) => Action::HelperTotals(totals, Instant::now()),
                 Watched::Frame(_) => return,
                 Watched::Gone => Action::HelperGone,
@@ -74,8 +74,8 @@ impl Requests {
                     }
                     HelperRequest::Code(code) => Action::CodeSent { id, result: requester.send_code(&code) },
                     HelperRequest::Status => {
-                        let (state, cert_digest) = requester.status();
-                        Action::Status { id, state, cert_digest }
+                        let (state, cert_digest, cause) = requester.status();
+                        Action::Status { id, state, cert_digest, cause }
                     }
                 };
                 let _ = answers.send(answer);
@@ -158,11 +158,11 @@ impl Requester {
         }
     }
 
-    fn status(&self) -> (ConnectionState, Option<String>) {
-        let failed = |e: String| (ConnectionState::Error { message: e }, None);
+    fn status(&self) -> (ConnectionState, Option<String>, Option<Cause>) {
+        let failed = |e: String| (ConnectionState::Error { message: e }, None, None);
         match helper_client::status_frame(&self.socket) {
             Ok(frame) => match helper_client::parse_frame(&frame) {
-                Some(Incoming::State { state, cert_digest, .. }) => (state, cert_digest),
+                Some(Incoming::State { state, cert_digest, cause }) => (state, cert_digest, cause),
                 _ => failed("Helper returned no state".into()),
             },
             Err(e) => failed(e.into()),

@@ -14,15 +14,15 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 
-use crate::helper_client::{Credentials, Totals};
+use crate::helper_client::{Cause, Credentials, Totals};
 use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
 use crate::profile_store::ProfileStore;
 use crate::settings_store::SettingsStore;
 use crate::{cli, helper_client, keychain};
 use helper::{Requester, Requests};
-use session::{CertAsk, Session, Status, Step};
+use session::{CertAsk, Ending, Session, Status, Step};
 pub use snapshot::*;
 use throughput::History;
 pub use throughput::{ChartPoint, Throughput};
@@ -52,8 +52,9 @@ enum Action {
     Trust(u64),
     /// O fim do envio do código do pedido `id`.
     CodeSent { id: u64, result: Result<(), String> },
-    /// Um estado do canal de eventos do Helper e o digest do certificado recusado, se foi o caso.
-    HelperState(ConnectionState, Option<String>),
+    /// Um estado do canal de eventos do Helper, o digest do certificado recusado, se foi o caso, e o
+    /// `cause` de um `disconnected`.
+    HelperState(ConnectionState, Option<String>, Option<Cause>),
     /// O canal de eventos abriu.
     HelperOpened,
     /// O canal não reabriu: não há Helper no ar.
@@ -65,7 +66,7 @@ enum Action {
     /// O fim do pedido `id` ao Helper.
     Answer { id: u64, result: Result<(), String> },
     /// O estado que o Helper informou à pergunta feita para a tentativa do pedido `id`.
-    Status { id: u64, state: ConnectionState, cert_digest: Option<String> },
+    Status { id: u64, state: ConnectionState, cert_digest: Option<String>, cause: Option<Cause> },
     /// Venceu o prazo da dica do push `id`.
     PushHintDue(u64),
 }
@@ -78,11 +79,14 @@ struct Home {
     password: PasswordLookup,
     socket: PathBuf,
     after: Timer,
+    clock: Clock,
 }
 
 /// Chama [`Expire`] depois do prazo. Os testes guardam a chamada e a fazem quando querem.
 type Timer = Box<dyn Fn(Duration, Expire) + Send>;
 type Expire = Box<dyn FnOnce() + Send>;
+/// Agora, no fuso do Mac. Os testes escolhem os dois.
+type Clock = Box<dyn Fn() -> DateTime<FixedOffset> + Send>;
 
 /// Um login sem push costuma acabar antes disso.
 const PUSH_HINT_AFTER: Duration = Duration::from_secs(5);
@@ -125,6 +129,7 @@ impl Facade {
                     expire();
                 });
             }),
+            clock: Box::new(|| chrono::Local::now().fixed_offset()),
         };
         Self::start(home, observer)
     }
@@ -233,6 +238,7 @@ struct State {
     /// O id do último prazo pedido.
     last_timer: u64,
     after: Timer,
+    clock: Clock,
     actions: Sender<Action>,
 }
 
@@ -240,6 +246,7 @@ impl State {
     fn new(home: Home, answers: Sender<Action>) -> Self {
         let mut state = Self {
             after: home.after,
+            clock: home.clock,
             actions: answers.clone(),
             push_hint: None,
             last_timer: 0,
@@ -294,7 +301,7 @@ impl State {
             }
             Action::Trust(id) => self.trust(id),
             Action::CodeSent { id, result } => self.session.on_code_sent(id, result),
-            Action::HelperState(state, cert_digest) => {
+            Action::HelperState(state, cert_digest, cause) => {
                 if self.session.is_leftover(&state) {
                     return;
                 }
@@ -306,7 +313,8 @@ impl State {
                 if self.session.is_another(&state) {
                     self.helper.discard();
                 }
-                if let Some(id) = self.session.on_state(state, cert_digest) {
+                let lost = self.lost(cause);
+                if let Some(id) = self.session.on_state(state, cert_digest, lost) {
                     self.helper.status(id);
                 }
                 self.open_url = self.session.take_url_to_open();
@@ -332,12 +340,26 @@ impl State {
                 let step = self.session.on_answer(id, result);
                 self.run(step);
             }
-            Action::Status { id, state, cert_digest } => self.session.on_status(id, state, cert_digest),
+            Action::Status { id, state, cert_digest, cause } => {
+                let lost = self.lost(cause);
+                self.session.on_status(id, state, cert_digest, lost);
+            }
             Action::PushHintDue(id) => {
                 if let Some(hint) = self.push_hint.as_mut().filter(|h| h.id == id) {
                     hint.due = true;
                 }
             }
+        }
+    }
+
+    /// A queda ou a expiração que um `cause` declara, com a hora em que a fachada soube dela: o Helper
+    /// não manda a hora.
+    fn lost(&self, cause: Option<Cause>) -> Option<Ending> {
+        let at = || (self.clock)().format("%H:%M").to_string();
+        match cause? {
+            Cause::TunnelDropped => Some(Ending::Dropped(at())),
+            Cause::Expired => Some(Ending::Expired(at())),
+            Cause::LoginFailed => None,
         }
     }
 
