@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use super::settings::HelperJob;
 use super::{Action, Keychain};
-use crate::helper_installer::{AdminStep, Installer};
+use crate::helper_installer::{refuse_in_session, Installer};
 use crate::helper_client::{self, Cause, Credentials, Incoming, SessionEnd, Watched};
 use crate::models::{ConnectionState, VpnProfile};
 use crate::preconnect;
@@ -94,9 +94,13 @@ impl Requests {
         let helper_socket = requester.socket.clone();
         std::thread::spawn(move || {
             for job in jobs_of_installer {
-                let done = job.map(|job| match job {
-                    HelperJob::Install => unless_in_session(&helper_socket, &installer.install),
-                    HelperJob::Uninstall => unless_in_session(&helper_socket, &installer.uninstall),
+                let done = job.map(|job| {
+                    let step = match job {
+                        HelperJob::Install => &installer.install,
+                        HelperJob::Uninstall => &installer.uninstall,
+                    };
+                    // Pergunta ao Helper: a CLI pode ter conectado sem o evento ter chegado.
+                    refuse_in_session(&helper_socket).and_then(|()| step()).map_err(|e| e.to_string())
                 });
                 let _ = checked.send(Action::HelperChecked { done, status: (installer.status)() });
             }
@@ -254,15 +258,6 @@ impl Requests {
     fn push(&self, id: u64, request: HelperRequest) {
         let _ = self.queue.send((id, request));
     }
-}
-
-/// Trocar o Helper derruba a Sessão que ele tem. Pergunta a ele antes: a CLI pode ter conectado sem o
-/// evento ter chegado.
-fn unless_in_session(socket: &std::path::Path, step: &AdminStep) -> Result<(), String> {
-    if helper_client::status(socket).is_ok_and(|state| state.profile_id().is_some()) {
-        return Err("A session is active: disconnect before changing the Helper.".into());
-    }
-    step().map_err(|e| e.to_string())
 }
 
 /// Só um dos lados consegue: ou o pedido sai, ou é cancelado.

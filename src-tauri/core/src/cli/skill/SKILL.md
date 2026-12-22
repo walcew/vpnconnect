@@ -155,7 +155,7 @@ vpnconnect helper install
 vpnconnect helper uninstall
 ```
 
-`helper status` prints `installed`, `running`, `version` and `needs_update`, and exits 0 even when the Helper is down. `helper install` installs or updates it, `helper uninstall` removes it. Both open the macOS administrator dialog for the human to type the password, so run them only when the human asks and tell them the dialog is coming. `HELPER_INSTALL_CANCELLED` means the human declined: do not retry.
+`helper status` prints `installed`, `running`, `version` and `needs_update`, and exits 0 even when the Helper is down. `helper install` installs or updates it, `helper uninstall` removes it. Both end whatever session the Helper has, so they are refused with `SESSION_ACTIVE` while one is up or signing in; disconnecting is the human's call. A Helper that does not answer does not block them. Both open the macOS administrator dialog for the human to type the password, so run them only when the human asks and tell them the dialog is coming. `HELPER_INSTALL_CANCELLED` means the human declined: do not retry.
 
 ## Output and exit codes
 
@@ -179,7 +179,7 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `INVALID_CERT_DIGEST` | 1 | Not a sha256 (64 hex characters); copy it again |
 | `OTP_REQUIRED` | 1 | The Profile needs an OTP; ask the human for a code, pass `--otp` |
 | `CREDENTIALS_MISSING` | 1 | No saved password; ask the human, then `profile set-password` |
-| `SESSION_ACTIVE` | 1 | A session is up or signing in; keep it. `connect` does not replace it (see Connect) and `profile rm` does not delete its Profile (see Profiles) |
+| `SESSION_ACTIVE` | 1 | A session is up or signing in; keep it. `connect` does not replace it (see Connect), `profile rm` does not delete its Profile (see Profiles) and `helper install`/`uninstall` do not change the Helper under it (see Helper) |
 | `CERT_UNTRUSTED` | 1 | The gateway certificate is unknown; show `cert_digest` to the human |
 | `NO_OTP_PENDING` | 1 | `otp` found no login waiting for an OTP; check `status`, do not loop |
 | `LOGIN_FAILED` | 1 | The gateway rejected the login (password, OTP, push or the browser login, SAML/IdP); ask the human, do not loop |

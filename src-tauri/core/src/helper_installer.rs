@@ -167,12 +167,15 @@ fn install_cmd(bundled_helper: &str) -> String {
 pub enum AdminError {
     Cancelled(String),
     Failed(String),
+    /// Trocar o Helper derrubaria a Sessão ou o login que ele tem.
+    SessionActive,
 }
 
 impl fmt::Display for AdminError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled(m) | Self::Failed(m) => f.write_str(m),
+            Self::SessionActive => f.write_str("A session is active: disconnect before changing the Helper."),
         }
     }
 }
@@ -242,9 +245,20 @@ fn refuse_test_home() -> Result<(), AdminError> {
     }
 }
 
+/// A trava de Sessão de `install` e `uninstall`. Sem resposta do Helper não há o que conferir, e trocá-lo
+/// pode ser a única saída.
+// shortcut: a CLI ainda pode conectar com o diálogo de senha aberto, e a troca derruba essa Sessão; fechar isso exige o Helper recusar o `connect` durante a troca.
+pub fn refuse_in_session(socket: &Path) -> Result<(), AdminError> {
+    match helper_client::status_frame(socket) {
+        Ok(frame) if frame["state"].as_str().is_some_and(|state| state != "disconnected") => Err(AdminError::SessionActive),
+        _ => Ok(()),
+    }
+}
+
 /// Instala o Helper com osascript (uma senha de admin) a partir dos resources do bundle do app.
 /// GUI e CLI chamam igual: os dois são o mesmo executável.
 pub fn install() -> Result<(), AdminError> {
+    refuse_in_session(&helper_client::socket_path())?;
     refuse_test_home()?;
     let resource_dir = std::env::current_exe()
         .and_then(|exe| bundle_resource_dir(&exe))
@@ -293,6 +307,7 @@ pub fn install() -> Result<(), AdminError> {
 
 /// Desinstala o Helper e qualquer resto da 0.3.0.
 pub fn uninstall() -> Result<(), AdminError> {
+    refuse_in_session(&helper_client::socket_path())?;
     refuse_test_home()?;
     let script = admin_script(&format!(
         "set -e; \

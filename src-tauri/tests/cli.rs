@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use serde_json::{json, Value};
-use vpnconnect_fake_helper::{event, hang_up, refusal, response, state, unauthorized, FakeHelper};
+use vpnconnect_fake_helper::{change_to, current_state, event, hang_up, refusal, response, state, unauthorized, FakeHelper};
 
 const BIN: &str = env!("CARGO_BIN_EXE_vpnconnect");
 
@@ -1665,12 +1665,56 @@ fn helper_status_without_a_helper_reports_it_not_running_and_exits_0() {
     assert_eq!(helper_field(&text(&text_out.stdout), "running:"), "false");
 }
 
-#[test]
-fn helper_install_and_uninstall_are_refused_in_test_mode_without_running_osascript() {
-    let home = Home::new();
+/// Roda `helper install` ou `uninstall` com um `osascript` falso no PATH, que nem um erro no código deixa
+/// para trás: devolve a saída, o `code` e a mensagem, e confere que ele não foi chamado.
+fn change_helper(home: &Home, cmd: &str) -> (Option<i32>, String, String) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (osascript, called) = (home.0.join("osascript"), home.0.join("osascript-called"));
+    std::fs::write(&osascript, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", called.display())).unwrap();
+    std::fs::set_permissions(&osascript, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", home.0.display());
+    let out = home.command(&["helper", cmd, "--json"]).env("PATH", path).output().unwrap();
+    assert!(!called.exists(), "osascript ran");
+    let error = json_err(&out)["error"].clone();
+    (out.status.code(), error["code"].as_str().unwrap().to_string(), error["message"].as_str().unwrap().to_string())
+}
+
+/// Sem Sessão, os dois comandos chegam à trava do modo de teste.
+fn assert_stopped_only_by_test_mode(home: &Home) {
     for cmd in ["install", "uninstall"] {
-        let out = home.run(&["helper", cmd, "--json"]);
-        assert_eq!(out.status.code(), Some(255), "{cmd}: {}", text(&out.stderr));
-        assert_eq!(json_err(&out)["error"]["code"], "CLI_ERROR", "{cmd}");
+        let (exit, code, message) = change_helper(home, cmd);
+        assert_eq!((exit, code.as_str()), (Some(1), "HELPER_INSTALL_FAILED"), "{cmd}: {message}");
+        assert!(message.contains("test mode"), "{message}");
     }
+}
+
+// No release o test home é ignorado, e o instalador seria o de verdade.
+#[cfg(debug_assertions)]
+#[test]
+fn helper_install_and_uninstall_go_on_when_the_helper_does_not_answer() {
+    assert_stopped_only_by_test_mode(&Home::new());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn helper_install_and_uninstall_keep_a_session_until_it_is_disconnected() {
+    let home = Home::new();
+    // Um Helper de outra versão com uma Sessão: a pessoa precisa desconectar para atualizar.
+    let _helper = FakeHelper::start(&home.socket(), connected(), |req| match req["cmd"].as_str() {
+        Some("status") => vec![current_state()],
+        Some("version") => vec![response(json!({"version": "0.0.1"}))],
+        Some("disconnect") => vec![change_to(json!({"state": "disconnected"})), response(json!({}))],
+        _ => vec![response(json!({}))],
+    });
+
+    for cmd in ["install", "uninstall"] {
+        let (exit, code, message) = change_helper(&home, cmd);
+        assert_eq!((exit, code.as_str()), (Some(1), "SESSION_ACTIVE"), "{cmd}: {message}");
+        assert!(message.contains("vpnconnect disconnect"), "{message}");
+    }
+
+    let out = home.run(&["disconnect"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_stopped_only_by_test_mode(&home);
 }

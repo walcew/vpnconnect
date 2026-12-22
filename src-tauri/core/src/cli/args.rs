@@ -165,10 +165,14 @@ pub enum HelperCmd {
     Status,
     /// Install the Helper, or update it to this app's version
     #[command(long_about = "Install the Helper, or update it to this app's version, from the app bundle. \
-        Prints the status after the install.")]
+        Prints the status after the install. Refused with SESSION_ACTIVE while a session is up or signing in, \
+        because replacing the Helper ends it: run `vpnconnect disconnect` first. A Helper that does not answer \
+        does not block it.")]
     Install,
     /// Remove the Helper, and what the 0.3.0 Helper left behind
-    #[command(long_about = "Remove the Helper and the files of the 0.3.0 Helper. Prints the status after the removal.")]
+    #[command(long_about = "Remove the Helper and the files of the 0.3.0 Helper. Prints the status after the removal. \
+        Refused with SESSION_ACTIVE while a session is up or signing in: run `vpnconnect disconnect` first. A Helper \
+        that does not answer does not block it.")]
     Uninstall,
 }
 

@@ -34,7 +34,7 @@ impl CliError {
         Self { exit: EXIT_FAILURE, code, message: message.into(), cert_digest: None }
     }
 
-    /// Falha interna da CLI (IO, saída fechada, modo de teste), não de argumento nem do Helper.
+    /// Falha interna da CLI (IO, saída fechada), não de argumento nem do Helper.
     pub fn cli(message: impl Into<String>) -> Self {
         Self::failure("CLI_ERROR", message)
     }
