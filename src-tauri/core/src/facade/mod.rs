@@ -20,10 +20,10 @@ use chrono::{DateTime, FixedOffset, Utc};
 use crate::helper_client::{Cause, Credentials, Totals};
 use crate::models::{encode_invalid, is_web_url, AuthType, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices};
-use crate::profile_store::ProfileStore;
+use crate::profile_store::{DeleteProfileError, ProfileStore};
 use crate::settings_store::SettingsStore;
 use crate::{cli, helper_client, keychain};
-use editor::Editor;
+use editor::{Deletion, Editor};
 pub use editor::*;
 use helper::{Requester, Requests, SavedPassword};
 use session::{CertAsk, Ending, Session, Status, Step};
@@ -61,6 +61,14 @@ enum Action {
     CloseEditor(u64),
     /// O fim da gravação da senha da sheet `id`.
     PasswordSaved { id: u64, result: Result<SavedPassword, String> },
+    AskDelete(u64),
+    CancelDelete(u64),
+    /// A confirmação da exclusão do Profile da sheet `id`.
+    Delete(u64),
+    /// A resposta do Helper à exclusão da sheet `id`: se o Profile tem a Sessão.
+    SessionChecked { id: u64, held: bool },
+    /// O fim da exclusão da senha, na sheet `id`.
+    PasswordDeleted { id: u64, result: Result<(), String> },
     /// O fim do envio do código do pedido `id`.
     CodeSent { id: u64, result: Result<(), String> },
     /// Um estado do canal de eventos do Helper, o digest do certificado recusado, se foi o caso, e o
@@ -185,6 +193,21 @@ impl Facade {
         let _ = self.actions.send(Action::SaveProfile { id, draft, password });
     }
 
+    /// Pede a confirmação para excluir o Profile da sheet `id`.
+    pub fn ask_delete_profile(&self, id: u64) {
+        let _ = self.actions.send(Action::AskDelete(id));
+    }
+
+    /// Fecha a confirmação sem excluir.
+    pub fn cancel_delete_profile(&self, id: u64) {
+        let _ = self.actions.send(Action::CancelDelete(id));
+    }
+
+    /// Exclui o Profile da sheet `id` e a senha dele. Só vale com a confirmação aberta.
+    pub fn delete_profile(&self, id: u64) {
+        let _ = self.actions.send(Action::Delete(id));
+    }
+
     /// Fecha a sheet `id` sem gravar.
     pub fn close_editor(&self, id: u64) {
         let _ = self.actions.send(Action::CloseEditor(id));
@@ -222,9 +245,13 @@ impl Facade {
                         | Action::Trust(_)
                         | Action::SaveProfile { .. }
                         | Action::CloseEditor(_)
+                        | Action::AskDelete(_)
+                        | Action::CancelDelete(_)
+                        | Action::Delete(_)
                 );
                 let sample = matches!(action, Action::HelperTotals(..));
                 state.apply(action);
+                state.watch_delete_confirmation();
                 state.watch_push_hint();
                 if let Some(url) = state.open_url.take().filter(|url| is_web_url(url)) {
                     observer.on_open_url(encode_invalid(&url));
@@ -345,13 +372,22 @@ impl State {
             }
             Action::SaveProfile { id, draft, password } => self.save(id, draft, password),
             Action::CloseEditor(id) => {
-                // Com a senha já gravada, o resto do Save está na fila: ele termina e fecha a sheet.
-                let saving = self.editor.as_ref().is_some_and(|e| e.saving.is_some());
-                if !saving || self.helper.cancel_password(id) {
+                // Com o Keychain já mexido, o resto do Save ou da exclusão está na fila: ele termina.
+                let busy = self.editor.as_ref().is_some_and(Editor::busy);
+                if !busy || self.helper.cancel_password(id) {
                     self.editor.take_if(|e| e.id == id);
                 }
             }
             Action::PasswordSaved { id, result } => self.on_password_saved(id, result),
+            Action::AskDelete(id) => self.ask_delete(id),
+            Action::CancelDelete(id) => {
+                if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && e.deletion == Deletion::Confirming) {
+                    editor.deletion = Deletion::Idle;
+                }
+            }
+            Action::Delete(id) => self.delete(id),
+            Action::SessionChecked { id, held } => self.on_session_checked(id, held),
+            Action::PasswordDeleted { id, result } => self.on_password_deleted(id, result),
             Action::SubmitCode(id, code) => {
                 if check_code(code.clone()).ready {
                     self.reload();
@@ -475,6 +511,10 @@ impl State {
     }
 
     fn connect(&mut self, profile_id: &str) {
+        // Um Profile que está sendo excluído não conecta.
+        if self.editor.as_ref().is_some_and(|e| e.deletion == Deletion::Deleting && e.profile_id == profile_id) {
+            return;
+        }
         self.settled = true;
         // O Profile como está gravado agora, que a CLI pode ter mudado.
         self.reload();
@@ -515,7 +555,7 @@ impl State {
     /// Primeiro o que pode ser recusado, depois a senha e por último o Profile: assim ele nunca fica
     /// gravado sem a senha que a pessoa digitou.
     fn save(&mut self, id: u64, draft: ProfileDraft, password: String) {
-        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && e.saving.is_none()) else { return };
+        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && !e.busy() && e.deletion == Deletion::Idle) else { return };
         editor.error = None;
         // A digitada antes de trocar para o navegador não vale.
         let with_password = !password.is_empty() && draft.auth_type == AuthType::Password;
@@ -567,6 +607,80 @@ impl State {
         }
         self.reload();
         saved
+    }
+
+    fn ask_delete(&mut self, id: u64) {
+        // O nome como está gravado agora, que a CLI pode ter mudado.
+        self.reload();
+        if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && !e.is_new && !e.busy()) {
+            editor.deletion = Deletion::Confirming;
+        }
+    }
+
+    /// Um Profile que entrou em uso, ou um login que pede algo, fecha a confirmação: ela não volta sozinha.
+    fn watch_delete_confirmation(&mut self) {
+        let Some(editor) = self.editor.as_mut().filter(|e| e.deletion == Deletion::Confirming) else { return };
+        if self.session.uses(&editor.profile_id) || self.session.asking().is_some() {
+            editor.deletion = Deletion::Idle;
+        }
+    }
+
+    /// Antes de apagar, pergunta ao Helper: a CLI pode ter conectado sem o evento ter chegado.
+    fn delete(&mut self, id: u64) {
+        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && !e.is_new && !e.busy()) else { return };
+        if self.session.uses(&editor.profile_id) {
+            editor.deletion = Deletion::Idle;
+            return editor.refuse(DeleteProfileError::SessionActive.into());
+        }
+        if editor.deletion != Deletion::Confirming {
+            return;
+        }
+        editor.deletion = Deletion::Deleting;
+        editor.error = None;
+        self.helper.check_session(id, editor.profile_id.clone());
+    }
+
+    /// A senha sai primeiro: recusada, nada foi apagado. O Profile sai depois, e só se o arquivo aceita
+    /// escrita, para ele não ficar sem a senha.
+    fn on_session_checked(&mut self, id: u64, held: bool) {
+        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && e.deletion == Deletion::Deleting) else { return };
+        let checked = if held || self.session.uses(&editor.profile_id) {
+            Err(DeleteProfileError::SessionActive.into())
+        } else {
+            self.store.as_ref().map_err(Clone::clone).and_then(ProfileStore::check_writable)
+        };
+        match checked {
+            Ok(()) => self.helper.delete_password(id, editor.profile_id.clone()),
+            Err(reason) => {
+                editor.deletion = Deletion::Idle;
+                editor.refuse(reason);
+            }
+        }
+    }
+
+    fn on_password_deleted(&mut self, id: u64, result: Result<(), String>) {
+        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && e.deletion == Deletion::Deleting) else { return };
+        let gone = "Its saved password was already removed from the Keychain.";
+        let profile_id = editor.profile_id.clone();
+        let removed = result.and_then(|()| {
+            if self.session.uses(&profile_id) {
+                let in_use: String = DeleteProfileError::SessionActive.into();
+                return Err(format!("{in_use} {gone}"));
+            }
+            let store = self.store.as_ref().map_err(Clone::clone);
+            store.and_then(|store| store.delete(&profile_id)).map_err(|e| format!("{e}. {gone}"))
+        });
+        match removed {
+            Ok(()) => {
+                self.editor = None;
+                self.session.forget(&profile_id);
+            }
+            Err(reason) => {
+                editor.deletion = Deletion::Idle;
+                editor.refuse(reason);
+            }
+        }
+        self.reload();
     }
 
     fn disconnect(&mut self) {

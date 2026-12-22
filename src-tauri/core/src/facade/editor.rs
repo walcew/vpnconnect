@@ -209,10 +209,32 @@ pub struct ProfileEditor {
     pub notice: Option<String>,
     /// Por que o último Save não gravou.
     pub error: Option<Refusal>,
-    /// Um Save em curso: nada na sheet muda.
+    /// Um Save ou uma exclusão em curso: nada na sheet muda.
     pub busy: bool,
+    /// `None` na criação.
+    pub delete: Option<DeleteButton>,
+    /// A confirmação da exclusão, enquanto ela está aberta.
+    pub delete_confirmation: Option<Confirmation>,
     pub cancel: String,
     pub save: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DeleteButton {
+    pub label: String,
+    pub enabled: bool,
+    /// Por que está desligado, para mostrar ao lado.
+    pub hint: Option<String>,
+}
+
+/// Uma pergunta antes de algo sem volta. O padrão é sempre o `cancel`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Confirmation {
+    pub title: String,
+    pub message: String,
+    pub cancel: String,
+    /// O que apaga.
+    pub confirm: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -245,19 +267,34 @@ pub(super) struct Editor {
     base: ProfileDraft,
     /// O que espera o Keychain para ser gravado.
     pub saving: Option<ProfileDraft>,
+    pub deletion: Deletion,
     pub error: Option<Refusal>,
     /// Quantos Saves já foram recusados.
     refusals: u64,
 }
 
+/// Onde está a exclusão do Profile da sheet.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Deletion {
+    Idle,
+    /// A confirmação está aberta.
+    Confirming,
+    /// Confirmada: espera o Helper e o Keychain.
+    Deleting,
+}
+
 impl Editor {
     pub fn create(id: u64) -> Self {
         let profile_id = uuid::Uuid::new_v4().to_string();
-        Self { id, profile_id, is_new: true, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), saving: None, error: None, refusals: 0 }
+        Self { id, profile_id, is_new: true, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), saving: None, deletion: Deletion::Idle, error: None, refusals: 0 }
     }
 
     pub fn edit(id: u64, profile: &VpnProfile, focus_networks: bool) -> Self {
-        Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), saving: None, error: None, refusals: 0 }
+        Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), saving: None, deletion: Deletion::Idle, error: None, refusals: 0 }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.saving.is_some() || self.deletion == Deletion::Deleting
     }
 
     pub fn refuse(&mut self, reason: String) {
@@ -323,7 +360,19 @@ impl Editor {
     }
 
     pub fn view(&self, profile: Option<&VpnProfile>, in_use: bool) -> ProfileEditor {
-        let saving = self.saving.is_some();
+        let deleting = self.deletion == Deletion::Deleting;
+        let delete = (!self.is_new).then(|| DeleteButton {
+            label: if deleting { "Deleting…" } else { "Delete Profile…" }.into(),
+            enabled: !in_use && !self.busy(),
+            hint: in_use.then(|| "Disconnect to delete".into()),
+        });
+        let delete_confirmation = (self.deletion == Deletion::Confirming).then(|| Confirmation {
+            // O nome gravado agora, que a CLI pode ter mudado.
+            title: format!("Delete “{}”?", shortened(profile.map_or(&self.base.name, |p| &p.name))),
+            message: "Its saved password is removed from the Keychain too. You can’t undo this.".into(),
+            cancel: "Cancel".into(),
+            confirm: "Delete".into(),
+        });
         ProfileEditor {
             id: self.id,
             title: if self.is_new { "New Profile" } else { "Edit Profile" }.into(),
@@ -333,11 +382,24 @@ impl Editor {
             focus_networks: self.focus_networks,
             notice: in_use.then(|| "This Profile is in use. Changes apply the next time you connect.".into()),
             error: self.error.clone(),
-            busy: saving,
+            busy: self.busy(),
+            delete,
+            delete_confirmation,
             cancel: "Cancel".into(),
-            save: if saving { "Saving…" } else { "Save" }.into(),
+            save: if self.saving.is_some() { "Saving…" } else { "Save" }.into(),
         }
     }
+}
+
+/// Um nome enorme esticaria o alerta até os botões saírem da tela. O corte é no meio: o fim costuma ser o
+/// que distingue um Profile do outro.
+fn shortened(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= 120 {
+        return name.into();
+    }
+    let (head, tail) = (&chars[..80], &chars[chars.len() - 30..]);
+    head.iter().chain(&['…']).chain(tail).collect()
 }
 
 fn items(text: &str) -> Vec<String> {

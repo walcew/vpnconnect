@@ -105,10 +105,15 @@ impl ProfileStore {
         Ok(profile)
     }
 
-    fn delete(&self, id: &str) -> Result<(), String> {
+    pub(crate) fn delete(&self, id: &str) -> Result<(), String> {
         let mut profiles = self.get_all()?;
         profiles.retain(|p| p.id != id);
         self.save(&profiles)
+    }
+
+    /// Regrava a lista como está: quem vai apagar algo sem volta descobre antes se o arquivo aceita escrita.
+    pub(crate) fn check_writable(&self) -> Result<(), String> {
+        self.save(&self.get_all()?)
     }
 
     fn save(&self, profiles: &[VpnProfile]) -> Result<(), String> {

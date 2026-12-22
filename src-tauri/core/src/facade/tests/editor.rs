@@ -1,4 +1,4 @@
-//! A sheet de Profile: criar e editar.
+//! A sheet de Profile: criar, editar e excluir.
 
 use super::*;
 
@@ -644,4 +644,460 @@ fn what_opens_a_sheet_is_disabled_while_a_sheet_or_a_request_is_open() {
     let s = shell.next();
     let Panel::Message { button, .. } = &s.panel else { panic!("{:?}", s.panel) };
     assert_eq!((button.as_ref(), s.new_profile.enabled), (Some(&s.new_profile), false));
+}
+
+/// Abre a sheet do Profile e a confirmação da exclusão.
+fn asking_to_delete(shell: &Shell, id: &str) -> ProfileEditor {
+    let editor = shell.edit(id);
+    shell.facade.ask_delete_profile(editor.id);
+    shell.until("the confirmation", |s| s.editor.as_ref().is_some_and(|e| e.delete_confirmation.is_some()));
+    editor
+}
+
+fn saved_names(shell: &Shell) -> Vec<String> {
+    shell.saved().into_iter().map(|p| p.name).collect()
+}
+
+fn delete_button(enabled: bool, hint: Option<&str>) -> Option<DeleteButton> {
+    Some(DeleteButton { label: "Delete Profile…".into(), enabled, hint: hint.map(Into::into) })
+}
+
+#[test]
+fn deleting_asks_first_and_takes_the_password_of_that_profile_only() {
+    let shell = Shell::open(&[profile("alpha"), profile("mike"), profile("zulu")]);
+    for name in ["alpha", "mike"] {
+        std::fs::write(shell.dir.join(format!("vpn-{name}")), name).unwrap();
+    }
+    shell.next();
+    select(&shell, "mike");
+    let editor = shell.edit("mike");
+    let s = shell.shown.borrow().clone().unwrap();
+    assert_eq!((s.editor.unwrap().delete, editor.delete_confirmation.clone()), (delete_button(true, None), None));
+
+    // Sem a confirmação aberta, a ação não apaga nada.
+    shell.facade.delete_profile(editor.id);
+    assert_eq!(shell.next().editor.map(|e| e.error), Some(None));
+
+    shell.facade.ask_delete_profile(editor.id);
+    let confirmation = shell.next().editor.unwrap().delete_confirmation;
+    let expected = Confirmation {
+        title: "Delete “mike”?".into(),
+        message: "Its saved password is removed from the Keychain too. You can’t undo this.".into(),
+        cancel: "Cancel".into(),
+        confirm: "Delete".into(),
+    };
+    assert_eq!(confirmation, Some(expected));
+    // Cancelar fecha só a confirmação.
+    shell.facade.cancel_delete_profile(editor.id);
+    assert_eq!(shell.next().editor.map(|e| e.delete_confirmation), Some(None));
+    assert_eq!((saved_names(&shell), shell.password("mike").as_deref()), (vec!["alpha".into(), "mike".into(), "zulu".into()], Some("mike")));
+
+    shell.facade.ask_delete_profile(editor.id);
+    shell.next();
+    shell.facade.delete_profile(editor.id);
+    let s = shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!((names(&s), s.selected_id.as_deref()), (vec!["alpha", "zulu"], Some("alpha")));
+    assert_eq!(saved_names(&shell), ["alpha", "zulu"]);
+    assert_eq!((shell.password("mike"), shell.password("alpha").as_deref()), (None, Some("alpha")));
+}
+
+#[test]
+fn after_deleting_the_last_profile_of_the_list_the_first_is_selected_and_then_none() {
+    let shell = Shell::open(&[profile("alpha"), profile("mike")]);
+    shell.next();
+    select(&shell, "mike");
+    for (id, selected) in [("mike", Some("alpha")), ("alpha", None)] {
+        let editor = asking_to_delete(&shell, id);
+        shell.facade.delete_profile(editor.id);
+        let s = shell.until("the sheet to close", |s| s.editor.is_none());
+        assert_eq!(s.selected_id.as_deref(), selected);
+    }
+    let shown = shell.shown.borrow();
+    let Panel::Message { title, .. } = &shown.as_ref().unwrap().panel else { panic!("a Profile in the panel") };
+    assert_eq!(title, "No Profiles yet");
+}
+
+#[test]
+fn creating_a_profile_offers_no_delete() {
+    let shell = Shell::open(&[]);
+    shell.next();
+    let editor = shell.create();
+    assert_eq!(editor.delete, None);
+    shell.facade.ask_delete_profile(editor.id);
+    assert_eq!(shell.next().editor.map(|e| e.delete_confirmation), Some(None));
+}
+
+const IN_USE: &str = "This Profile has an active session or a login in progress. Disconnect before deleting it.";
+const PASSWORD_GONE: &str = "Its saved password was already removed from the Keychain.";
+
+fn sheet(s: &Snapshot) -> &ProfileEditor {
+    s.editor.as_ref().expect("no sheet")
+}
+
+/// As senhas em arquivos de `dir`, com a exclusão à espera de um envio no canal: `false` a recusa.
+fn slow_deletes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<String>) {
+    let (answer, answers) = mpsc::channel::<bool>();
+    let (asks, asked) = mpsc::channel();
+    let files = file_keychain(dir);
+    let remove = files.delete;
+    let delete = move |id: &str| {
+        let _ = asks.send(id.to_string());
+        if answers.recv() == Ok(false) { Err("Failed to delete password from Keychain: denied".into()) } else { remove(id) }
+    };
+    (Keychain { delete: Box::new(delete), ..files }, answer, asked)
+}
+
+fn asked_to_delete(asked: &Receiver<String>) -> String {
+    asked.recv_timeout(Duration::from_secs(5)).expect("the password deletion did not reach the Keychain")
+}
+
+/// A fachada sem Helper, com `alpha` e a senha dele, e o Keychain que apaga quando o teste manda.
+fn deleting_alpha() -> (Shell, ProfileEditor, Sender<bool>, Receiver<String>) {
+    let dir = home(&[profile("alpha"), profile("mike")]);
+    std::fs::write(dir.join("vpn-alpha"), "old").unwrap();
+    let (keychain, answer, asked) = slow_deletes(&dir);
+    let shell = Shell::open_with_keychain(dir, keychain);
+    shell.next();
+    let editor = asking_to_delete(&shell, "alpha");
+    shell.facade.delete_profile(editor.id);
+    assert_eq!(asked_to_delete(&asked), "alpha");
+    (shell, editor, answer, asked)
+}
+
+#[test]
+fn the_profile_of_the_session_cannot_be_deleted_and_the_sheet_follows_the_session() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], idle());
+    std::fs::write(shell.dir.join("vpn-alpha"), "old").unwrap();
+    shell.next();
+    helper.wait_for("status");
+    let editor = asking_to_delete(&shell, "alpha");
+    let reconnecting = json!({"state": "connecting", "profile_id": "alpha", "resuming": true});
+    for state in [connecting("alpha"), waiting_saml("alpha", "https://idp.example"), connected("alpha"), reconnecting] {
+        // A Sessão começa com a confirmação aberta: ela fecha.
+        helper.emit(state.clone());
+        let s = shell.until("in use", |s| sheet(s).notice.is_some());
+        assert_eq!((&sheet(&s).delete, &sheet(&s).delete_confirmation), (&delete_button(false, Some("Disconnect to delete")), &None), "{state}");
+
+        // O clique que chega atrasado, e o pedido de confirmar de novo, não apagam.
+        shell.facade.delete_profile(editor.id);
+        assert_eq!(error(&shell.next()), IN_USE);
+        shell.facade.ask_delete_profile(editor.id);
+        assert_eq!(sheet(&shell.next()).delete_confirmation, None);
+
+        helper.emit(idle());
+        let s = shell.until("free", |s| sheet(s).notice.is_none());
+        assert_eq!((&sheet(&s).delete, &sheet(&s).delete_confirmation), (&delete_button(true, None), &None), "{state}");
+        shell.facade.ask_delete_profile(editor.id);
+        shell.until("the confirmation", |s| sheet(s).delete_confirmation.is_some());
+    }
+    assert_eq!((saved_names(&shell), shell.password("alpha").as_deref()), (vec!["alpha".into(), "mike".into()], Some("old")));
+}
+
+#[test]
+fn a_session_the_window_has_not_heard_of_still_blocks_the_deletion() {
+    let dir = home(&[browser("alpha")]);
+    std::fs::write(dir.join("vpn-alpha"), "old").unwrap();
+    let by_cli = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let connected_now = by_cli.clone();
+    // A CLI conectou e o evento ainda não chegou: só a resposta do `status` conta.
+    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), move |_| {
+        if connected_now.load(std::sync::atomic::Ordering::SeqCst) { vec![response(connected("alpha"))] } else { vec![current_state()] }
+    });
+    let shell = Shell::open_in(dir);
+    shell.next();
+    helper.wait_for("status");
+    let editor = asking_to_delete(&shell, "alpha");
+    by_cli.store(true, std::sync::atomic::Ordering::SeqCst);
+    shell.facade.delete_profile(editor.id);
+    let s = shell.until("the reason", |s| sheet(s).error.is_some());
+    assert_eq!((error(&s), sheet(&s).busy), (IN_USE, false));
+    assert_eq!((saved_names(&shell), shell.password("alpha").as_deref()), (vec!["alpha".into()], Some("old")));
+}
+
+#[test]
+fn a_profile_waiting_for_a_switch_or_for_its_otp_cannot_be_deleted() {
+    // A troca: o destino espera a Sessão do outro acabar.
+    let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], connected("alpha"));
+    shell.until_title("Connected");
+    let s = select(&shell, "mike");
+    assert_eq!(s.selected_id.as_deref(), Some("mike"));
+    shell.press("Connect");
+    helper.wait_for("disconnect");
+    let editor = shell.edit("mike");
+    let s = shell.shown.borrow().clone().unwrap();
+    assert_eq!(sheet(&s).delete, delete_button(false, Some("Disconnect to delete")));
+    shell.facade.delete_profile(editor.id);
+    assert_eq!(error(&shell.next()), IN_USE);
+    drop(shell);
+
+    // O OTP pedido antes de conectar, que chega com a sheet já aberta.
+    let dir = home(&[VpnProfile { username: Some("j.doe".into()), otp_required: true, ..profile("alpha") }]);
+    std::fs::write(dir.join("vpn-alpha"), "s3cret").unwrap();
+    let shell = Shell::open_in(dir);
+    shell.next();
+    let editor = asking_to_delete(&shell, "alpha");
+    shell.connect("alpha");
+    let s = shell.until("the OTP request", |s| s.request.is_some());
+    assert_eq!((&sheet(&s).delete, &sheet(&s).delete_confirmation), (&delete_button(false, Some("Disconnect to delete")), &None));
+    shell.facade.delete_profile(editor.id);
+    assert_eq!(error(&shell.next()), IN_USE);
+    assert_eq!(shell.password("alpha").as_deref(), Some("s3cret"));
+}
+
+#[test]
+fn a_login_that_asks_for_something_closes_the_confirmation() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], idle());
+    std::fs::write(shell.dir.join("vpn-alpha"), "old").unwrap();
+    shell.next();
+    helper.wait_for("status");
+    let editor = asking_to_delete(&shell, "alpha");
+    helper.emit(waiting_otp("mike", "Code?"));
+    let s = shell.until("the request", |s| s.request.is_some());
+    assert_eq!((&sheet(&s).delete_confirmation, sheet(&s).id), (&None, editor.id));
+    // Com o pedido à vista, nem a confirmação abre nem o clique atrasado apaga.
+    shell.facade.ask_delete_profile(editor.id);
+    assert_eq!(sheet(&shell.next()).delete_confirmation, None);
+    shell.facade.delete_profile(editor.id);
+    assert_eq!(sheet(&shell.next()).error, None);
+    assert_eq!(shell.password("alpha").as_deref(), Some("old"));
+}
+
+#[test]
+fn cancel_while_the_helper_is_asked_deletes_nothing() {
+    let dir = home(&[profile("alpha"), profile("mike")]);
+    std::fs::write(dir.join("vpn-alpha"), "old").unwrap();
+    let (answer, answers) = mpsc::channel::<()>();
+    let answers = Mutex::new(answers);
+    let slow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hold = slow.clone();
+    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), move |_| {
+        if hold.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = answers.lock().unwrap().recv_timeout(Duration::from_secs(4));
+        }
+        vec![current_state()]
+    });
+    let shell = Shell::open_in(dir);
+    shell.next();
+    helper.wait_for("status");
+    let editor = asking_to_delete(&shell, "alpha");
+    slow.store(true, std::sync::atomic::Ordering::SeqCst);
+    shell.facade.delete_profile(editor.id);
+    let s = shell.next();
+    let deleting = DeleteButton { label: "Deleting…".into(), enabled: false, hint: None };
+    assert_eq!((sheet(&s).busy, &sheet(&s).delete, sheet(&s).save.as_str()), (true, &Some(deleting), "Save"));
+    shell.facade.close_editor(editor.id);
+    assert_eq!(shell.next().editor, None);
+    slow.store(false, std::sync::atomic::Ordering::SeqCst);
+    answer.send(()).unwrap();
+
+    // O marco: a exclusão seguinte passa pela mesma fila, depois da resposta atrasada.
+    let editor = asking_to_delete(&shell, "mike");
+    shell.facade.delete_profile(editor.id);
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!((saved_names(&shell), shell.password("alpha").as_deref()), (vec!["alpha".into()], Some("old")));
+}
+
+#[test]
+fn cancel_before_the_keychain_is_reached_keeps_the_profile_and_its_password() {
+    let dir = home(&[browser("alpha"), profile("mike"), VpnProfile { username: Some("j.doe".into()), ..profile("zulu") }]);
+    std::fs::write(dir.join("vpn-mike"), "old").unwrap();
+    let helper = FakeHelper::with_state(&dir.join("helper.sock"), connected("alpha"));
+    let (answer, keychain) = mpsc::channel::<()>();
+    // A leitura da senha do zulu, numa troca, segura a fila do Keychain.
+    let get = move |_: &str| {
+        let _ = keychain.recv();
+        Ok(Some("s3cret".into()))
+    };
+    let (asks, asked) = mpsc::channel();
+    let files = file_keychain(&dir);
+    let remove = files.delete;
+    let delete = move |id: &str| {
+        let _ = asks.send(id.to_string());
+        remove(id)
+    };
+    let shell = Shell::open_with_keychain(dir, Keychain { get: Box::new(get), delete: Box::new(delete), ..files });
+    shell.until_title("Connected");
+    select(&shell, "zulu");
+    shell.press("Connect");
+    let editor = asking_to_delete(&shell, "mike");
+    shell.facade.delete_profile(editor.id);
+    // O `disconnect` passa pela fila do Helper depois da pergunta: quando ele chega lá, a resposta já saiu
+    // para a fachada, antes de qualquer evento seguinte.
+    select(&shell, "alpha");
+    shell.facade.perform(Command::Disconnect);
+    helper.wait_for("disconnect");
+    helper.emit(idle());
+    shell.until_title("Not connected");
+    shell.facade.close_editor(editor.id);
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    answer.send(()).unwrap();
+
+    // O marco: um Save com senha passa pela mesma fila, depois da exclusão desistida.
+    let editor = shell.create();
+    shell.facade.save_profile(editor.id, acme(), "new".into());
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    assert!(asked.try_recv().is_err(), "a password was deleted");
+    assert_eq!((shell.saved().len(), shell.password("mike").as_deref()), (4, Some("old")));
+}
+
+#[test]
+fn once_the_password_is_being_deleted_nothing_else_happens_to_the_profile() {
+    let (shell, editor, answer, asked) = deleting_alpha();
+    shell.until("deleting", |s| sheet(s).busy);
+    // O segundo clique, o Cancel, o Save e um Connect pelo menu chegam com o Keychain trabalhando.
+    shell.facade.delete_profile(editor.id);
+    shell.facade.close_editor(editor.id);
+    shell.facade.save_profile(editor.id, editor.draft.clone(), "new".into());
+    shell.facade.perform(Command::Connect { profile_id: "alpha".into() });
+    for _ in 0..4 {
+        let s = shell.next();
+        assert_eq!((sheet(&s).busy, status(&s, "alpha")), (true, None));
+    }
+    answer.send(true).unwrap();
+    let s = shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!((names(&s), s.selected_id.as_deref()), (vec!["mike"], Some("mike")));
+    assert_eq!((shell.password("alpha"), asked.try_recv().is_err()), (None, true));
+    // Depois de fechada, o clique atrasado não apaga o que está selecionado.
+    shell.facade.delete_profile(editor.id);
+    assert_eq!(names(&shell.next()), ["mike"]);
+}
+
+#[test]
+fn a_keychain_that_refuses_keeps_the_profile_and_says_why() {
+    let (shell, editor, answer, asked) = deleting_alpha();
+    answer.send(false).unwrap();
+    let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
+    assert_eq!((error(&s), sheet(&s).busy, &sheet(&s).delete), ("Failed to delete password from Keychain: denied", false, &delete_button(true, None)));
+    assert_eq!((saved_names(&shell), shell.password("alpha").as_deref()), (vec!["alpha".into(), "mike".into()], Some("old")));
+
+    // De novo, agora aceito.
+    shell.facade.ask_delete_profile(editor.id);
+    shell.until("the confirmation", |s| sheet(s).delete_confirmation.is_some());
+    shell.facade.delete_profile(editor.id);
+    asked_to_delete(&asked);
+    answer.send(true).unwrap();
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!((saved_names(&shell), shell.password("alpha")), (vec!["mike".into()], None));
+}
+
+#[test]
+fn a_session_that_starts_while_the_password_is_deleted_keeps_the_profile_and_warns() {
+    let dir = home(&[browser("alpha")]);
+    std::fs::write(dir.join("vpn-alpha"), "old").unwrap();
+    let (keychain, answer, asked) = slow_deletes(&dir);
+    let helper = FakeHelper::with_state(&dir.join("helper.sock"), idle());
+    let shell = Shell::open_with_keychain(dir, keychain);
+    shell.next();
+    helper.wait_for("status");
+    let editor = asking_to_delete(&shell, "alpha");
+    shell.facade.delete_profile(editor.id);
+    asked_to_delete(&asked);
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    answer.send(true).unwrap();
+    let s = shell.until("the warning", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
+    assert_eq!(error(&s), format!("{IN_USE} {PASSWORD_GONE}"));
+    assert_eq!(saved_names(&shell), ["alpha"]);
+}
+
+#[test]
+fn a_file_that_does_not_take_writes_is_refused_before_the_keychain() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = home(&[profile("alpha")]);
+    let (keychain, _answer, asked) = slow_deletes(&dir);
+    let shell = Shell::open_with_keychain(dir, keychain);
+    shell.next();
+    let editor = asking_to_delete(&shell, "alpha");
+    let mode = |m| std::fs::set_permissions(&shell.dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    shell.facade.delete_profile(editor.id);
+    let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
+    mode(0o700);
+    assert!(error(&s).starts_with("Failed to write profiles: "), "{}", error(&s));
+    assert!(asked.try_recv().is_err(), "the password was sent to the Keychain");
+    assert_eq!(saved_names(&shell), ["alpha"]);
+}
+
+#[test]
+fn a_file_that_fails_after_the_password_is_gone_says_so() {
+    let (shell, _, answer, _asked) = deleting_alpha();
+    std::fs::write(shell.dir.join("profiles.json"), "{").unwrap();
+    answer.send(true).unwrap();
+    let s = shell.until("the warning", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
+    assert!(error(&s).starts_with("Failed to parse profiles: "), "{}", error(&s));
+    assert!(error(&s).ends_with(&format!(". {PASSWORD_GONE}")), "{}", error(&s));
+    assert_eq!(std::fs::read_to_string(shell.dir.join("profiles.json")).unwrap(), "{");
+}
+
+#[test]
+fn the_confirmation_is_of_the_profile_whatever_the_cli_does_to_it() {
+    let shell = Shell::open(&[profile("alpha"), profile("mike")]);
+    std::fs::write(shell.dir.join("vpn-alpha"), "old").unwrap();
+    shell.next();
+    let editor = asking_to_delete(&shell, "alpha");
+    write(&shell.dir, &[VpnProfile { name: "renamed".into(), ..profile("alpha") }, profile("mike")]);
+    shell.facade.reload();
+    let s = shell.next();
+    assert_eq!(sheet(&s).delete_confirmation.as_ref().map(|c| c.title.as_str()), Some("Delete “renamed”?"));
+    shell.facade.delete_profile(editor.id);
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!((saved_names(&shell), shell.password("alpha")), (vec!["mike".into()], None));
+
+    // Já removido pela CLI: confirmar fecha a sheet e limpa a senha que tenha sobrado.
+    let editor = asking_to_delete(&shell, "mike");
+    write(&shell.dir, &[profile("zulu")]);
+    std::fs::write(shell.dir.join("vpn-mike"), "old").unwrap();
+    shell.facade.delete_profile(editor.id);
+    let s = shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!((names(&s), s.selected_id.as_deref(), shell.password("mike")), (vec!["zulu"], Some("zulu"), None));
+}
+
+#[test]
+fn the_reason_the_last_session_of_a_deleted_profile_ended_goes_with_it() {
+    let (shell, helper) = refused_certificate(&[browser("alpha")], &digest("9f"));
+    let request = shell.until_request();
+    shell.facade.cancel_request(request.id);
+    let s = shell.until("no request", |s| s.request.is_none());
+    assert_eq!(status(&s, "alpha"), Some(("Couldn’t connect", Tone::Failed)));
+    let editor = asking_to_delete(&shell, "alpha");
+    shell.facade.delete_profile(editor.id);
+    shell.until("the sheet to close", |s| s.editor.is_none());
+
+    // Só um Profile de volta com o mesmo id mostraria o motivo guardado.
+    write(&shell.dir, &[browser("alpha")]);
+    shell.facade.reload();
+    assert_eq!(status(&shell.next(), "alpha"), None);
+    drop(helper);
+}
+
+#[test]
+fn a_very_long_name_is_shortened_in_the_confirmation_keeping_both_ends() {
+    let name = format!("{}{}{}", "a".repeat(200), "é".repeat(200), " (production)");
+    let shell = Shell::open(&[VpnProfile { name, ..profile("alpha") }]);
+    shell.next();
+    asking_to_delete(&shell, "alpha");
+    let shown = shell.shown.borrow();
+    let title = &sheet(shown.as_ref().unwrap()).delete_confirmation.as_ref().unwrap().title;
+    assert_eq!(*title, format!("Delete “{}…{} (production)”?", "a".repeat(80), "é".repeat(17)));
+}
+
+#[test]
+fn a_profile_cannot_be_deleted_while_its_save_waits_for_the_keychain() {
+    let dir = home(&[profile("alpha")]);
+    std::fs::write(dir.join("vpn-alpha"), "old").unwrap();
+    let (keychain, answer, asked) = slow_writes(&dir);
+    let shell = Shell::open_with_keychain(dir, keychain);
+    shell.next();
+    let editor = shell.edit("alpha");
+    shell.facade.save_profile(editor.id, editor.draft.clone(), "new".into());
+    asked_to_save(&asked);
+    let s = shell.next();
+    assert_eq!(sheet(&s).delete, delete_button(false, None));
+    shell.facade.ask_delete_profile(editor.id);
+    assert_eq!(sheet(&shell.next()).delete_confirmation, None);
+    shell.facade.delete_profile(editor.id);
+    shell.next();
+    answer.send(true).unwrap();
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!((saved_names(&shell), shell.password("alpha").as_deref()), (vec!["alpha".into()], Some("new")));
 }

@@ -11,6 +11,7 @@ use super::{Action, Keychain};
 use crate::helper_client::{self, Cause, Credentials, Incoming, SessionEnd, Watched};
 use crate::models::{ConnectionState, VpnProfile};
 use crate::preconnect;
+use crate::profile_store::has_session;
 use crate::settings_store::SettingsStore;
 
 /// Entrega os estados do Helper à fachada, reabrindo o canal sempre que ele cai, e avisa se ele sumiu.
@@ -36,6 +37,8 @@ enum HelperRequest {
     Disconnect(String),
     Code(String),
     Status,
+    /// Se este Profile tem a Sessão, para a exclusão dele.
+    HasSession(String),
 }
 
 /// O que vai para a thread do Keychain, que faz um por vez e na ordem.
@@ -43,6 +46,7 @@ enum KeychainJob {
     Prepare(u64, Box<VpnProfile>),
     Save { id: u64, profile_id: String, password: String, is_new: bool },
     Undo(SavedPassword),
+    Delete { id: u64, profile_id: String },
 }
 
 /// Uma senha que acabou de entrar no Keychain, e o que havia no lugar dela, se deu para ler.
@@ -68,8 +72,9 @@ impl SavedPassword {
 pub(super) struct Requests {
     queue: Sender<(u64, HelperRequest)>,
     keychain: Sender<KeychainJob>,
-    /// O id da sheet cuja senha ainda pode ser desistida, ou 0. Quem o troca por 0 primeiro decide: a
-    /// thread do Keychain, que então entrega a senha gravada, ou o Cancel, e ela a desfaz.
+    /// O id da sheet cujo Save ou exclusão ainda pode ser desistido, ou 0. Quem o troca por 0 primeiro
+    /// decide: o Cancel ou a thread do Keychain, que então entrega a senha gravada (desistido, ela a
+    /// desfaz) ou apaga a senha.
     saving: Arc<AtomicU64>,
     /// O id do pedido (`connect` ou `disconnect`) que ainda pode ser desistido, ou 0. Quem o troca por 0
     /// primeiro decide: a thread dos pedidos, que então o manda, ou a desistência.
@@ -112,6 +117,13 @@ impl Requests {
                         saved.undo(&keychain);
                         continue;
                     }
+                    KeychainJob::Delete { id, profile_id } => {
+                        // Apagar não tem volta: a partir daqui o Cancel já não vale.
+                        if !take(&wanted, id) {
+                            continue;
+                        }
+                        Action::PasswordDeleted { id, result: (keychain.delete)(&profile_id) }
+                    }
                 };
                 let _ = done.send(action);
             }
@@ -131,6 +143,9 @@ impl Requests {
                         Action::Answer { id, result }
                     }
                     HelperRequest::Code(code) => Action::CodeSent { id, result: requester.send_code(&code) },
+                    HelperRequest::HasSession(profile_id) => {
+                        Action::SessionChecked { id, held: has_session(&requester.socket, &profile_id) }
+                    }
                     HelperRequest::Status => {
                         let (state, cert_digest, cause) = requester.status();
                         Action::Status { id, state, cert_digest, cause }
@@ -152,7 +167,17 @@ impl Requests {
         let _ = self.keychain.send(KeychainJob::Save { id, profile_id, password, is_new });
     }
 
-    /// Desiste da senha da sheet `id`: o Keychain fica como estava. `false` se ela já foi gravada.
+    /// O primeiro passo da exclusão da sheet `id`, que o Cancel ainda desfaz.
+    pub fn check_session(&self, id: u64, profile_id: String) {
+        self.saving.store(id, SeqCst);
+        self.push(id, HelperRequest::HasSession(profile_id));
+    }
+
+    pub fn delete_password(&self, id: u64, profile_id: String) {
+        let _ = self.keychain.send(KeychainJob::Delete { id, profile_id });
+    }
+
+    /// Desiste do Save ou da exclusão da sheet `id`: o Keychain fica como estava. `false` se já não dá.
     pub fn cancel_password(&self, id: u64) -> bool {
         take(&self.saving, id)
     }
