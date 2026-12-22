@@ -14,6 +14,7 @@ struct Observed {
     snapshots: Sender<Snapshot>,
     throughput: Sender<Throughput>,
     urls: Sender<String>,
+    windows: Sender<()>,
 }
 
 impl FacadeObserver for Observed {
@@ -28,6 +29,10 @@ impl FacadeObserver for Observed {
     fn on_open_url(&self, url: String) {
         let _ = self.urls.send(url);
     }
+
+    fn on_show_window(&self) {
+        let _ = self.windows.send(());
+    }
 }
 
 /// A fachada sobre um diretório próprio: Profiles, settings, Keychain em arquivo e socket do Helper.
@@ -37,6 +42,7 @@ struct Shell {
     snapshots: Receiver<Snapshot>,
     throughput: Receiver<Throughput>,
     urls: Receiver<String>,
+    windows: Receiver<()>,
     /// Os prazos pedidos ao relógio, que só vencem quando o teste manda.
     timers: Receiver<(Duration, Expire)>,
     /// O que a janela mostra agora.
@@ -66,6 +72,7 @@ impl Shell {
         let (samples, throughput) = mpsc::channel();
         let (opens, urls) = mpsc::channel();
         let (clock, timers) = mpsc::channel();
+        let (raises, windows) = mpsc::channel();
         let home = Home {
             profiles: Ok(ProfileStore::with_path(dir.join("profiles.json"))),
             settings: Ok(SettingsStore::with_path(dir.join("settings.json"))),
@@ -75,8 +82,8 @@ impl Shell {
                 let _ = clock.send((wait, expire));
             }),
         };
-        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens }));
-        Self { dir, facade, snapshots, throughput, urls, timers, shown: RefCell::default() }
+        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens, windows: raises }));
+        Self { dir, facade, snapshots, throughput, urls, windows, timers, shown: RefCell::default() }
     }
 
     fn next(&self) -> Snapshot {
@@ -2331,4 +2338,48 @@ fn an_attempt_that_ended_while_the_channel_was_down_still_asks_about_its_certifi
     helper.emit(failed("Login failed: old"));
     let request = shell.until_request();
     assert_eq!(request.confirm, "Trust and Connect");
+}
+
+impl Shell {
+    /// Quantas vezes a casca foi mandada mostrar a janela até o último snapshot lido: o efeito sai antes dele.
+    fn raised(&self) -> usize {
+        self.windows.try_iter().count()
+    }
+}
+
+#[test]
+fn each_request_asks_the_shell_to_show_the_window_once() {
+    let (shell, helper) = asked_for_a_code(accepts_the_code());
+    let first = shell.until_request().id;
+    assert_eq!(shell.raised(), 1);
+    // O mesmo pedido, num canal reaberto ou noutra ação, não mostra de novo.
+    select(&shell, "mike");
+    write(&shell.dir, &[browser("alpha"), browser("mike"), browser("zulu")]);
+    helper.drop_connections();
+    shell.until("the reread", |s| s.profiles.len() == 3);
+    assert_eq!(shell.raised(), 0);
+
+    shell.facade.submit_code(first, "0000".into());
+    assert_eq!(shell.next().request, None);
+    wait_for_requests(&helper, "otp", 1);
+    helper.emit(waiting_otp("alpha", PROMPT));
+    shell.until_request();
+    assert_eq!(shell.raised(), 1);
+}
+
+#[test]
+fn every_kind_of_request_shows_the_window_and_a_login_from_elsewhere_does_not() {
+    let (shell, _helper) = with_otp_profile(idle());
+    shell.next();
+    shell.connect("mike");
+    shell.until_request();
+    assert_eq!(shell.raised(), 1);
+
+    let (shell, _helper) = refused_certificate(&[browser("alpha")], &digest("aa"));
+    shell.until_request();
+    assert_eq!(shell.raised(), 1);
+
+    let (shell, _helper) = Shell::with_helper(&[browser("alpha")], waiting_otp("alpha", PROMPT));
+    shell.until_title("Connecting…");
+    assert_eq!(shell.raised(), 0);
 }

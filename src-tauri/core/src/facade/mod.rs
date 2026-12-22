@@ -36,6 +36,9 @@ pub trait FacadeObserver: Send {
     fn on_throughput(&self, throughput: Throughput);
     /// Abrir este endereço no navegador padrão, uma vez. Só chega http ou https.
     fn on_open_url(&self, url: String);
+    /// Há um pedido novo: trazer a janela principal para a frente. Uma vez por pedido, antes do
+    /// snapshot que o mostra.
+    fn on_show_window(&self);
 }
 
 /// O que muda o estado: as ações da casca e o que o Helper conta.
@@ -169,6 +172,8 @@ impl Facade {
             observer.on_throughput(throughput.clone());
             observer.on_snapshot(shown.clone());
             helper::listen(socket, events);
+            // O id do último pedido que mostrou a janela.
+            let mut raised = None;
             for action in inbox {
                 let from_shell = matches!(
                     action,
@@ -184,6 +189,10 @@ impl Facade {
                 state.watch_push_hint();
                 if let Some(url) = state.open_url.take().filter(|url| is_web_url(url)) {
                     observer.on_open_url(encode_invalid(&url));
+                }
+                if let Some(id) = state.session.asking().map(|a| a.id()).filter(|id| raised != Some(*id)) {
+                    raised = Some(id);
+                    observer.on_show_window();
                 }
                 let reading = state.throughput();
                 if reading != throughput {
