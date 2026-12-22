@@ -829,7 +829,7 @@ fn a_login_waiting_for_the_keychain_is_dropped_when_another_session_starts() {
 #[test]
 fn a_helper_that_is_gone_ends_the_session_and_the_login() {
     let cases = [
-        (connected("alpha"), "Not connected", Tone::Off, vec!["Connect"]),
+        (connected("alpha"), "Not connected", Tone::Off, vec!["Show Log", "Connect"]),
         (connecting("alpha"), "Couldn’t connect", Tone::Failed, vec!["Show Log", "Connect"]),
     ];
     for (state, title, tone, buttons) in cases {
@@ -1673,12 +1673,13 @@ fn an_attempt_given_up_at_the_one_time_password_already_cleared_the_reason() {
 
 #[test]
 fn an_end_without_a_cause_is_neither_a_drop_nor_an_expiry() {
-    // O Disconnect de outro cliente.
+    // O Disconnect de outro cliente, a CLI entre eles: o Helper não manda `reason`, e não há o que ler no log.
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
     shell.until_title("Connected");
     helper.emit(idle());
     let s = shell.until_title("Not connected");
     assert_eq!((status(&s, "alpha"), header(&s).subtitle.as_str()), (None, "Ready to connect."));
+    assert_eq!(face(&s).2, ["Connect"]);
 
     // Um fim com motivo e sem `cause`, como o de um Helper antigo: o painel mostra o do Helper.
     helper.emit(connected("alpha"));
@@ -1686,6 +1687,7 @@ fn an_end_without_a_cause_is_neither_a_drop_nor_an_expiry() {
     helper.emit(json!({"state": "disconnected", "reason": "Tunnel dropped: no answer from the gateway"}));
     let s = shell.until_title("Not connected");
     assert_eq!((status(&s, "alpha"), header(&s).subtitle.as_str()), (None, "Tunnel dropped: no answer from the gateway"));
+    assert_eq!(face(&s).2, ["Show Log", "Connect"]);
 }
 
 fn full_tunnel(id: &str) -> Value {

@@ -425,8 +425,9 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
             let buttons = match &status {
                 Status::Connected(_) | Status::Reconnecting => vec![button("Disconnect", Command::Disconnect)],
                 Status::Disconnecting => vec![],
-                Status::Failed(_) | Status::Dropped(_) => vec![button("Show Log", Command::ShowLog), connect()],
-                Status::Expired(_) | Status::Ended(_) => vec![connect()],
+                // Fim anormal: o log diz o que houve. O disconnect pedido não deixa fim nenhum.
+                Status::Failed(_) | Status::Dropped(_) | Status::Ended(_) => vec![button("Show Log", Command::ShowLog), connect()],
+                Status::Expired(_) => vec![connect()],
                 Status::WaitingSignIn(url) if is_web_url(url) => vec![
                     button("Open Browser Again", Command::OpenBrowser { profile_id: p.id.clone() }),
                     cancel(),
