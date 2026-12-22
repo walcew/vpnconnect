@@ -1994,6 +1994,59 @@ fn the_otp_request_goes_away_with_a_session_from_elsewhere_or_with_the_helper() 
 }
 
 #[test]
+fn an_otp_for_a_profile_that_was_removed_ends_the_attempt_and_sends_nothing() {
+    let (shell, helper) = with_otp_profile(connected("alpha"));
+    shell.until_title("Connected");
+    select(&shell, "mike");
+    shell.press("Connect");
+    let request = shell.until_request();
+    write(&shell.dir, &[browser("alpha")]);
+    shell.facade.submit_code(request.id, "123456".into());
+    // Os quadros do estado inicial podem publicar a releitura antes da resposta.
+    let s = shell.until("no request", |s| s.request.is_none());
+    assert_eq!(status(&s, "alpha"), Some(("Connected", Tone::Connected)));
+    // Marco: o Disconnect pedido depois é o único.
+    shell.press("Disconnect");
+    wait_for_requests(&helper, "disconnect", 1);
+    assert_eq!(sent(&helper), ["disconnect"]);
+}
+
+#[test]
+fn an_otp_goes_with_the_profile_as_it_is_saved_now() {
+    let (shell, helper) = with_otp_profile(idle());
+    shell.next();
+    shell.connect("mike");
+    let request = shell.until_request();
+    // A CLI mudou o gateway, o usuário e a senha com a sheet aberta.
+    let changed = VpnProfile { host: "new.example".into(), username: Some("m.roe".into()), ..otp_profile(&shell.dir, "mike") };
+    std::fs::write(shell.dir.join("vpn-mike"), "n3w").unwrap();
+    write(&shell.dir, &[browser("alpha"), changed]);
+    shell.facade.submit_code(request.id, "123456".into());
+    shell.until("no request", |s| s.request.is_none());
+    helper.wait_for("connect");
+    let connect = helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap();
+    assert_eq!(
+        (&connect["profile"]["host"], &connect["profile"]["username"], &connect["password"], &connect["otp"]),
+        (&json!("new.example"), &json!("m.roe"), &json!("n3w"), &json!("123456"))
+    );
+    assert_eq!(connects(&helper).len(), 1);
+}
+
+#[test]
+fn an_otp_the_profile_no_longer_requires_is_not_sent() {
+    let (shell, helper) = with_otp_profile(idle());
+    shell.next();
+    shell.connect("mike");
+    let request = shell.until_request();
+    let changed = VpnProfile { otp_required: false, ..otp_profile(&shell.dir, "mike") };
+    write(&shell.dir, &[browser("alpha"), changed]);
+    shell.facade.submit_code(request.id, "123456".into());
+    helper.wait_for("connect");
+    let connect = helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap();
+    assert_eq!((connect["password"].as_str(), connect["otp"].as_str()), (Some("s3cret"), None));
+}
+
+#[test]
 fn the_code_rule_is_the_one_of_the_helper() {
     let check = |code: &str| {
         let c = check_code(code.into());

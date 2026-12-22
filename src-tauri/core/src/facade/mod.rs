@@ -283,7 +283,8 @@ impl State {
             }
             Action::SubmitCode(id, code) => {
                 if check_code(code.clone()).ready {
-                    let step = self.session.submit_code(id, code.trim().into());
+                    self.reload();
+                    let step = self.session.submit_code(id, code.trim().into(), self.profiles.as_deref().unwrap_or_default());
                     self.run(step);
                 }
             }

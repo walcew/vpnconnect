@@ -280,12 +280,24 @@ impl Session {
         }
     }
 
-    /// A resposta ao pedido `id`, já conferida; a de um pedido que passou não faz nada.
+    /// A resposta ao pedido `id`, já conferida; a de um pedido que passou não faz nada. `profiles` são
+    /// os gravados agora: a CLI pode ter removido ou mudado o do OTP com a sheet aberta.
     #[must_use]
-    pub fn submit_code(&mut self, id: u64, code: String) -> Option<Step> {
+    pub fn submit_code(&mut self, id: u64, code: String, profiles: &[VpnProfile]) -> Option<Step> {
         match self.asking().filter(|a| a.id() == id)? {
             Asking::Otp(..) => {
-                self.attempt.as_mut()?.otp = Some(code);
+                let attempt = self.attempt.as_mut()?;
+                let Some(to) = profiles.iter().find(|p| p.id == attempt.to.id) else {
+                    self.attempt = None;
+                    return None;
+                };
+                attempt.otp = Some(code);
+                if *to != attempt.to {
+                    attempt.to = to.clone();
+                    // As credenciais lidas são do Profile de antes.
+                    attempt.creds = None;
+                    return Some(Step::Prepare(attempt.id, to.clone()));
+                }
                 self.advance()
             }
             Asking::Code { .. } => {
