@@ -339,9 +339,9 @@ impl State {
                 }
             }
             Action::Perform(Command::NewProfile) => self.open_editor(|id, _| Some(Editor::create(id))),
-            Action::Perform(Command::EditProfile { profile_id, networks }) => {
+            Action::Perform(Command::EditProfile { profile_id, focus_networks }) => {
                 self.reload();
-                self.open_editor(|id, profiles| profiles.iter().find(|p| p.id == profile_id).map(|p| Editor::edit(id, p, networks)));
+                self.open_editor(|id, profiles| profiles.iter().find(|p| p.id == profile_id).map(|p| Editor::edit(id, p, focus_networks)));
             }
             Action::SaveProfile { id, draft, password } => self.save(id, draft, password),
             Action::CloseEditor(id) => {

@@ -532,7 +532,7 @@ fn a_full_tunnel_session_is_announced_in_the_panel() {
             button: PanelButton {
                 label: "Choose Networks…".into(),
                 enabled: true,
-                command: Command::EditProfile { profile_id: "alpha".into(), networks: true },
+                command: Command::EditProfile { profile_id: "alpha".into(), focus_networks: true },
             },
         })
     );

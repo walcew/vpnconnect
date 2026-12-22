@@ -26,7 +26,7 @@ struct ProfileSheet: View {
 
         init(_ editor: ProfileEditor) {
             draft = editor.draft
-            advanced = editor.networks
+            advanced = editor.focusNetworks
         }
     }
 
@@ -88,7 +88,7 @@ struct ProfileSheet: View {
         .frame(width: Self.width)
         // Só o Cancel fecha sem gravar: assim o Rust sempre sabe.
         .interactiveDismissDisabled()
-        .onAppear { focused = editor.networks ? .networks : .name }
+        .onAppear { focused = editor.focusNetworks ? .networks : .name }
         // O foco segue no campo: sem isto, o VoiceOver não diria que o Save foi recusado. O valor vem do
         // parâmetro: aqui, `editor` ainda é o de antes.
         .onChange(of: editor.error) { error in
@@ -102,14 +102,15 @@ struct ProfileSheet: View {
 
     @ViewBuilder
     private func fields(_ form: ProfileForm) -> some View {
-        if let engine = form.fixedEngine {
-            LabeledContent(form.engineLabel) { Text(engine) }
-        } else {
+        switch form.engine {
+        case .fixed(let text):
+            LabeledContent(form.engineLabel) { Text(text) }
+        case .choice(let options):
             Picker(form.engineLabel, selection: Binding(
                 get: { typed.draft.engine },
                 set: { typed.draft = changeEngine(draft: typed.draft, engine: $0) }
             )) {
-                ForEach(form.engines, id: \.engine) { Text($0.label).tag($0.engine) }
+                ForEach(options, id: \.engine) { Text($0.label).tag($0.engine) }
             }
             .pickerStyle(.segmented)
         }

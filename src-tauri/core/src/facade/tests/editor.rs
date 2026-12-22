@@ -31,7 +31,7 @@ impl Shell {
     }
 
     fn edit(&self, id: &str) -> ProfileEditor {
-        self.facade.perform(Command::EditProfile { profile_id: id.into(), networks: false });
+        self.facade.perform(Command::EditProfile { profile_id: id.into(), focus_networks: false });
         self.until("the sheet", |s| s.editor.is_some()).editor.unwrap()
     }
 
@@ -100,11 +100,12 @@ fn the_form_follows_the_engine_and_the_sign_in() {
 #[test]
 fn the_engine_is_a_choice_only_on_creation_and_the_password_field_says_what_empty_means() {
     let new = profile_form(Engine::Checkpoint, AuthType::Password, None);
-    assert_eq!(new.engines.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fortinet SSL VPN", "Check Point"]);
-    assert_eq!((new.fixed_engine, new.password.unwrap().placeholder.as_str()), (None, "Stored in the Keychain"));
+    let EngineField::Choice { options } = new.engine else { panic!("{:?}", new.engine) };
+    assert_eq!(options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fortinet SSL VPN", "Check Point"]);
+    assert_eq!(new.password.unwrap().placeholder, "Stored in the Keychain");
 
     let edit = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Password));
-    assert_eq!((edit.engines.len(), edit.fixed_engine.as_deref()), (0, Some("Check Point · fixed after creation")));
+    assert_eq!(edit.engine, EngineField::Fixed { text: "Check Point · fixed after creation".into() });
     assert_eq!(edit.password.unwrap().placeholder, "Leave empty to keep the current one");
     // Quem entrava pelo navegador não tem uma senha a manter.
     let from_browser = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Saml));
@@ -580,7 +581,7 @@ fn a_second_sheet_never_replaces_the_open_one() {
     let shell = Shell::open(&[profile("alpha")]);
     shell.next();
     let editor = shell.create();
-    shell.facade.perform(Command::EditProfile { profile_id: "alpha".into(), networks: false });
+    shell.facade.perform(Command::EditProfile { profile_id: "alpha".into(), focus_networks: false });
     assert_eq!(shell.next().editor.map(|e| e.id), Some(editor.id));
     // O Cancel de uma sheet que já passou não fecha esta.
     shell.facade.close_editor(editor.id + 1);
@@ -588,7 +589,7 @@ fn a_second_sheet_never_replaces_the_open_one() {
     // Um Profile que não existe mais não abre nada.
     shell.facade.close_editor(editor.id);
     shell.next();
-    shell.facade.perform(Command::EditProfile { profile_id: "gone".into(), networks: false });
+    shell.facade.perform(Command::EditProfile { profile_id: "gone".into(), focus_networks: false });
     assert_eq!(shell.next().editor, None);
 }
 
@@ -600,7 +601,7 @@ fn edit_is_for_the_selected_profile() {
     assert_eq!((s.edit.label.as_str(), s.edit.enabled), ("Edit", true));
     shell.facade.perform(s.edit.command);
     let editor = shell.next().editor.unwrap();
-    assert_eq!((editor.draft.name.as_str(), editor.networks), ("mike", false));
+    assert_eq!((editor.draft.name.as_str(), editor.focus_networks), ("mike", false));
 }
 
 #[test]
@@ -611,7 +612,7 @@ fn the_full_tunnel_notice_opens_the_networks_of_the_profile() {
     let s = shell.until_title("Connected");
     shell.facade.perform(session(&s).unwrap().notice.as_ref().unwrap().button.command.clone());
     let editor = shell.next().editor.unwrap();
-    assert_eq!((editor.draft.name.as_str(), editor.networks, editor.notice.is_some()), ("alpha", true, true));
+    assert_eq!((editor.draft.name.as_str(), editor.focus_networks, editor.notice.is_some()), ("alpha", true, true));
 }
 
 #[test]

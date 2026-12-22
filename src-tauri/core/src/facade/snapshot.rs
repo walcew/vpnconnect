@@ -130,8 +130,8 @@ pub enum Command {
     /// Abre de novo o navegador no login deste Profile.
     OpenBrowser { profile_id: String },
     NewProfile,
-    /// `networks`: para escolher as redes que passam pela VPN.
-    EditProfile { profile_id: String, networks: bool },
+    /// `focus_networks`: para escolher as redes que passam pela VPN.
+    EditProfile { profile_id: String, focus_networks: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -218,7 +218,7 @@ pub(super) fn snapshot(
     let selected = list.iter().find(|p| Some(p.id.as_str()) == selected_id);
     let sheet_opens = can_open_editor(editor, session);
     let new_profile = PanelButton { enabled: sheet_opens, ..button("New Profile", Command::NewProfile) };
-    let edit = Command::EditProfile { profile_id: selected.map(|p| p.id.clone()).unwrap_or_default(), networks: false };
+    let edit = Command::EditProfile { profile_id: selected.map(|p| p.id.clone()).unwrap_or_default(), focus_networks: false };
     Snapshot {
         title: selected.map_or("VPN Connect", |p| &p.name).into(),
         sidebar_title: "Profiles".into(),
@@ -447,7 +447,7 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
 
 fn session_panel(p: &VpnProfile, session: &Session, sheet_opens: bool) -> Option<SessionPanel> {
     let Some(Status::Connected(up)) = session.status_of(&p.id) else { return None };
-    let choose = Command::EditProfile { profile_id: p.id.clone(), networks: true };
+    let choose = Command::EditProfile { profile_id: p.id.clone(), focus_networks: true };
     let notice = up.full_tunnel.then(|| Notice {
         title: "Full tunnel: all of this Mac's traffic goes through the VPN".into(),
         text: "The organization behind the VPN can see all of it.".into(),

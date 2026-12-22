@@ -82,13 +82,18 @@ pub struct SignInOption {
     pub label: String,
 }
 
+/// O Engine só é escolhido na criação.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum EngineField {
+    Choice { options: Vec<EngineOption> },
+    Fixed { text: String },
+}
+
 /// Os campos da sheet, com os textos. Os que são `None` não valem para o Engine e a forma de login.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProfileForm {
     pub engine_label: String,
-    /// Vazio na edição: o Engine não muda, e `fixed_engine` diz qual é.
-    pub engines: Vec<EngineOption>,
-    pub fixed_engine: Option<String>,
+    pub engine: EngineField,
     pub name: FormField,
     pub host: FormField,
     pub port: FormField,
@@ -112,22 +117,23 @@ pub struct ProfileForm {
 /// [`ProfileEditor`].
 #[uniffi::export]
 pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option<AuthType>) -> ProfileForm {
-    let is_new = saved_auth_type.is_none();
     let field = |label: &str, placeholder: &str, help: Option<&str>| FormField {
         label: label.into(),
         placeholder: placeholder.into(),
         help: help.map(Into::into),
     };
     let by_password = auth_type == AuthType::Password;
-    let engines = [Engine::Fortinet, Engine::Checkpoint].map(|engine| EngineOption { engine, label: engine_label(engine).into() });
+    let option = |engine| EngineOption { engine, label: engine_label(engine).into() };
     let password_hint = match saved_auth_type {
         Some(AuthType::Password) => "Leave empty to keep the current one",
         Some(AuthType::Saml) | None => "Stored in the Keychain",
     };
     ProfileForm {
         engine_label: "Engine".into(),
-        engines: if is_new { engines.into() } else { Vec::new() },
-        fixed_engine: (!is_new).then(|| format!("{} · fixed after creation", engine_label(engine))),
+        engine: match saved_auth_type {
+            None => EngineField::Choice { options: vec![option(Engine::Fortinet), option(Engine::Checkpoint)] },
+            Some(_) => EngineField::Fixed { text: format!("{} · fixed after creation", engine_label(engine)) },
+        },
         name: field("Name", "My VPN", None),
         host: field("Gateway", "vpn.example.com", None),
         port: field("Port", &engine.default_port().to_string(), None),
@@ -199,7 +205,7 @@ pub struct ProfileEditor {
     /// Os confiados no Profile agora, inclusive os que entraram com a sheet aberta.
     pub certificates: Vec<TrustedCertificate>,
     /// Aberta para escolher as redes: o Advanced já vem aberto, com o foco nelas.
-    pub networks: bool,
+    pub focus_networks: bool,
     pub notice: Option<String>,
     /// Por que o último Save não gravou.
     pub error: Option<Refusal>,
@@ -234,7 +240,7 @@ pub(super) struct Editor {
     /// Na criação, o id que o Profile terá: a senha é gravada antes dele.
     pub profile_id: String,
     pub is_new: bool,
-    networks: bool,
+    focus_networks: bool,
     /// O que a sheet mostrou ao abrir: só o que ficou diferente disso é gravado.
     base: ProfileDraft,
     /// O que espera o Keychain para ser gravado.
@@ -247,11 +253,11 @@ pub(super) struct Editor {
 impl Editor {
     pub fn create(id: u64) -> Self {
         let profile_id = uuid::Uuid::new_v4().to_string();
-        Self { id, profile_id, is_new: true, networks: false, base: ProfileDraft::of(&VpnProfile::default()), saving: None, error: None, refusals: 0 }
+        Self { id, profile_id, is_new: true, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), saving: None, error: None, refusals: 0 }
     }
 
-    pub fn edit(id: u64, profile: &VpnProfile, networks: bool) -> Self {
-        Self { id, profile_id: profile.id.clone(), is_new: false, networks, base: ProfileDraft::of(profile), saving: None, error: None, refusals: 0 }
+    pub fn edit(id: u64, profile: &VpnProfile, focus_networks: bool) -> Self {
+        Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), saving: None, error: None, refusals: 0 }
     }
 
     pub fn refuse(&mut self, reason: String) {
@@ -324,7 +330,7 @@ impl Editor {
             saved_auth_type: (!self.is_new).then(|| self.base.auth_type.clone()),
             draft: self.base.clone(),
             certificates: profile.map(|p| p.trusted_certs.iter().map(|d| TrustedCertificate::of(d)).collect()).unwrap_or_default(),
-            networks: self.networks,
+            focus_networks: self.focus_networks,
             notice: in_use.then(|| "This Profile is in use. Changes apply the next time you connect.".into()),
             error: self.error.clone(),
             saving,
