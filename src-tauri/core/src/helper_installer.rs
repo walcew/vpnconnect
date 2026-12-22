@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::helper_client;
+use crate::{helper_client, paths};
 
 const HELPER_INSTALL_PATH: &str = "/Library/PrivilegedHelperTools/com.vpnconnect.helper";
 const PLIST_INSTALL_PATH: &str = "/Library/LaunchDaemons/com.vpnconnect.helper.plist";
@@ -49,7 +49,13 @@ const PLIST_CONTENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 "#;
 
-#[derive(Debug, Clone, serde::Serialize)]
+/// No modo de teste, "instalado" é este arquivo do diretório de teste.
+const FAKE_INSTALLED: &str = "helper-installed";
+/// Se existir, diz como o instalador falso responde: "cancel" é a recusa do diálogo, outro texto é o
+/// erro, vazio é sucesso.
+const FAKE_ANSWER: &str = "helper-answer";
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct HelperStatus {
     pub installed: bool,
     pub running: bool,
@@ -59,8 +65,10 @@ pub struct HelperStatus {
 
 /// Estado atual do Helper.
 pub fn check_status() -> HelperStatus {
-    let installed = Path::new(HELPER_INSTALL_PATH).exists()
-        && Path::new(PLIST_INSTALL_PATH).exists();
+    let installed = match paths::test_home() {
+        Some(home) => home.join(FAKE_INSTALLED).exists(),
+        None => Path::new(HELPER_INSTALL_PATH).exists() && Path::new(PLIST_INSTALL_PATH).exists(),
+    };
 
     let (running, version) = match helper_client::version(&helper_client::socket_path()) {
         Ok(v) => (true, Some(v)),
@@ -187,9 +195,57 @@ fn bundle_resource_dir(exe: &Path) -> std::io::Result<PathBuf> {
     Ok(dir.join("../Resources"))
 }
 
+/// Quem confere, instala e remove o Helper, atrás de uma interface para a fachada.
+pub struct Installer {
+    pub status: Box<dyn Fn() -> HelperStatus + Send>,
+    pub install: AdminStep,
+    pub uninstall: AdminStep,
+}
+
+/// Uma instalação ou remoção. Bloqueia enquanto o diálogo de administrador está aberto.
+pub type AdminStep = Box<dyn Fn() -> Result<(), AdminError> + Send>;
+
+impl Installer {
+    /// O do sistema; com `VPNCONNECT_TEST_HOME` (só em debug), o falso, que só mexe em arquivos de lá.
+    pub fn current() -> Self {
+        let (install, uninstall): (AdminStep, AdminStep) = match paths::test_home() {
+            Some(home) => {
+                let other = home.clone();
+                (Box::new(move || fake_step(&home, true)), Box::new(move || fake_step(&other, false)))
+            }
+            None => (Box::new(install), Box::new(uninstall)),
+        };
+        Self { status: Box::new(check_status), install, uninstall }
+    }
+}
+
+fn fake_step(home: &Path, install: bool) -> Result<(), AdminError> {
+    match std::fs::read_to_string(home.join(FAKE_ANSWER)).unwrap_or_default().trim() {
+        "" => {}
+        "cancel" => {
+            let what = if install { "Installation" } else { "Uninstall" };
+            return Err(AdminError::Cancelled(format!("{what} cancelled by user")));
+        }
+        reason => return Err(AdminError::Failed(reason.to_string())),
+    }
+    let marker = home.join(FAKE_INSTALLED);
+    let done = if install { std::fs::write(marker, "") } else { std::fs::remove_file(marker) };
+    done.map_err(|e| AdminError::Failed(e.to_string()))
+}
+
+/// A segunda trava do modo de teste: nem quem chama o do sistema direto (CLI, GUI em Tauri) alcança o
+/// osascript, que mexeria no Helper de verdade.
+fn refuse_test_home() -> Result<(), AdminError> {
+    match paths::test_home() {
+        Some(_) => Err(AdminError::Failed("The Helper can't be installed or removed in test mode".into())),
+        None => Ok(()),
+    }
+}
+
 /// Instala o Helper com osascript (uma senha de admin) a partir dos resources do bundle do app.
 /// GUI e CLI chamam igual: os dois são o mesmo executável.
 pub fn install() -> Result<(), AdminError> {
+    refuse_test_home()?;
     let resource_dir = std::env::current_exe()
         .and_then(|exe| bundle_resource_dir(&exe))
         .map_err(|e| AdminError::Failed(format!("Could not find the app bundle: {e}")))?;
@@ -237,6 +293,7 @@ pub fn install() -> Result<(), AdminError> {
 
 /// Desinstala o Helper e qualquer resto da 0.3.0.
 pub fn uninstall() -> Result<(), AdminError> {
+    refuse_test_home()?;
     let script = admin_script(&format!(
         "set -e; \
          {legacy}; \
