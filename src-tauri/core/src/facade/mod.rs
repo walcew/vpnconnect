@@ -522,7 +522,7 @@ impl State {
         let with_password = !password.is_empty() && draft.auth_type == AuthType::Password;
         let checked = self.store.as_ref().map_err(Clone::clone).and_then(|store| editor.merge(&draft, with_password, store));
         match checked {
-            Err(reason) => editor.error = Some(reason),
+            Err(reason) => editor.refuse(reason),
             Ok(_) if !with_password => {
                 self.write(&draft, false);
             }
@@ -537,7 +537,7 @@ impl State {
         let Some(editor) = self.editor.as_mut().filter(|e| e.id == id) else { return };
         let Some(draft) = editor.saving.take() else { return };
         match result {
-            Err(reason) => editor.error = Some(reason),
+            Err(reason) => editor.refuse(reason),
             Ok(mut saved) => {
                 if !self.write(&draft, true) {
                     if self.profiles.is_ok() && !self.has(&saved.profile_id) {
@@ -557,7 +557,7 @@ impl State {
         let result = store.and_then(|store| store.save_profile(editor.merge(draft, with_password, store)?, None));
         let (is_new, saved) = (editor.is_new, result.is_ok());
         match result {
-            Err(reason) => editor.error = Some(reason),
+            Err(reason) => editor.refuse(reason),
             Ok(profile) => {
                 self.editor = None;
                 if is_new {

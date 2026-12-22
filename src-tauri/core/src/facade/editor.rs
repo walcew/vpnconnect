@@ -178,6 +178,14 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
     }
 }
 
+/// O último Save recusado.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Refusal {
+    pub reason: String,
+    /// Sobe a cada Save recusado: o mesmo motivo de novo também é anunciado.
+    pub attempt: u64,
+}
+
 /// A sheet aberta.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProfileEditor {
@@ -194,7 +202,7 @@ pub struct ProfileEditor {
     pub networks: bool,
     pub notice: Option<String>,
     /// Por que o último Save não gravou.
-    pub error: Option<String>,
+    pub error: Option<Refusal>,
     /// O Save espera o Keychain.
     pub saving: bool,
     pub cancel: String,
@@ -231,17 +239,24 @@ pub(super) struct Editor {
     base: ProfileDraft,
     /// O que espera o Keychain para ser gravado.
     pub saving: Option<ProfileDraft>,
-    pub error: Option<String>,
+    pub error: Option<Refusal>,
+    /// Quantos Saves já foram recusados.
+    refusals: u64,
 }
 
 impl Editor {
     pub fn create(id: u64) -> Self {
         let profile_id = uuid::Uuid::new_v4().to_string();
-        Self { id, profile_id, is_new: true, networks: false, base: ProfileDraft::of(&VpnProfile::default()), saving: None, error: None }
+        Self { id, profile_id, is_new: true, networks: false, base: ProfileDraft::of(&VpnProfile::default()), saving: None, error: None, refusals: 0 }
     }
 
     pub fn edit(id: u64, profile: &VpnProfile, networks: bool) -> Self {
-        Self { id, profile_id: profile.id.clone(), is_new: false, networks, base: ProfileDraft::of(profile), saving: None, error: None }
+        Self { id, profile_id: profile.id.clone(), is_new: false, networks, base: ProfileDraft::of(profile), saving: None, error: None, refusals: 0 }
+    }
+
+    pub fn refuse(&mut self, reason: String) {
+        self.refusals += 1;
+        self.error = Some(Refusal { reason, attempt: self.refusals });
     }
 
     /// O Profile a gravar, ou o que o impede. Na edição, parte do que está no arquivo agora: a CLI pode

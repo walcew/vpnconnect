@@ -56,7 +56,7 @@ impl Shell {
 }
 
 fn error(s: &Snapshot) -> &str {
-    s.editor.as_ref().expect("the sheet closed").error.as_deref().expect("no error")
+    &s.editor.as_ref().expect("the sheet closed").error.as_ref().expect("no error").reason
 }
 
 /// As senhas em arquivos de `dir`, com a gravação à espera de um envio no canal: `false` a recusa.
@@ -201,11 +201,13 @@ fn what_is_refused_shows_in_the_sheet_and_saves_nothing() {
         (ProfileDraft { networks: "0.0.0.0/0".into(), ..acme() }, "Invalid network: 0.0.0.0/0 (use CIDR, like 10.0.0.0/8)"),
         (ProfileDraft { networks: "10.0.0.0/8 lan".into(), ..acme() }, "Invalid network: lan (use CIDR, like 10.0.0.0/8)"),
     ];
-    for (draft, reason) in cases {
+    for (i, (draft, reason)) in cases.into_iter().enumerate() {
         // A senha não chega ao Keychain antes de o resto valer.
         shell.facade.save_profile(editor.id, draft, "s3cret".into());
         let s = shell.next();
         assert_eq!((error(&s), s.editor.as_ref().unwrap().id), (reason, editor.id));
+        // O mesmo motivo de novo também conta: é por aqui que a casca o anuncia a cada vez.
+        assert_eq!(s.editor.unwrap().error.unwrap().attempt, i as u64 + 1);
     }
     assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
 

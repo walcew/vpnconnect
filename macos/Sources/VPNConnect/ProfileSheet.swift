@@ -65,7 +65,7 @@ struct ProfileSheet: View {
             }
             // Enquanto o Keychain não responde, o que vai ser gravado não muda.
             .disabled(editor.saving)
-            if let error = editor.error {
+            if let error = editor.error?.reason {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     // Uma lista colada com outro separador vira um erro enorme: os botões seguem à vista.
                     .lineLimit(5)
@@ -89,11 +89,12 @@ struct ProfileSheet: View {
         // Só o Cancel fecha sem gravar: assim o Rust sempre sabe.
         .interactiveDismissDisabled()
         .onAppear { focused = editor.networks ? .networks : .name }
+        // O foco segue no campo: sem isto, o VoiceOver não diria que o Save foi recusado. O valor vem do
+        // parâmetro: aqui, `editor` ainda é o de antes.
         .onChange(of: editor.error) { error in
-            // O foco segue no campo: sem isto, o VoiceOver não diria que o Save foi recusado.
             guard let error else { return }
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
-                .announcement: error,
+                .announcement: error.reason,
                 .priority: NSAccessibilityPriorityLevel.high.rawValue,
             ])
         }
