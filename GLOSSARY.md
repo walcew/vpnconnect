@@ -36,6 +36,10 @@ _Avoid_: Túnel completo, all traffic mode
 Opção do Profile com as redes, em CIDR IPv4, que passam pelo túnel. Preenchida, substitui as rotas do gateway, inclusive a default e o full tunnel; vazia, valem as rotas do gateway. No código, `tunnel_routes`; na CLI, `--route`.
 _Avoid_: Split routes, rotas customizadas
 
+**Reconexão automática**:
+Quando o túnel de uma sessão conectada cai, o Helper o reabre com a sessão que o gateway já deu no login, sem login novo e sem ação do usuário. Se o gateway não aceita mais a sessão, ou não é alcançado dentro do prazo, a sessão termina com o motivo e o usuário decide se conecta de novo. É uma configuração do app, ligada por padrão. No código, `auto_reconnect`.
+_Avoid_: Relogin, retry, reconectar (sozinho: é o Connect manual, com login novo)
+
 **OTP**:
 Código de uso único que o usuário digita para concluir o segundo fator de um Profile com senha. No Fortinet vai no `connect` (`--otp`); no Check Point o gateway o pede no meio do login (estado `waiting-otp`) e o usuário o manda com o comando `otp` (na CLI, `vpnconnect otp`).
 _Avoid_: Token, 2FA code, TOTP code
