@@ -69,6 +69,8 @@ impl VpnManager {
                     .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                     .map(|d| d.with_timezone(&chrono::Utc))
                     .unwrap_or_else(chrono::Utc::now),
+                // A GUI em Tauri não mostra a expiração.
+                expires_at: None,
                 dns_servers: payload.dns_servers.clone(),
                 dns_domains: payload.dns_domains.clone(),
                 full_tunnel: payload.full_tunnel,

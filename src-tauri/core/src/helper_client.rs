@@ -319,6 +319,7 @@ fn parse_state(v: &Value) -> Option<ConnectionState> {
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|d| d.with_timezone(&Utc))
                 .unwrap_or_else(Utc::now),
+            expires_at: v["expires_at"].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|d| d.with_timezone(&Utc)),
             dns_servers: str_list(&v["dns_servers"]),
             dns_domains: str_list(&v["dns_suffixes"]),
             full_tunnel: v["full_tunnel"].as_bool().unwrap_or(false),
@@ -562,15 +563,16 @@ mod tests {
         let (path, _rx) = fake_helper(vec![], |_| {
             vec![json!({"v": 2, "type": "response", "ok": true, "state": "connected",
                 "profile_id": "p1", "ip": "10.0.0.2", "since": "2026-01-01T10:00:00Z",
-                "dns_servers": ["10.0.0.1"], "dns_suffixes": ["corp.example.com"], "expires_at": null, "full_tunnel": true})]
+                "dns_servers": ["10.0.0.1"], "dns_suffixes": ["corp.example.com"], "expires_at": "2026-01-01T18:00:00Z", "full_tunnel": true})]
         });
         match status(&path).unwrap() {
-            ConnectionState::Connected { profile_id, ip, dns_servers, dns_domains, since, full_tunnel } => {
+            ConnectionState::Connected { profile_id, ip, dns_servers, dns_domains, since, expires_at, full_tunnel } => {
                 assert_eq!((profile_id.as_str(), ip.as_str()), ("p1", "10.0.0.2"));
                 assert!(full_tunnel);
                 assert_eq!(dns_servers, ["10.0.0.1"]);
                 assert_eq!(dns_domains, ["corp.example.com"]);
                 assert_eq!(since.to_rfc3339(), "2026-01-01T10:00:00+00:00");
+                assert_eq!(expires_at.map(|at| at.to_rfc3339()).as_deref(), Some("2026-01-01T18:00:00+00:00"));
             }
             other => panic!("unexpected state: {:?}", other),
         }

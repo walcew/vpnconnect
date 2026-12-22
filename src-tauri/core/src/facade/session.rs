@@ -15,13 +15,23 @@ pub(super) enum Status<'a> {
     WaitingSignIn,
     WaitingApproval,
     WaitingCode,
-    Connected(DateTime<Utc>),
+    Connected(Up<'a>),
     Reconnecting,
     Disconnecting,
     /// O login ou a conexão falhou: o motivo.
     Failed(&'a str),
     /// A Sessão terminou sem ninguém pedir: o motivo.
     Ended(&'a str),
+}
+
+/// O que o Helper conta da Sessão no ar.
+pub(super) struct Up<'a> {
+    pub since: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub ip: &'a str,
+    pub dns_servers: &'a [String],
+    pub dns_domains: &'a [String],
+    pub full_tunnel: bool,
 }
 
 /// O que a fachada tem de pedir para o estado andar.
@@ -115,7 +125,9 @@ impl Session {
             ConnectionState::WaitingSaml { .. } => Status::WaitingSignIn,
             ConnectionState::WaitingPush { .. } => Status::WaitingApproval,
             ConnectionState::WaitingOtp { .. } => Status::WaitingCode,
-            ConnectionState::Connected { since, .. } => Status::Connected(*since),
+            ConnectionState::Connected { profile_id: _, ip, since, expires_at, dns_servers, dns_domains, full_tunnel } => {
+                Status::Connected(Up { since: *since, expires_at: *expires_at, ip, dns_servers, dns_domains, full_tunnel: *full_tunnel })
+            }
             ConnectionState::Disconnected | ConnectionState::Disconnecting | ConnectionState::Error { .. } => return None,
         };
         Some((self.helper.profile_id()?, status))

@@ -340,6 +340,121 @@ fn a_session_from_another_day_says_which_day() {
     assert_eq!(header(&shell.until_title("Connected")).subtitle, format!("Since {}", since.format("%b %-d, %H:%M")));
 }
 
+/// Os dados da Sessão no painel, se ele mostra alguma.
+fn session(s: &Snapshot) -> Option<&SessionPanel> {
+    let Panel::Profile { session, .. } = &s.panel else { panic!("no Profile in the panel") };
+    session.as_ref()
+}
+
+/// Os campos da Sessão como (rótulo, valor).
+fn session_fields(s: &Snapshot) -> Vec<(&str, &str)> {
+    let section = &session(s).expect("no session in the panel").section;
+    section.fields.iter().map(|f| (f.label.as_str(), f.value.as_str())).collect()
+}
+
+#[test]
+fn the_panel_shows_what_the_session_of_the_selected_profile_is_doing() {
+    // Meio do minuto: o que falta não muda enquanto o teste roda.
+    let expires = chrono::Local::now() + chrono::Duration::hours(6) + chrono::Duration::seconds(18 * 60 + 30);
+    let since = chrono::Local::now();
+    let mut state = connected("alpha");
+    state["since"] = json!(since.to_rfc3339());
+    state["expires_at"] = json!(expires.to_rfc3339());
+    state["dns_servers"] = json!(["10.0.0.53", "10.0.0.54"]);
+    state["dns_suffixes"] = json!(["corp.example", "lab.example"]);
+    let (shell, _helper) = Shell::with_helper(&[browser("alpha")], state);
+    let s = shell.until_title("Connected");
+    let panel = session(&s).unwrap();
+    assert_eq!((panel.section.title.as_str(), &panel.notice), ("Session", &None));
+    let day = if expires.date_naive() == since.date_naive() { "%H:%M" } else { "%b %-d, %H:%M" };
+    let expiry = format!("{} (in 6 h 18 min)", expires.format(day));
+    assert_eq!(
+        session_fields(&s),
+        [
+            ("IP address", "10.0.0.2"),
+            ("Connected since", since.format("Today, %H:%M").to_string().as_str()),
+            ("Session expires", expiry.as_str()),
+            ("DNS servers", "10.0.0.53, 10.0.0.54"),
+            ("DNS domains", "corp.example, lab.example"),
+            ("Traffic", "Only the VPN networks"),
+        ]
+    );
+    // O que envelhece leva o instante, para a casca pedir o texto de novo.
+    let aged: Vec<_> = panel.section.fields.iter().filter_map(|f| f.time.map(time_text)).collect();
+    assert_eq!(aged, [since.format("Today, %H:%M").to_string(), expiry.clone()]);
+    assert_eq!(header(&s).subtitle_time.map(time_text).as_ref(), Some(&header(&s).subtitle));
+}
+
+#[test]
+fn a_session_without_expiry_or_dns_says_so() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+    let s = shell.until_title("Connected");
+    let fields = session_fields(&s);
+    assert_eq!(fields[2], ("Session expires", "Not reported by the gateway"));
+    assert_eq!(fields[3..5], [("DNS servers", "None"), ("DNS domains", "None")]);
+    // Sem sufixos, o DNS da VPN resolve todos os nomes.
+    let mut state = connected("alpha");
+    state["dns_servers"] = json!(["10.0.0.53"]);
+    helper.emit(state);
+    let s = shell.until("the new DNS", |s| session_fields(s)[3].1 == "10.0.0.53");
+    assert_eq!(session_fields(&s)[4], ("DNS domains", "All names"));
+}
+
+#[test]
+fn a_full_tunnel_session_is_announced_in_the_panel() {
+    let mut state = connected("alpha");
+    state["full_tunnel"] = json!(true);
+    state["dns_servers"] = json!(["10.0.0.53"]);
+    let (shell, _helper) = Shell::with_helper(&[browser("alpha")], state);
+    let s = shell.until_title("Connected");
+    assert_eq!(
+        session(&s).unwrap().notice,
+        Some(Notice {
+            title: "Full tunnel: all of this Mac's traffic goes through the VPN".into(),
+            text: "The organization behind the VPN can see all of it.".into(),
+        })
+    );
+    let fields = session_fields(&s);
+    assert_eq!(fields[4..], [("DNS domains", "All names (full tunnel)"), ("Traffic", "All traffic (full tunnel)")]);
+}
+
+#[test]
+fn nothing_of_the_session_shows_on_another_profile_or_while_it_is_not_up() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], connected("alpha"));
+    assert!(session(&shell.until_title("Connected")).is_some());
+    let s = select(&shell, "mike");
+    assert_eq!((session(&s), header(&s).subtitle_time), (None, None));
+    assert!(session(&select(&shell, "alpha")).is_some());
+
+    helper.emit(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
+    assert_eq!(session(&shell.until_title("Reconnecting…")), None);
+    // Na volta valem o IP e a expiração novos.
+    let mut back = connected("alpha");
+    back["ip"] = json!("10.9.9.9");
+    helper.emit(back);
+    assert_eq!(session_fields(&shell.until_title("Connected"))[0], ("IP address", "10.9.9.9"));
+    shell.press("Disconnect");
+    assert_eq!(session(&shell.until_title("Disconnecting…")), None);
+}
+
+#[test]
+fn the_time_texts_follow_the_clock() {
+    let at = |delta: chrono::Duration| (chrono::Local::now() + delta).timestamp();
+    let left = |secs: i64| {
+        let text = time_text(TimeText::Expires { at: at(chrono::Duration::seconds(secs)) });
+        text.split_once(" (").unwrap().1.trim_end_matches(')').to_string()
+    };
+    assert_eq!(left(20 * 3600 + 30), "in 20 h");
+    assert_eq!(left(50 * 3600 + 30), "in 2 d 2 h");
+    assert_eq!(left(18 * 60 + 30), "in 18 min");
+    assert_eq!(left(30), "in less than 1 min");
+    assert_eq!(left(-5), "now");
+
+    let old = chrono::Local::now() - chrono::Duration::days(3);
+    assert_eq!(time_text(TimeText::ConnectedSince { at: old.timestamp() }), old.format("%b %-d, %Y, %H:%M").to_string());
+    assert_eq!(time_text(TimeText::Since { at: old.timestamp() }), format!("Since {}", old.format("%b %-d, %H:%M")));
+}
+
 #[test]
 fn the_dns_fallback_sends_the_system_dns_unless_turned_off() {
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());

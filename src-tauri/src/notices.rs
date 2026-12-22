@@ -54,7 +54,7 @@ mod tests {
     use chrono::Utc;
 
     fn connected(full_tunnel: bool) -> ConnectionState {
-        ConnectionState::Connected { profile_id: "p1".into(), ip: "10.0.0.2".into(), since: Utc::now(), dns_servers: vec![], dns_domains: vec![], full_tunnel }
+        ConnectionState::Connected { profile_id: "p1".into(), ip: "10.0.0.2".into(), since: Utc::now(), expires_at: None, dns_servers: vec![], dns_domains: vec![], full_tunnel }
     }
 
     fn connecting(resuming: bool) -> ConnectionState {

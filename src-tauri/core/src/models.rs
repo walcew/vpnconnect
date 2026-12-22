@@ -128,6 +128,9 @@ pub enum ConnectionState {
         profile_id: String,
         ip: String,
         since: DateTime<Utc>,
+        /// Quando a autenticação expira no gateway; `None` se ele não informa.
+        #[serde(default)]
+        expires_at: Option<DateTime<Utc>>,
         /// DNS servers applied by the app on connect.
         dns_servers: Vec<String>,
         /// Domains that use this DNS; empty = the VPN's DNS is the global resolver.
@@ -227,6 +230,7 @@ impl From<&ConnectionState> for ConnectionStatusPayload {
                 profile_id,
                 ip,
                 since,
+                expires_at: _,
                 dns_servers,
                 dns_domains,
                 full_tunnel,

@@ -1,8 +1,8 @@
 //! O [`Snapshot`]: tudo o que a janela desenha, com os textos prontos.
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local};
 
-use super::session::{Session, Status};
+use super::session::{Session, Status, Up};
 use crate::models::{AuthType, Engine, VpnProfile};
 
 /// Tudo o que a janela desenha.
@@ -46,8 +46,9 @@ pub enum Tone {
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum Panel {
-    /// O Profile selecionado: o estado, com o que dá para fazer agora, e os dados dele.
-    Profile { header: PanelHeader, section: InfoSection },
+    /// O Profile selecionado: o estado, com o que dá para fazer agora, a Sessão dele, se está no ar, e
+    /// os dados dele.
+    Profile { header: PanelHeader, session: Option<SessionPanel>, section: InfoSection },
     /// Sem Profile para mostrar: por que, e o que fazer.
     Message { title: String, text: String },
 }
@@ -57,6 +58,8 @@ pub struct PanelHeader {
     pub tone: Tone,
     pub title: String,
     pub subtitle: String,
+    /// O subtítulo envelhece: ver [`TimeText`].
+    pub subtitle_time: Option<TimeText>,
     pub buttons: Vec<PanelButton>,
 }
 
@@ -88,6 +91,63 @@ pub struct InfoSection {
 pub struct InfoField {
     pub label: String,
     pub value: String,
+    /// O valor envelhece: ver [`TimeText`].
+    pub time: Option<TimeText>,
+}
+
+/// A Sessão no ar do Profile selecionado. A banda dela vem à parte, por [`super::Throughput`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SessionPanel {
+    /// Só em full tunnel.
+    pub notice: Option<Notice>,
+    pub section: InfoSection,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Notice {
+    pub title: String,
+    pub text: String,
+}
+
+/// Um texto que muda só com o passar do tempo, em Unix segundos. Em vez de um snapshot por minuto, a
+/// casca o pede de novo a [`time_text`] enquanto a janela está aberta.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum TimeText {
+    /// "Since 09:12", com o dia se não for hoje.
+    Since { at: i64 },
+    /// "Today, 09:12", ou a data completa.
+    ConnectedSince { at: i64 },
+    /// A hora da expiração e o que falta para ela.
+    Expires { at: i64 },
+}
+
+#[uniffi::export]
+pub fn time_text(time: TimeText) -> String {
+    let (TimeText::Since { at } | TimeText::ConnectedSince { at } | TimeText::Expires { at }) = time;
+    let now = Local::now();
+    let at = DateTime::from_timestamp(at, 0).unwrap_or_default().with_timezone(&Local);
+    let today = at.date_naive() == now.date_naive();
+    let short = if today { "%H:%M" } else { "%b %-d, %H:%M" };
+    match time {
+        TimeText::Since { .. } => format!("Since {}", at.format(short)),
+        TimeText::ConnectedSince { .. } => at.format(if today { "Today, %H:%M" } else { "%b %-d, %Y, %H:%M" }).to_string(),
+        TimeText::Expires { .. } => format!("{} ({})", at.format(short), time_left((at - now).num_seconds())),
+    }
+}
+
+/// O que falta, em minutos inteiros já completos.
+fn time_left(secs: i64) -> String {
+    let minutes = secs / 60;
+    let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    match (days, hours, minutes) {
+        _ if secs <= 0 => "now".into(),
+        (0, 0, 0) => "in less than 1 min".into(),
+        (0, 0, m) => format!("in {m} min"),
+        (0, h, 0) => format!("in {h} h"),
+        (0, h, m) => format!("in {h} h {m} min"),
+        (d, 0, _) => format!("in {d} d"),
+        (d, h, _) => format!("in {d} d {h} h"),
+    }
 }
 
 pub(super) fn snapshot(profiles: Result<&[VpnProfile], &String>, selected_id: Option<&str>, session: &Session) -> Snapshot {
@@ -99,7 +159,9 @@ pub(super) fn snapshot(profiles: Result<&[VpnProfile], &String>, selected_id: Op
         profiles: list.iter().map(|p| row(p, session)).collect(),
         selected_id: selected.map(|p| p.id.clone()),
         panel: match (selected, profiles) {
-            (Some(p), _) => Panel::Profile { header: header(p, list, session), section: profile_section(p) },
+            (Some(p), _) => {
+                Panel::Profile { header: header(p, list, session), session: session_panel(p, session), section: profile_section(p) }
+            }
             (None, Err(e)) => Panel::Message { title: "Couldn’t read your Profiles".into(), text: e.clone() },
             (None, Ok(_)) => Panel::Message {
                 title: "No Profiles yet".into(),
@@ -161,6 +223,7 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
         Some(warning) => format!("{reason}\n{warning}"),
         None => reason,
     };
+    let mut subtitle_time = None;
     let (tone, title, mut subtitle, buttons) = match session.status_of(&p.id) {
         None => {
             let subtitle = connect_warning(name_of, session).unwrap_or_else(|| "Ready to connect.".into());
@@ -173,7 +236,11 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
                 Status::WaitingSignIn => ("Waiting for sign-in", format!("Finish signing in to {} in your browser.", p.name)),
                 Status::WaitingApproval => ("Waiting for approval on your phone", format!("Approve the FortiToken push to sign in to {}.", p.name)),
                 Status::WaitingCode => ("Connecting…", format!("{} is waiting for a code.", p.host)),
-                Status::Connected(since) => ("Connected", format!("Since {}", local_time(*since))),
+                Status::Connected(up) => {
+                    let since = TimeText::Since { at: up.since.timestamp() };
+                    subtitle_time = Some(since);
+                    ("Connected", time_text(since))
+                }
                 Status::Reconnecting => ("Reconnecting…", format!("Bringing the session with {} back.", p.host)),
                 Status::Disconnecting => ("Disconnecting…", format!("Ending the session with {}", p.host)),
                 Status::Failed(reason) => ("Couldn’t connect", with_warning(reason.to_string())),
@@ -191,13 +258,14 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHe
         }
     };
     if let Some(e) = session.disconnect_error().filter(|e| e.asked_on == p.id) {
+        subtitle_time = None;
         subtitle = if e.owner == p.id {
             format!("Couldn’t disconnect: {}", e.reason)
         } else {
             with_warning(format!("Couldn’t disconnect {}: {}", name_of(&e.owner).unwrap_or("the other Profile"), e.reason))
         };
     }
-    PanelHeader { tone, title: title.into(), subtitle, buttons }
+    PanelHeader { tone, title: title.into(), subtitle, subtitle_time, buttons }
 }
 
 /// O que o Connect que ainda não saiu espera.
@@ -235,11 +303,44 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
     })
 }
 
-/// A hora no fuso do Mac, com o dia se não for hoje.
-fn local_time(at: DateTime<Utc>) -> String {
-    let at = at.with_timezone(&Local);
-    let format = if at.date_naive() == Local::now().date_naive() { "%H:%M" } else { "%b %-d, %H:%M" };
-    at.format(format).to_string()
+fn session_panel(p: &VpnProfile, session: &Session) -> Option<SessionPanel> {
+    let Some(Status::Connected(up)) = session.status_of(&p.id) else { return None };
+    let notice = up.full_tunnel.then(|| Notice {
+        title: "Full tunnel: all of this Mac's traffic goes through the VPN".into(),
+        text: "The organization behind the VPN can see all of it.".into(),
+    });
+    Some(SessionPanel { notice, section: session_section(&up) })
+}
+
+fn session_section(up: &Up) -> InfoSection {
+    let timed = |label, time| InfoField { time: Some(time), ..field(label, time_text(time)) };
+    // São os domínios que valem agora, não a configuração do Profile: sem sufixos, o DNS da VPN
+    // resolve todos os nomes.
+    let dns_domains = match (up.dns_domains, up.dns_servers) {
+        ([], []) => "None".into(),
+        ([], _) if up.full_tunnel => "All names (full tunnel)".into(),
+        ([], _) => "All names".into(),
+        (domains, _) => domains.join(", "),
+    };
+    let dns_servers = if up.dns_servers.is_empty() { "None".into() } else { up.dns_servers.join(", ") };
+    let traffic = if up.full_tunnel { "All traffic (full tunnel)" } else { "Only the VPN networks" };
+    let expires = "Session expires";
+    let fields = vec![
+        field("IP address", up.ip.into()),
+        timed("Connected since", TimeText::ConnectedSince { at: up.since.timestamp() }),
+        up.expires_at.map_or_else(
+            || field(expires, "Not reported by the gateway".into()),
+            |at| timed(expires, TimeText::Expires { at: at.timestamp() }),
+        ),
+        field("DNS servers", dns_servers),
+        field("DNS domains", dns_domains),
+        field("Traffic", traffic.into()),
+    ];
+    InfoSection { title: "Session".into(), fields }
+}
+
+fn field(label: &str, value: String) -> InfoField {
+    InfoField { label: label.into(), value, time: None }
 }
 
 fn engine_label(engine: Engine) -> &'static str {
@@ -265,7 +366,7 @@ fn profile_section(p: &VpnProfile) -> InfoSection {
         ("DNS domains", list_or(&p.dns_match_domains, "From the gateway")),
         ("Certificate", certificate),
     ];
-    InfoSection { title: "Profile".into(), fields: fields.map(|(label, value)| InfoField { label: label.into(), value }).into() }
+    InfoSection { title: "Profile".into(), fields: fields.map(|(label, value)| field(label, value)).into() }
 }
 
 /// A forma de login e o usuário, que só a senha usa.
