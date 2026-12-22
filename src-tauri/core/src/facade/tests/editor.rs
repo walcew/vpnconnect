@@ -613,3 +613,34 @@ fn the_full_tunnel_notice_opens_the_networks_of_the_profile() {
     let editor = shell.next().editor.unwrap();
     assert_eq!((editor.draft.name.as_str(), editor.networks, editor.notice.is_some()), ("alpha", true, true));
 }
+
+#[test]
+fn what_opens_a_sheet_is_disabled_while_a_sheet_or_a_request_is_open() {
+    let enabled = |s: &Snapshot| {
+        let notice = session(s).and_then(|panel| panel.notice.as_ref()).map(|n| n.button.enabled);
+        [Some(s.new_profile.enabled), Some(s.edit.enabled), notice]
+    };
+    let mut state = connected("alpha");
+    state["full_tunnel"] = json!(true);
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], state);
+    let s = shell.until_title("Connected");
+    assert_eq!(enabled(&s), [Some(true); 3]);
+    shell.facade.perform(Command::NewProfile);
+    let s = shell.next();
+    assert_eq!(enabled(&s), [Some(false); 3]);
+    shell.facade.close_editor(s.editor.unwrap().id);
+    assert_eq!(enabled(&shell.next()), [Some(true); 3]);
+
+    // Um pedido de login também ocupa a janela.
+    helper.emit(waiting_otp("alpha", "Code?"));
+    let s = shell.until("the code request", |s| s.request.is_some());
+    assert_eq!(enabled(&s), [Some(false), Some(false), None]);
+
+    // Sem nenhum Profile, o convite do painel é o mesmo botão.
+    let shell = Shell::open(&[]);
+    shell.next();
+    shell.facade.perform(Command::NewProfile);
+    let s = shell.next();
+    let Panel::Message { button, .. } = &s.panel else { panic!("{:?}", s.panel) };
+    assert_eq!((button.as_ref(), s.new_profile.enabled), (Some(&s.new_profile), false));
+}

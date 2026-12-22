@@ -504,9 +504,8 @@ impl State {
         self.connect(&profile_id);
     }
 
-    /// Uma sheet por vez, e nunca por baixo de um pedido de login.
     fn open_editor(&mut self, open: impl FnOnce(u64, &[VpnProfile]) -> Option<Editor>) {
-        if self.editor.is_some() || self.session.asking().is_some() {
+        if !snapshot::can_open_editor(self.editor.as_ref(), &self.session) {
             return;
         }
         self.last_editor += 1;

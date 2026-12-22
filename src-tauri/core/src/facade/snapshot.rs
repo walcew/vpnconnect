@@ -216,7 +216,8 @@ pub(super) fn snapshot(
 ) -> Snapshot {
     let list = profiles.unwrap_or_default();
     let selected = list.iter().find(|p| Some(p.id.as_str()) == selected_id);
-    let new_profile = button("New Profile", Command::NewProfile);
+    let sheet_opens = can_open_editor(editor, session);
+    let new_profile = PanelButton { enabled: sheet_opens, ..button("New Profile", Command::NewProfile) };
     let edit = Command::EditProfile { profile_id: selected.map(|p| p.id.clone()).unwrap_or_default(), networks: false };
     Snapshot {
         title: selected.map_or("VPN Connect", |p| &p.name).into(),
@@ -228,7 +229,7 @@ pub(super) fn snapshot(
         panel: match (selected, profiles) {
             (Some(p), _) => {
                 let header = header(p, list, session, push_hint == Some(p.id.as_str()));
-                Panel::Profile { header, session: session_panel(p, session), section: profile_section(p) }
+                Panel::Profile { header, session: session_panel(p, session, sheet_opens), section: profile_section(p) }
             }
             (None, Err(e)) => Panel::Message { title: "Couldn’t read your Profiles".into(), text: e.clone(), button: None },
             (None, Ok(_)) => Panel::Message {
@@ -238,8 +239,13 @@ pub(super) fn snapshot(
             },
         },
         new_profile,
-        edit: PanelButton { enabled: selected.is_some(), ..button("Edit", edit) },
+        edit: PanelButton { enabled: sheet_opens && selected.is_some(), ..button("Edit", edit) },
     }
+}
+
+/// Uma sheet por vez, e nunca por baixo de um pedido de login.
+pub(super) fn can_open_editor(editor: Option<&Editor>, session: &Session) -> bool {
+    editor.is_none() && session.asking().is_none()
 }
 
 fn button(label: &str, command: Command) -> PanelButton {
@@ -439,12 +445,13 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
     })
 }
 
-fn session_panel(p: &VpnProfile, session: &Session) -> Option<SessionPanel> {
+fn session_panel(p: &VpnProfile, session: &Session, sheet_opens: bool) -> Option<SessionPanel> {
     let Some(Status::Connected(up)) = session.status_of(&p.id) else { return None };
+    let choose = Command::EditProfile { profile_id: p.id.clone(), networks: true };
     let notice = up.full_tunnel.then(|| Notice {
         title: "Full tunnel: all of this Mac's traffic goes through the VPN".into(),
         text: "The organization behind the VPN can see all of it.".into(),
-        button: button("Choose Networks…", Command::EditProfile { profile_id: p.id.clone(), networks: true }),
+        button: PanelButton { enabled: sheet_opens, ..button("Choose Networks…", choose) },
     });
     Some(SessionPanel { notice, section: session_section(&up) })
 }
