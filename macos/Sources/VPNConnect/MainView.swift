@@ -28,7 +28,10 @@ struct MainView: View {
             ProfileSheet(
                 editor: editor,
                 onSave: { model.saveProfile(editor.id, $0, $1) },
-                onCancel: { model.closeEditor(editor.id) }
+                onCancel: { model.closeEditor(editor.id) },
+                onAskDelete: { model.askDeleteProfile(editor.id) },
+                onCancelDelete: { model.cancelDeleteProfile(editor.id) },
+                onDelete: { model.deleteProfile(editor.id) }
             )
             .id(editor.id)
             // A janela mostra uma sheet por vez: com esta aberta, o pedido de um login vai sobre ela.

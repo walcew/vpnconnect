@@ -8,13 +8,26 @@ struct ProfileSheet: View {
     let editor: ProfileEditor
     let onSave: (ProfileDraft, String) -> Void
     let onCancel: () -> Void
+    let onAskDelete: () -> Void
+    let onCancelDelete: () -> Void
+    let onDelete: () -> Void
     @StateObject private var typed: Typed
     @FocusState private var focused: Field?
 
-    init(editor: ProfileEditor, onSave: @escaping (ProfileDraft, String) -> Void, onCancel: @escaping () -> Void) {
+    init(
+        editor: ProfileEditor,
+        onSave: @escaping (ProfileDraft, String) -> Void,
+        onCancel: @escaping () -> Void,
+        onAskDelete: @escaping () -> Void,
+        onCancelDelete: @escaping () -> Void,
+        onDelete: @escaping () -> Void
+    ) {
         self.editor = editor
         self.onSave = onSave
         self.onCancel = onCancel
+        self.onAskDelete = onAskDelete
+        self.onCancelDelete = onCancelDelete
+        self.onDelete = onDelete
         _typed = StateObject(wrappedValue: Typed(editor))
     }
 
@@ -81,6 +94,14 @@ struct ProfileSheet: View {
                     .padding(.horizontal, 20)
             }
             HStack(spacing: 8) {
+                if let delete = editor.delete {
+                    Button(delete.label, role: .destructive, action: onAskDelete)
+                        .disabled(!delete.enabled)
+                        .accessibilityHint(delete.hint ?? "")
+                    if let hint = delete.hint {
+                        Text(hint).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
                 Button(editor.cancel, role: .cancel, action: onCancel)
                     .keyboardShortcut(.cancelAction)
@@ -94,6 +115,7 @@ struct ProfileSheet: View {
         .frame(width: Self.width)
         // Só o Cancel fecha sem gravar: assim o Rust sempre sabe.
         .interactiveDismissDisabled()
+        .background(ConfirmationAlert(confirmation: editor.deleteConfirmation, onCancel: onCancelDelete, onConfirm: onDelete))
         .onAppear { focused = editor.focusNetworks ? .networks : .name }
         // O valor vem do parâmetro: aqui, `editor` ainda é o de antes.
         .onChange(of: editor.error) { error in

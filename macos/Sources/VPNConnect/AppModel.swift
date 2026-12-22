@@ -19,6 +19,9 @@ final class AppModel: ObservableObject {
     func cancelRequest(_ id: UInt64) { facade?.cancelRequest(id: id) }
     func saveProfile(_ id: UInt64, _ draft: ProfileDraft, _ password: String) { facade?.saveProfile(id: id, draft: draft, password: password) }
     func closeEditor(_ id: UInt64) { facade?.closeEditor(id: id) }
+    func askDeleteProfile(_ id: UInt64) { facade?.askDeleteProfile(id: id) }
+    func cancelDeleteProfile(_ id: UInt64) { facade?.cancelDeleteProfile(id: id) }
+    func deleteProfile(_ id: UInt64) { facade?.deleteProfile(id: id) }
     func reload() { facade?.reload() }
 
     /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a principal. `Sendable` sem
