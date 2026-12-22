@@ -232,12 +232,24 @@ A lista `range` vazia pede a política de faixas sem versão conhecida (**inf**)
 - Troca de rede ou wake: a sessão move o /32 do gateway para a rota default nova e pede uma sondagem, que é um keepalive fora de hora. Ele não conta falta; se o gateway não responder, as faltas seguem nos ticks normais.
 - Outros quadros de controle do gateway que não são `keepalive` nem `disconnect` são ignorados.
 - `disconnect` do gateway e conexão fechada derrubam o túnel na hora. Uma escrita que não termina em três intervalos (TCP meio aberto) também derruba.
-- Em qualquer queda a sessão desfaz interface, rotas e DNS, sem `Signout`.
+- Em qualquer queda a sessão desfaz interface, rotas e DNS, sem `Signout`. Com a Reconexão automática ela segue para a seção abaixo.
 
 ### Prazos
 
 - `expires_at` é o início do login mais `timeouts:authentication`; a sessão emite `expiring` 15 minutos antes e encerra com `cause: expired` no horário, como no Fortinet.
 - A sessão confere o relógio de parede a cada 10 s, além de dormir até o prazo: depois de um sleep do Mac, o aviso e a expiração saem no primeiro tick.
+
+### Reconexão automática
+
+Com `auto_reconnect` no `connect`, a queda do túnel (inclusive o `disconnect` do gateway com o túnel de pé) e a expiração de uma Sessão que chegou a `connected` não a terminam. O contrato do Helper (`auto_reconnect`, `connecting` com `resuming: true`, `cause` e as razões) está em [`fortinet-protocol.md`](fortinet-protocol.md), seção "Contrato do Helper na Reconexão automática"; a decisão, no [ADR 0007](adr/0007-auto-reconnect.md). Aqui, o que o Engine Check Point faz.
+
+- **Reabrir o túnel.** Repete a seção "Túnel" com a mesma chave da sessão no `cookie` do `client_hello`, sem login novo, e pede o `ClientSettings` de novo com o `session_id` da sessão. A configuração do `hello_reply` e as faixas dessa abertura são as que valem.
+- **Recusa e falha.** `disconnect` em resposta ao `client_hello` é recusa da autenticação (`TunnelError::Refused`, razão `Gateway refused the tunnel (code <n>: <texto>)`). Qualquer outra resposta, falha de rede, TLS ou prazo é falha, e a próxima tentativa segue a espera, sem login. Em dois gateways reais, com túnel fechado pelo cliente (**obs**, 2026-12-22), o `client_hello` com a chave antiga foi aceito 2 s e 45 s depois da queda e recusado aos 150 s, com `code 201: Authentication failed`; o método de login não mudou o resultado. A janela em que o gateway guarda a sessão, portanto, é de um a dois minutos nesses gateways.
+- **Login em silêncio.** Com a chave recusada, e só num Profile `auth: "password"` que conectou sem OTP, o Engine refaz o `login` com a senha do `connect` (em memória, nunca em disco), troca a chave e abre o túnel. Na expiração, vai direto ao login. Um Profile pelo IdP, ou por senha em que o gateway pediu OTP no meio do login, não refaz o login: a recusa termina a Sessão. Um gateway que sempre pede o OTP nunca tem login em silêncio (**inf**).
+- **Espera pelo usuário encerra a reconexão.** Se o `UserPass` do login em silêncio devolve `continue`, o desafio do OTP termina a reconexão, sem o estado `waiting-otp`: o Helper solta a espera e não aguarda código. A senha recusada (`done` sem `is_authenticated (true)`) também termina, sem outra tentativa. Falha de rede ou de prazo segue a espera.
+- **`expires_at`.** Com a mesma chave, `timeouts:authentication` conta do início do login original e `expires_at` continua o mesmo; depois de um login em silêncio, conta do login novo. O `expiring` sai uma vez por `expires_at`.
+- **Tentativas.** As mesmas do Fortinet: janela de 5 minutos de Mac acordado, espera de 1 s a 15 s, uma tentativa na hora depois de uma troca de rede, até três logins em silêncio por janela e 1 minuto de túnel de pé para a janela recomeçar.
+- **`disconnect` e `cancel`** durante a reconexão param as tentativas e fazem só o `Signout`, sem despedida: o túnel já caiu.
 
 ## Signout
 

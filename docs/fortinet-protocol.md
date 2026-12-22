@@ -110,13 +110,44 @@ DNS do XML tem prioridade; os do IPCP só valem se o XML não trouxer nenhum (**
 - **Escrita travada:** toda escrita no túnel tem prazo de 3 intervalos de echo (30 s). Num TCP meio aberto com tráfego, o buffer de envio enche e a escrita travaria o laço, e com ele o echo; estourado o prazo, o túnel cai com `Tunnel dropped: write timed out`. Erro de escrita vira `Tunnel dropped: write failed: ...`.
 - **TLS fechado e PPP encerrado:** EOF no stream vira `Tunnel dropped: connection closed by the gateway`, erro de leitura vira `Tunnel dropped: read failed: ...` e Terminate-Request do gateway vira `Tunnel dropped: the gateway terminated the PPP session`.
 - **Expiração:** `expires_at` é o início do login + `auth-timeout` (push e SAML podem levar minutos antes do túnel). Ele dispara o evento `expiring` 15 min antes (ou logo ao conectar, se faltar menos que isso) e, no horário, encerra a sessão com o motivo `Session expired`. Sem `auth-timeout` (ou com `0`), não há aviso nem encerramento por tempo. Além de dormir até o próximo prazo, o Helper confere o relógio de parede a cada 10 s: o relógio monotônico para durante o sleep do macOS, e assim o aviso e a expiração saem no primeiro tick depois de acordar.
-- Nos dois casos o teardown (utun, rotas, /32 do gateway, DNS) é imediato, sem logout: na queda o gateway não responde, na expiração ele já encerrou a sessão, e o prazo do logout só atrasaria a volta da rede. Não há reconexão automática.
+- Nos dois casos o teardown (utun, rotas, /32 do gateway, DNS) é imediato, sem logout: na queda o gateway não responde, na expiração ele já encerrou a sessão, e o prazo do logout só atrasaria a volta da rede. Com a Reconexão automática, a Sessão não termina aí: veja a próxima seção.
 
-No contrato v2, essas quedas saem como `{"event":"state","state":"disconnected","reason":"...","cause":"tunnel-dropped"|"expired"|"login-failed"}`. `tunnel-dropped` e `expired` só aparecem quando uma sessão já conectada caiu ou expirou. `login-failed` marca a recusa do login pelo gateway (usuário ou senha, OTP, push negado ou expirado, desafio incompleto e SAML sem cookie de sessão), com a mesma razão de sempre. Os outros erros antes de conectar (rede, certificado não confiável, timeout do SAML, porta local ocupada) e a desconexão pedida pelo usuário não trazem `cause`. O aviso é o evento `{"v":2,"type":"event","event":"expiring","expires_at":"<RFC 3339>"}`, emitido uma vez por sessão e não repetido a quem abrir o canal de eventos depois.
+### Reconexão automática
+
+Com `auto_reconnect` no `connect`, a queda do túnel e a expiração de uma Sessão que chegou a `connected` não a terminam: depois do teardown acima, o Helper tenta trazê-la de volta. A decisão e as alternativas estão no [ADR 0007](adr/0007-auto-reconnect.md); aqui, o que o Engine faz.
+
+- **Reabrir o túnel.** Repete a configuração (seção 2) e o túnel (seção 3) com o mesmo `SVPNCOOKIE`, sem login novo. A configuração lida nessa abertura é a que vale: IP, rotas e DNS podem mudar.
+- **Recusa e falha.** `GET /remote/fortisslvpn_xml` respondido com 3xx, 401 ou 403 é recusa da autenticação (`TunnelError::Refused`): o cookie já não vale. Qualquer outra coisa (rede, TLS, prazo, outro status HTTP, PPP) é falha, e a próxima tentativa segue a espera, sem login. Em dois FortiGate reais o gateway respondeu 302 já 2 s depois de o túnel fechar (**obs**, 2026-12-22), com login por senha e por SSO; só reabrir o túnel, portanto, não reconecta nesses gateways.
+- **O que decide se o cookie sobrevive.** Segundo a documentação do FortiOS (não medido por nós além do 302 acima), `tunnel-connect-without-reauth` (desligada por padrão) deixa o cliente reabrir o túnel sem autenticar de novo, e `tunnel-user-session-timeout` (30 s por padrão) é quanto o gateway guarda a sessão depois da queda. Um gateway com a primeira ligada pode aceitar o cookie (**inf**).
+- **Login em silêncio.** Com o cookie recusado, e só num Profile `auth: "password"` que conectou sem OTP e sem esperar push, o Engine refaz o `login` com as credenciais do `connect` (em memória, nunca em disco), troca o cookie e abre o túnel. Na expiração, o cookie já acabou e o Helper vai direto ao login. Profile SAML, ou com senha e OTP ou push, não refaz o login: a recusa termina a Sessão.
+- **Espera pelo usuário encerra a reconexão.** No login em silêncio, o gateway que exige OTP sem push (`LoginError::NeedsOtp`) ou oferece push (`waiting-push`) encerra a reconexão, que nunca emite um estado `waiting-*`. O SAML não chega a rodar. Senha, OTP ou push recusados (`LoginError::Refused`) também encerram, sem outra tentativa, para o gateway não bloquear a conta. Falha de rede ou de prazo no login segue a espera.
+- **`expires_at`.** Com o mesmo cookie, o `auth-timeout` da configuração conta do início do login original, e `expires_at` continua o mesmo; depois de um login em silêncio, conta do login novo. O `expiring` sai uma vez por `expires_at`. `since` e os contadores de tráfego recomeçam.
+- **Tentativas.** A janela é de 5 minutos de Mac acordado, a primeira tentativa na hora e as seguintes depois de 1 s, dobrando até 15 s, ou logo depois de uma troca de rede. Até três logins em silêncio por janela. A janela só recomeça depois de o túnel ficar 1 minuto de pé.
+- **`disconnect` e `cancel`** durante a reconexão param as tentativas e fazem o logout da seção 4 (prazo de 2 s; com o cookie já recusado, o erro é ignorado).
+
+
+No contrato v2, essas quedas saem como `{"event":"state","state":"disconnected","reason":"...","cause":"tunnel-dropped"|"expired"|"login-failed"}`. `tunnel-dropped` e `expired` só aparecem quando uma sessão já conectada caiu ou expirou. `login-failed` marca a recusa do login pelo gateway (usuário ou senha, OTP, push negado ou expirado, desafio incompleto e SAML sem cookie de sessão), com a mesma razão de sempre. Os outros erros antes de conectar (rede, certificado não confiável, timeout do SAML, porta local ocupada) e a desconexão pedida pelo usuário não trazem `cause`. O aviso é o evento `{"v":2,"type":"event","event":"expiring","expires_at":"<RFC 3339>"}`, emitido uma vez por `expires_at` e não repetido a quem abrir o canal de eventos depois.
+
+### Contrato do Helper na Reconexão automática
+
+Este é o único lugar do contrato da Reconexão automática: o [protocolo Check Point](checkpoint-protocol.md) remete a ele.
+
+- `connect` leva `auto_reconnect` (booleano; ausente vale `false`, e a GUI e a CLI mandam sempre o valor das settings). Desligada, a queda e a expiração terminam a Sessão como descrito acima.
+- Enquanto o Helper tenta, o estado é `{"state":"connecting","profile_id":"<id>","resuming":true}`. `resuming` só sai quando é `true`, e não existe estado novo. Um `connect` nesse intervalo é recusado como numa conexão em andamento.
+- `cause: expired` passa a dizer "precisa de um login que o Helper não faz sozinho": a expiração num Profile sem login em silêncio, a autenticação recusada num Profile sem ele, a senha recusada ou o gateway pedindo navegador, push ou OTP. `tunnel-dropped` fica para a janela que acabou sem o túnel voltar e para o teto de logins. `login-failed` não muda, e `disconnect` e `cancel` não trazem `cause`.
+
+| Situação | `cause` | `reason` |
+|---|---|---|
+| Expiração, Profile sem login em silêncio | `expired` | `Session expired` |
+| Autenticação recusada, Profile sem login em silêncio | `expired` | `The session ended at the gateway; connect again to log in` |
+| Login em silêncio pede navegador, push ou OTP | `expired` | `The gateway asked for <a browser login, a push approval ou an OTP code> to log in again; connect again` |
+| Login em silêncio recusado | `expired` | `The gateway refused the saved password; connect again` |
+| Túnel caiu de novo depois de 3 logins em silêncio na janela | `tunnel-dropped` | `The tunnel kept dropping after 3 automatic logins; connect again` |
+| Janela de 5 minutos sem o túnel voltar | `tunnel-dropped` | `Could not reconnect: <último erro>` |
 
 ## 4. Logout
 
-`GET /remote/logout` com o cookie, no disconnect pedido pelo usuário, com prazo de 2 s (**obs**: o FortiClient chama no fim da sessão). Resposta e erro são ignorados. Queda do túnel e expiração não fazem logout.
+`GET /remote/logout` com o cookie, no disconnect pedido pelo usuário, com prazo de 2 s (**obs**: o FortiClient chama no fim da sessão). Resposta e erro são ignorados. Queda do túnel e expiração não fazem logout; cancelar uma Reconexão automática em curso faz.
 
 ## O que ainda não está aqui
 
