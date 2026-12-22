@@ -12,12 +12,13 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 
+use crate::helper_client::Credentials;
 use crate::models::{ConnectionState, VpnProfile};
 use crate::profile_store::ProfileStore;
 use crate::settings_store::SettingsStore;
 use crate::{cli, helper_client, keychain};
 use helper::{Requester, Requests};
-use session::Session;
+use session::{Session, Step};
 pub use snapshot::*;
 
 /// Quem desenha. É chamado sempre da mesma thread do Rust, nunca a da casca, que leva o snapshot
@@ -36,6 +37,8 @@ enum Action {
     HelperState(ConnectionState),
     /// O canal não reabriu: não há Helper no ar.
     HelperGone,
+    /// As credenciais do destino de uma troca, lidas para o pedido `id`.
+    Prepared { id: u64, result: Result<Credentials, String> },
     /// O fim do pedido `id` ao Helper.
     Answer { id: u64, result: Result<(), String> },
     /// O estado que o Helper informou à pergunta feita para a tentativa do pedido `id`.
@@ -158,15 +161,17 @@ impl State {
             }
             Action::Reload => self.reload(),
             Action::Perform(Command::Connect { profile_id }) => self.connect(&profile_id),
-            Action::Perform(Command::Disconnect) => {
-                if self.cancel_unsent() {
-                    return;
-                }
-                if let Some(id) = self.session.disconnect() {
-                    self.helper.disconnect(id);
+            Action::Perform(Command::Disconnect) => self.disconnect(),
+            Action::Perform(Command::CancelSwitch { profile_id }) => {
+                // A troca pode já ter chegado ao connect entre o snapshot e o clique: o Cancel vale para ele.
+                if !self.session.cancel_switch(&profile_id) && self.session.live().is_some_and(|(owner, _)| owner == profile_id) {
+                    self.disconnect();
                 }
             }
             Action::HelperState(state) => {
+                if self.session.is_leftover(&state) {
+                    return;
+                }
                 // Outra Sessão começou: autorizar o Keychain mais tarde não pode conectar esta.
                 if state.profile_id().is_some() {
                     self.cancel_unsent();
@@ -177,12 +182,19 @@ impl State {
                 // A Sessão pode ser de um Profile que a CLI acabou de criar.
                 self.reload();
                 if !std::mem::replace(&mut self.settled, true) {
-                    let owner = self.session.status().map(|(id, _)| id.to_string());
+                    let owner = self.session.live().map(|(id, _)| id.to_string());
                     self.selected_id = owner.filter(|id| self.has(id)).or(self.selected_id.take());
                 }
             }
             Action::HelperGone => self.session.on_helper_gone(),
-            Action::Answer { id, result } => self.session.on_answer(id, result),
+            Action::Prepared { id, result } => {
+                self.session.on_prepared(id, result);
+                self.advance();
+            }
+            Action::Answer { id, result } => {
+                self.session.on_answer(id, result);
+                self.advance();
+            }
             Action::Status { id, state } => self.session.on_status(id, state),
         }
     }
@@ -201,8 +213,34 @@ impl State {
         // O Profile como está gravado agora, que a CLI pode ter mudado.
         self.reload();
         let Some(profile) = self.list().iter().find(|p| p.id == profile_id).cloned() else { return };
-        if let Some(id) = self.session.connect(profile_id) {
-            self.helper.connect(id, profile);
+        // O login que nem saiu para o Helper não tem o que encerrar lá.
+        if self.session.live().is_some_and(|(owner, _)| owner != profile_id) {
+            self.cancel_unsent();
+        }
+        let step = self.session.connect(profile);
+        self.run(step);
+    }
+
+    fn disconnect(&mut self) {
+        if self.cancel_unsent() {
+            return;
+        }
+        if let Some(id) = self.session.disconnect() {
+            self.helper.disconnect(id);
+        }
+    }
+
+    fn advance(&mut self) {
+        let step = self.session.advance();
+        self.run(step);
+    }
+
+    fn run(&mut self, step: Option<Step>) {
+        match step {
+            Some(Step::Prepare(id, profile)) => self.helper.prepare(id, profile),
+            Some(Step::Connect(id, profile, creds)) => self.helper.connect(id, profile, creds),
+            Some(Step::Disconnect(id)) => self.helper.disconnect(id),
+            None => {}
         }
     }
 

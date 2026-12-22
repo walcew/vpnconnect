@@ -73,6 +73,8 @@ pub enum Command {
     Connect { profile_id: String },
     /// Encerra a Sessão ou cancela o login em curso.
     Disconnect,
+    /// Desiste da troca para este Profile; a Sessão que já está terminando não volta.
+    CancelSwitch { profile_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -107,7 +109,7 @@ pub(super) fn snapshot(profiles: Result<&[VpnProfile], &String>, selected_id: Op
 }
 
 fn row(p: &VpnProfile, session: &Session) -> ProfileRow {
-    let status = session.status().filter(|(owner, _)| *owner == p.id).and_then(|(_, status)| row_status(&status));
+    let status = session.status_of(&p.id).and_then(|status| row_status(&status));
     let state = status.as_ref().map_or("Not connected", |s| &s.text);
     ProfileRow {
         id: p.id.clone(),
@@ -121,7 +123,7 @@ fn row(p: &VpnProfile, session: &Session) -> ProfileRow {
 
 fn row_status(status: &Status) -> Option<RowStatus> {
     let text = match status {
-        Status::Connecting => "Connecting…",
+        Status::Switching | Status::Connecting => "Connecting…",
         Status::WaitingSignIn => "Waiting for sign-in…",
         Status::WaitingApproval => "Waiting for approval…",
         Status::WaitingCode => "Waiting for code…",
@@ -139,7 +141,8 @@ fn tone(status: &Status) -> Tone {
         Status::Connected(_) => Tone::Connected,
         Status::Failed(_) => Tone::Failed,
         Status::Ended(_) => Tone::Off,
-        Status::Connecting
+        Status::Switching
+        | Status::Connecting
         | Status::WaitingSignIn
         | Status::WaitingApproval
         | Status::WaitingCode
@@ -149,54 +152,79 @@ fn tone(status: &Status) -> Tone {
 }
 
 fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session) -> PanelHeader {
-    let connect = |enabled| PanelButton { label: "Connect".into(), enabled, command: Command::Connect { profile_id: p.id.clone() } };
-    let status = match session.status() {
-        Some((owner, status)) if owner == p.id => status,
-        other => {
-            let blocked = other.and_then(|(owner, status)| {
-                let owner = profiles.iter().find(|p| p.id == owner).map_or("Another Profile", |p| &p.name);
-                blocked_by(owner, &status)
-            });
-            return PanelHeader {
-                tone: Tone::Off,
-                title: "Not connected".into(),
-                buttons: vec![connect(blocked.is_none())],
-                subtitle: blocked.unwrap_or_else(|| "Ready to connect.".into()),
+    let button = |label: &str, command| PanelButton { label: label.into(), enabled: true, command };
+    let connect = || button("Connect", Command::Connect { profile_id: p.id.clone() });
+    let name_of = |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str());
+    let (tone, title, mut subtitle, buttons) = match session.status_of(&p.id) {
+        None => {
+            let subtitle = connect_warning(name_of, session).unwrap_or_else(|| "Ready to connect.".into());
+            (Tone::Off, "Not connected", subtitle, vec![connect()])
+        }
+        Some(status) => {
+            let (title, subtitle) = match &status {
+                Status::Switching => ("Connecting…", switching(p, name_of, session)),
+                Status::Connecting => ("Connecting…", format!("Signing in to {}", p.host)),
+                Status::WaitingSignIn => ("Waiting for sign-in", format!("Finish signing in to {} in your browser.", p.name)),
+                Status::WaitingApproval => ("Waiting for approval on your phone", format!("Approve the FortiToken push to sign in to {}.", p.name)),
+                Status::WaitingCode => ("Connecting…", format!("{} is waiting for a code.", p.host)),
+                Status::Connected(since) => ("Connected", format!("Since {}", local_time(*since))),
+                Status::Reconnecting => ("Reconnecting…", format!("Bringing the session with {} back.", p.host)),
+                Status::Disconnecting => ("Disconnecting…", format!("Ending the session with {}", p.host)),
+                // Com Sessão em outro Profile, o Connect daqui ainda a encerra: o aviso continua.
+                Status::Failed(reason) => {
+                    let warning = connect_warning(name_of, session);
+                    ("Couldn’t connect", warning.map_or_else(|| reason.to_string(), |w| format!("{reason}\n{w}")))
+                }
+                Status::Ended(reason) => ("Not connected", reason.to_string()),
             };
+            let buttons = match &status {
+                Status::Switching => vec![button("Cancel", Command::CancelSwitch { profile_id: p.id.clone() })],
+                Status::Connected(_) | Status::Reconnecting => vec![button("Disconnect", Command::Disconnect)],
+                Status::Disconnecting => vec![],
+                Status::Failed(_) | Status::Ended(_) => vec![connect()],
+                Status::Connecting | Status::WaitingSignIn | Status::WaitingApproval | Status::WaitingCode => {
+                    vec![button("Cancel", Command::Disconnect)]
+                }
+            };
+            (tone(&status), title, subtitle, buttons)
         }
     };
-    let (title, subtitle) = match &status {
-        Status::Connecting => ("Connecting…", format!("Signing in to {}", p.host)),
-        Status::WaitingSignIn => ("Waiting for sign-in", format!("Finish signing in to {} in your browser.", p.name)),
-        Status::WaitingApproval => ("Waiting for approval on your phone", format!("Approve the FortiToken push to sign in to {}.", p.name)),
-        Status::WaitingCode => ("Connecting…", format!("{} is waiting for a code.", p.host)),
-        Status::Connected(since) => ("Connected", format!("Since {}", local_time(*since))),
-        Status::Reconnecting => ("Reconnecting…", format!("Bringing the session with {} back.", p.host)),
-        Status::Disconnecting => ("Disconnecting…", format!("Ending the session with {}", p.host)),
-        Status::Failed(reason) => ("Couldn’t connect", reason.to_string()),
-        Status::Ended(reason) => ("Not connected", reason.to_string()),
-    };
-    let end = |label: &str| PanelButton { label: label.into(), enabled: true, command: Command::Disconnect };
-    let buttons = match &status {
-        Status::Connected(_) | Status::Reconnecting => vec![end("Disconnect")],
-        Status::Disconnecting => vec![],
-        Status::Failed(_) | Status::Ended(_) => vec![connect(true)],
-        Status::Connecting | Status::WaitingSignIn | Status::WaitingApproval | Status::WaitingCode => vec![end("Cancel")],
-    };
-    let subtitle = session.disconnect_error().map_or(subtitle, |e| format!("Couldn’t disconnect: {e}"));
-    PanelHeader { tone: tone(&status), title: title.into(), subtitle, buttons }
+    if let Some(e) = session.disconnect_error().filter(|e| e.asked_on == p.id) {
+        subtitle = if e.owner == p.id {
+            format!("Couldn’t disconnect: {}", e.reason)
+        } else {
+            format!("Couldn’t disconnect {}: {}", name_of(&e.owner).unwrap_or("the other Profile"), e.reason)
+        };
+    }
+    PanelHeader { tone, title: title.into(), subtitle, buttons }
 }
 
-/// Por que o Connect de um Profile espera o de outro; `None` se não espera.
-fn blocked_by(owner: &str, status: &Status) -> Option<String> {
+/// O que o destino da troca espera.
+fn switching<'a>(p: &VpnProfile, name_of: impl Fn(&str) -> Option<&'a str>, session: &Session) -> String {
+    let Some((owner, status)) = session.live() else { return format!("Signing in to {}", p.host) };
+    let owner = name_of(owner);
+    if matches!(status, Status::Disconnecting) {
+        format!("Waiting for {} to disconnect.", owner.unwrap_or("the other Profile"))
+    } else {
+        format!("{} will be disconnected first.", owner.unwrap_or("Another Profile"))
+    }
+}
+
+/// O que o Connect de um Profile fará com o que está em curso em outro; `None` se não há nada.
+fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Session) -> Option<String> {
+    if let Some(target) = session.switch_target() {
+        return Some(format!("{} is about to connect. Connecting here replaces it.", target.name));
+    }
+    let (owner, status) = session.live()?;
+    let owner = name_of(owner).unwrap_or("Another Profile");
     Some(match status {
-        Status::Connected(_) => format!("{owner} is connected. Disconnect it to connect here."),
-        Status::Reconnecting => format!("{owner} is reconnecting. Disconnect it to connect here."),
-        Status::Disconnecting => format!("{owner} is disconnecting."),
+        Status::Connected(_) => format!("{owner} is connected. Connecting here disconnects it first."),
+        Status::Reconnecting => format!("{owner} is reconnecting. Connecting here disconnects it first."),
+        Status::Disconnecting => format!("{owner} is disconnecting. Connecting here waits for it."),
         Status::Connecting | Status::WaitingSignIn | Status::WaitingApproval | Status::WaitingCode => {
-            format!("{owner} is connecting. Cancel it to connect here.")
+            format!("{owner} is connecting. Connecting here cancels it first.")
         }
-        Status::Failed(_) | Status::Ended(_) => return None,
+        Status::Switching | Status::Failed(_) | Status::Ended(_) => return None,
     })
 }
 

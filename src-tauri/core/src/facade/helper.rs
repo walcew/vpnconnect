@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 
 use super::{Action, PasswordLookup};
-use crate::helper_client::{self, Incoming, SessionEnd};
+use crate::helper_client::{self, Credentials, Incoming, SessionEnd};
 use crate::models::{ConnectionState, VpnProfile};
 use crate::preconnect;
 use crate::settings_store::SettingsStore;
@@ -26,7 +26,9 @@ pub(super) fn listen(socket: PathBuf, actions: Sender<Action>) {
 }
 
 enum HelperRequest {
-    Connect(Box<VpnProfile>),
+    /// Só lê as credenciais, para a troca saber que não falta nada antes de encerrar a Sessão atual.
+    Prepare(Box<VpnProfile>),
+    Connect(Box<VpnProfile>, Option<Credentials>),
     Disconnect,
     Status,
 }
@@ -48,8 +50,9 @@ impl Requests {
         std::thread::spawn(move || {
             for (id, request) in requests {
                 let answer = match request {
-                    HelperRequest::Connect(profile) => {
-                        Action::Answer { id, result: requester.connect(&profile, || take(&taken, id)) }
+                    HelperRequest::Prepare(profile) => Action::Prepared { id, result: requester.credentials(&profile) },
+                    HelperRequest::Connect(profile, creds) => {
+                        Action::Answer { id, result: requester.connect(&profile, creds, || take(&taken, id)) }
                     }
                     HelperRequest::Disconnect => Action::Answer { id, result: requester.disconnect() },
                     HelperRequest::Status => Action::Status { id, state: requester.status() },
@@ -60,9 +63,13 @@ impl Requests {
         Self { queue, unsent }
     }
 
-    pub fn connect(&self, id: u64, profile: VpnProfile) {
+    pub fn prepare(&self, id: u64, profile: VpnProfile) {
+        self.push(id, HelperRequest::Prepare(Box::new(profile)));
+    }
+
+    pub fn connect(&self, id: u64, profile: VpnProfile, creds: Option<Credentials>) {
         self.unsent.store(id, SeqCst);
-        self.push(id, HelperRequest::Connect(Box::new(profile)));
+        self.push(id, HelperRequest::Connect(Box::new(profile), creds));
     }
 
     /// Desiste do `connect` do pedido `id`; `false` se ele já saiu para o Helper.
@@ -97,10 +104,19 @@ pub(super) struct Requester {
 }
 
 impl Requester {
-    /// As mesmas checagens da CLI e da GUI em Tauri e o `connect`. O login segue pelos eventos.
-    fn connect(&self, profile: &VpnProfile, may_send: impl Fn() -> bool) -> Result<(), String> {
+    /// As mesmas checagens da CLI e da GUI em Tauri.
+    fn credentials(&self, profile: &VpnProfile) -> Result<Credentials, String> {
         preconnect::check_otp_provided(profile, None)?;
-        let creds = preconnect::resolve_credentials(profile, &self.password)?;
+        preconnect::resolve_credentials(profile, &self.password)
+    }
+
+    /// O `connect`; o login segue pelos eventos. O DNS do fallback é lido aqui, com a Sessão anterior
+    /// já encerrada, para não levar o da VPN dela.
+    fn connect(&self, profile: &VpnProfile, creds: Option<Credentials>, may_send: impl Fn() -> bool) -> Result<(), String> {
+        let creds = match creds {
+            Some(creds) => creds,
+            None => self.credentials(profile)?,
+        };
         let settings = self.settings.as_ref().ok().and_then(|s| s.get().ok()).unwrap_or_default();
         let dns_fallback = preconnect::fallback_dns_servers(settings.dns_fallback);
         // O Keychain pode ter esperado pelo usuário, que cancelou enquanto isso.

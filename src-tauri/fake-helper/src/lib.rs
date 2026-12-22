@@ -105,6 +105,12 @@ impl FakeHelper {
         self.live.lock().unwrap().change(new);
     }
 
+    /// Manda o evento só à conexão aberta mais antiga, a do canal de eventos do cliente, sem mudar o
+    /// estado: para o teste decidir a ordem entre ele e a resposta a um request.
+    pub fn emit_to_watcher(&self, new: Value) {
+        write(&mut self.live.lock().unwrap().streams[0], &state(new));
+    }
+
     /// Fecha as conexões abertas, como um Helper que reinicia; quem reabrir recebe o estado atual.
     pub fn drop_connections(&self) {
         for stream in self.live.lock().unwrap().streams.drain(..) {
