@@ -36,7 +36,7 @@ struct ProfileSheet: View {
     private static let width: CGFloat = 510
 
     var body: some View {
-        let form = profileForm(engine: typed.draft.engine, authType: typed.draft.authType, isNew: editor.isNew)
+        let form = profileForm(engine: typed.draft.engine, authType: typed.draft.authType, savedAuthType: editor.savedAuthType)
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(editor.title)

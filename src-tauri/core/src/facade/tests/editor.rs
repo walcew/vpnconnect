@@ -78,7 +78,7 @@ fn asked_to_save(asked: &Receiver<String>) -> String {
 
 #[test]
 fn the_form_follows_the_engine_and_the_sign_in() {
-    let form = |engine, auth_type| profile_form(engine, auth_type, true);
+    let form = |engine, auth_type| profile_form(engine, auth_type, None);
     let has = |f: &ProfileForm| (f.username.is_some(), f.password.is_some(), f.otp.is_some());
     assert_eq!(has(&form(Engine::Fortinet, AuthType::Password)), (true, true, true));
     assert_eq!(has(&form(Engine::Fortinet, AuthType::Saml)), (false, false, false));
@@ -99,13 +99,16 @@ fn the_form_follows_the_engine_and_the_sign_in() {
 
 #[test]
 fn the_engine_is_a_choice_only_on_creation_and_the_password_field_says_what_empty_means() {
-    let new = profile_form(Engine::Checkpoint, AuthType::Password, true);
+    let new = profile_form(Engine::Checkpoint, AuthType::Password, None);
     assert_eq!(new.engines.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fortinet SSL VPN", "Check Point"]);
     assert_eq!((new.fixed_engine, new.password.unwrap().placeholder.as_str()), (None, "Stored in the Keychain"));
 
-    let edit = profile_form(Engine::Checkpoint, AuthType::Password, false);
+    let edit = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Password));
     assert_eq!((edit.engines.len(), edit.fixed_engine.as_deref()), (0, Some("Check Point · fixed after creation")));
     assert_eq!(edit.password.unwrap().placeholder, "Leave empty to keep the current one");
+    // Quem entrava pelo navegador não tem uma senha a manter.
+    let from_browser = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Saml));
+    assert_eq!(from_browser.password.unwrap().placeholder, "Stored in the Keychain");
 }
 
 #[test]
@@ -128,7 +131,7 @@ fn a_new_profile_is_saved_with_its_password_and_selected() {
     let shell = Shell::open(&[profile("alpha")]);
     shell.next();
     let editor = shell.create();
-    assert_eq!((editor.title.as_str(), editor.is_new, &editor.draft), ("New Profile", true, &blank()));
+    assert_eq!((editor.title.as_str(), &editor.saved_auth_type, &editor.draft), ("New Profile", &None, &blank()));
     assert_eq!((editor.notice, editor.error, editor.saving), (None, None, false));
 
     let draft = ProfileDraft {
@@ -240,7 +243,7 @@ fn an_edit_starts_with_what_is_saved_and_an_empty_password_keeps_the_current_one
         auto_trust: true,
         ..blank()
     };
-    assert_eq!((editor.title.as_str(), editor.is_new, &editor.draft), ("Edit Profile", false, &draft));
+    assert_eq!((editor.title.as_str(), &editor.saved_auth_type, &editor.draft), ("Edit Profile", &Some(AuthType::Password), &draft));
 
     // Salvar sem mudar nada grava o mesmo Profile, inclusive o que a sheet não mostra.
     assert_eq!(shell.save(&editor, draft.clone()).editor, None);

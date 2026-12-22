@@ -108,9 +108,11 @@ pub struct ProfileForm {
     pub auto_trust: FormField,
 }
 
-/// A casca chama a cada troca de Engine ou de forma de login.
+/// A casca chama a cada desenho da sheet: é uma conta barata, sem estado. `saved_auth_type` é o de
+/// [`ProfileEditor`].
 #[uniffi::export]
-pub fn profile_form(engine: Engine, auth_type: AuthType, is_new: bool) -> ProfileForm {
+pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option<AuthType>) -> ProfileForm {
+    let is_new = saved_auth_type.is_none();
     let field = |label: &str, placeholder: &str, help: Option<&str>| FormField {
         label: label.into(),
         placeholder: placeholder.into(),
@@ -118,7 +120,10 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, is_new: bool) -> Profil
     };
     let by_password = auth_type == AuthType::Password;
     let engines = [Engine::Fortinet, Engine::Checkpoint].map(|engine| EngineOption { engine, label: engine_label(engine).into() });
-    let password_hint = if is_new { "Stored in the Keychain" } else { "Leave empty to keep the current one" };
+    let password_hint = match saved_auth_type {
+        Some(AuthType::Password) => "Leave empty to keep the current one",
+        Some(AuthType::Saml) | None => "Stored in the Keychain",
+    };
     ProfileForm {
         engine_label: "Engine".into(),
         engines: if is_new { engines.into() } else { Vec::new() },
@@ -179,7 +184,8 @@ pub struct ProfileEditor {
     /// Volta em cada resposta: a de uma sheet que já fechou é ignorada.
     pub id: u64,
     pub title: String,
-    pub is_new: bool,
+    /// A forma de login do Profile quando a sheet abriu; `None` na criação.
+    pub saved_auth_type: Option<AuthType>,
     /// Como a sheet abre. O que a pessoa digita depois fica na casca.
     pub draft: ProfileDraft,
     /// Os confiados no Profile agora, inclusive os que entraram com a sheet aberta.
@@ -300,7 +306,7 @@ impl Editor {
         ProfileEditor {
             id: self.id,
             title: if self.is_new { "New Profile" } else { "Edit Profile" }.into(),
-            is_new: self.is_new,
+            saved_auth_type: (!self.is_new).then(|| self.base.auth_type.clone()),
             draft: self.base.clone(),
             certificates: profile.map(|p| p.trusted_certs.iter().map(|d| TrustedCertificate::of(d)).collect()).unwrap_or_default(),
             networks: self.networks,
