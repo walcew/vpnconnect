@@ -95,7 +95,7 @@ enum Retry {
     /// Falha de rede ou de prazo: tenta de novo depois da espera.
     Later(String),
     /// A reconexão desiste e a Sessão termina assim.
-    Give(End),
+    GiveUp(End),
 }
 
 /// Por que a sessão terminou sem o usuário pedir. `TunnelDropped` e `Expired` são de uma sessão
@@ -734,7 +734,7 @@ impl Session {
         loop {
             match tokio::time::timeout_at(deadline, self.attempt(engine, credentials, silent, &mut need_login, login_started, window)).await {
                 Ok(Ok(opened)) => return Ok(opened),
-                Ok(Err(Retry::Give(end))) => return Err(end),
+                Ok(Err(Retry::GiveUp(end))) => return Err(end),
                 Ok(Err(Retry::Later(e))) => last = e,
                 Err(_) => break,
             }
@@ -764,7 +764,7 @@ impl Session {
         loop {
             if *need_login {
                 if window.logins >= self.reconnect.max_logins {
-                    return Err(Retry::Give(self.too_many_logins()));
+                    return Err(Retry::GiveUp(self.too_many_logins()));
                 }
                 let started = self.now();
                 self.silent_login(engine, credentials).await?;
@@ -782,7 +782,7 @@ impl Session {
                 }
                 Err(TunnelError::Refused(e)) => {
                     self.log(e);
-                    return Err(Retry::Give(End::Lost(SESSION_ENDED.into(), Cause::Expired)));
+                    return Err(Retry::GiveUp(End::Lost(SESSION_ENDED.into(), Cause::Expired)));
                 }
                 Err(TunnelError::Failed(e)) => return Err(Retry::Later(e)),
             }
@@ -811,14 +811,14 @@ impl Session {
         let what = asked.lock().unwrap().take().or(matches!(r, Err(LoginError::NeedsOtp(_))).then_some("an OTP code"));
         if let Some(what) = what {
             self.log(format!("automatic login needs {}: giving up", what));
-            return Err(Retry::Give(End::Lost(format!("The gateway asked for {} to log in again; connect again", what), Cause::Expired)));
+            return Err(Retry::GiveUp(End::Lost(format!("The gateway asked for {} to log in again; connect again", what), Cause::Expired)));
         }
         match r {
             Ok(()) => Ok(()),
             Err(LoginError::Refused(e)) => {
                 self.log(format!("automatic login refused: {}", e));
                 // Nunca outra tentativa: repetir a senha recusada pode bloquear a conta.
-                Err(Retry::Give(End::Lost("The gateway refused the saved password; connect again".into(), Cause::Expired)))
+                Err(Retry::GiveUp(End::Lost("The gateway refused the saved password; connect again".into(), Cause::Expired)))
             }
             Err(LoginError::Failed(e) | LoginError::NeedsOtp(e)) => Err(Retry::Later(e)),
         }

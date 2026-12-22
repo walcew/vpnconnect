@@ -115,7 +115,6 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     // --- Status line ---
     let status_text = match &state {
         ConnectionState::Disconnected => "Disconnected".to_string(),
-        ConnectionState::Connecting { resuming: true, .. } => "Reconnecting...".to_string(),
         ConnectionState::Connecting { .. } => "Connecting...".to_string(),
         ConnectionState::WaitingSaml { .. } => "Waiting for login in your browser...".to_string(),
         ConnectionState::WaitingPush { .. } => "Approve on your phone...".to_string(),

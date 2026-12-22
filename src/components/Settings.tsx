@@ -104,7 +104,7 @@ export function Settings({ onBack }: Props) {
             </div>
           </div>
 
-          {/* Auto Reconnect Card */}
+          {/* Reconexão automática */}
           <div className="bg-white/5 border border-white/10 rounded-xl p-4">
             <div className="flex items-center justify-between">
               <div>
