@@ -236,32 +236,33 @@ impl Settings {
     /// O aviso do painel; `holder` é a Sessão no ar.
     pub fn notice(&self, holder: Option<Holder>) -> Option<Notice> {
         let dialog = "Type your administrator password in the system dialog.";
-        let (title, mut text, label) = match (self.job, self.health()) {
-            (Some(job), _) => (job.progress(), dialog.into(), "Install Helper…"),
+        let (title, mut text) = match (self.job, self.health()) {
+            (Some(job), _) => (job.progress(), dialog.into()),
             (None, Health::Unknown | Health::Running(_)) => return None,
             (None, Health::Outdated(v)) => (
                 "The Helper is out of date",
                 format!("{}. Updating asks for an administrator password.", versions(v)),
-                "Update Helper…",
             ),
             (None, Health::Newer(v)) => (
                 "The Helper doesn’t match this app",
-                format!("{}. Reinstalling asks for an administrator password.", versions(v)),
-                "Reinstall Helper…",
+                format!("{}. Reinstalling replaces it with this app’s older version and asks for an administrator password.", versions(v)),
             ),
             (None, Health::Stopped) => (
                 "The Helper isn’t running",
                 "It is installed, but not answering. Reinstalling usually fixes it.".into(),
-                "Reinstall Helper…",
             ),
             (None, Health::Missing) => (
                 "The Helper isn’t installed",
                 "VPN Connect needs it to create the tunnel. Installing asks for an administrator password.".into(),
-                "Install Helper…",
             ),
         };
+        // O nome do botão é o da ação, também enquanto ela corre.
+        let verb = match self.job {
+            Some(HelperJob::Uninstall) => "Uninstall",
+            _ => self.health().action()?,
+        };
         let mut button = PanelButton {
-            label: label.into(),
+            label: format!("{verb} Helper…"),
             enabled: self.job.is_none(),
             command: Command::InstallHelper,
             prominent: false,
@@ -295,7 +296,9 @@ impl Settings {
             Health::Unknown => (Tone::Off, "Checking…", None),
             Health::Running(v) => (Tone::Connected, "Running", Some(format!("Version {v}"))),
             Health::Outdated(v) => (Tone::Busy, "Update available", Some(versions(v))),
-            Health::Newer(v) => (Tone::Busy, "Different version", Some(versions(v))),
+            Health::Newer(v) => {
+                (Tone::Busy, "Different version", Some(format!("{}. Reinstalling goes back to the older version", versions(v))))
+            }
             Health::Stopped => (Tone::Failed, "Installed, but not running", Some("Reinstalling usually fixes it".into())),
             Health::Missing => (Tone::Off, "Not installed", Some("VPN Connect can’t connect without it".into())),
         };

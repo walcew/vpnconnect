@@ -233,7 +233,11 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
     let s = check(status_of(true, Some("99.0.0")));
     let helper = &s.settings.helper;
     assert_eq!((helper.state.as_str(), labels(&helper.buttons)[0]), ("Different version", ("Reinstall…", true)));
-    assert_eq!(s.helper_notice.as_ref().map(|n| (n.title.as_str(), n.button.label.as_str())), Some(("The Helper doesn’t match this app", "Reinstall Helper…")));
+    // Reinstalar aqui anda para trás, e o texto diz.
+    let detail = format!("Installed 99.0.0, this app includes {APP}. Reinstalling goes back to the older version");
+    assert_eq!(helper.detail, Some(detail));
+    let text = format!("Installed 99.0.0, this app includes {APP}. Reinstalling replaces it with this app’s older version and asks for an administrator password.");
+    assert_eq!(notice(&s), Some(("The Helper doesn’t match this app", text.as_str(), "Reinstall Helper…", true)));
     assert!(!connect_button(&s));
 
     let s = check(stopped());
@@ -394,7 +398,7 @@ fn uninstall_asks_first() {
     perform(&shell, Command::AskUninstallHelper);
     let s = perform(&shell, Command::UninstallHelper);
     assert_eq!((s.settings.helper.confirmation.as_ref(), s.settings.helper.progress.as_deref()), (None, Some("Uninstalling the Helper…")));
-    assert_eq!(notice(&s).map(|n| (n.0, n.3)), Some(("Uninstalling the Helper…", false)));
+    assert_eq!(notice(&s).map(|n| (n.0, n.2, n.3)), Some(("Uninstalling the Helper…", "Uninstall Helper…", false)));
     mac.answer(Ok(()), missing());
     let s = until_helper(&shell, "Not installed");
     assert_eq!((labels(&s.settings.helper.buttons), mac.calls()), (vec![("Install…", true)], vec!["uninstall"]));
@@ -662,4 +666,11 @@ fn trusting_a_certificate_without_a_usable_helper_saves_it_and_says_so() {
     assert_eq!(header(&s).subtitle, "The certificate was saved. Connect once the Helper is ready.");
     assert_eq!((notice(&s).map(|n| n.0), connect_button(&s)), (Some("The Helper is out of date"), false));
     assert_eq!(connects(&helper).len(), 1);
+}
+
+#[test]
+fn the_button_of_the_notice_keeps_its_name_while_it_runs() {
+    let (shell, _mac) = open_on(home(&[profile("alpha")]), outdated());
+    let s = perform(&shell, Command::InstallHelper);
+    assert_eq!(notice(&s).map(|n| (n.2, n.3)), Some(("Update Helper…", false)));
 }
