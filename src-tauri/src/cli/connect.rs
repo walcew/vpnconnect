@@ -11,7 +11,7 @@ use super::{status, target, CliError, Out};
 use crate::helper_client::{self, Cause, Channel, HelperError};
 use crate::models::Engine;
 use crate::settings_store::SettingsStore;
-use crate::{helper_installer, paths, vpn_manager};
+use crate::{helper_installer, paths, preconnect};
 
 const INSTALL_HINT: &str = "run `vpnconnect helper install`";
 
@@ -20,16 +20,16 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
     if otp.is_some() && profile.engine == Engine::Checkpoint {
         return Err(CliError::failure("INVALID_ARGUMENT", format!("--otp does not apply to a Check Point Profile: {CHECKPOINT_OTP}")));
     }
-    vpn_manager::check_otp_provided(&profile, otp)
+    preconnect::check_otp_provided(&profile, otp)
         .map_err(|m| CliError::refused("OTP_REQUIRED", format!("{m}: pass the code with --otp")))?;
-    if let Some(notice) = vpn_manager::extra_args_notice(&profile) {
+    if let Some(notice) = preconnect::extra_args_notice(&profile) {
         eprintln!("warning: {notice}");
     }
-    let creds = vpn_manager::resolve_credentials(&profile).map_err(|m| CliError::refused("CREDENTIALS_MISSING", m))?;
+    let creds = preconnect::resolve_credentials(&profile).map_err(|m| CliError::refused("CREDENTIALS_MISSING", m))?;
     let socket = helper_client::socket_path();
     check_helper(&socket)?;
     let settings = SettingsStore::new().and_then(|s| s.get()).unwrap_or_default();
-    let dns_fallback_servers = vpn_manager::fallback_dns_servers(settings.dns_fallback);
+    let dns_fallback_servers = preconnect::fallback_dns_servers(settings.dns_fallback);
 
     let mut channel = Channel::open(&socket)?;
     // Como a GUI: só conecta sem sessão, para não trocar uma sessão que o usuário abriu.

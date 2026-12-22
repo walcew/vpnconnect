@@ -10,7 +10,7 @@ use crate::vpn_manager::VpnManager;
 #[tauri::command]
 pub fn get_profiles(manager: State<'_, Mutex<VpnManager>>) -> Result<Vec<VpnProfile>, String> {
     let mgr = manager.lock().map_err(|e| e.to_string())?;
-    mgr.get_profiles()
+    mgr.profile_store.get_all()
 }
 
 #[tauri::command]
@@ -22,7 +22,7 @@ pub fn save_profile(
 ) -> Result<VpnProfile, String> {
     let result = {
         let mgr = manager.lock().map_err(|e| e.to_string())?;
-        mgr.save_profile(profile, password)?
+        mgr.profile_store.save_profile(profile, password)?
     };
     crate::tray::refresh_tray_menu(&app_handle);
     Ok(result)
@@ -36,7 +36,7 @@ pub fn delete_profile(
 ) -> Result<(), String> {
     {
         let mgr = manager.lock().map_err(|e| e.to_string())?;
-        mgr.delete_profile(&profile_id)?;
+        mgr.profile_store.delete_profile(&profile_id)?;
     }
     crate::tray::refresh_tray_menu(&app_handle);
     Ok(())

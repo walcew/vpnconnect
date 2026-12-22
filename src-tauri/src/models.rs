@@ -87,7 +87,7 @@ impl Default for VpnProfile {
 impl VpnProfile {
     /// A regra do Engine sobre o que o Profile guarda, comum à GUI e à CLI: o Check Point não tem
     /// `otp_required` (o gateway pede o OTP no meio do login) e no SAML não tem usuário. Chamada em
-    /// `VpnManager::save_profile`.
+    /// `ProfileStore::save_profile`.
     pub fn normalize_for_engine(&mut self) {
         if self.engine == Engine::Checkpoint {
             self.otp_required = false;

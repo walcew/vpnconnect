@@ -1,4 +1,4 @@
-//! `vpnconnect profile`: os Profiles e o que a GUI faz com eles. Grava pelo `VpnManager` e pelo
+//! `vpnconnect profile`: os Profiles e o que a GUI faz com eles. Grava pelo `ProfileStore` e pelo
 //! Keychain, os mesmos da GUI, então a validação e o formato em disco são os dela.
 
 use std::io::{IsTerminal, Read};
@@ -12,13 +12,13 @@ use super::{output, target, CliError, Out};
 pub(super) const CHECKPOINT_OTP: &str = "its gateway asks for the OTP during the login: send it with `vpnconnect otp <code>`";
 use crate::keychain;
 use crate::models::{AuthType, Engine, VpnProfile};
-use crate::vpn_manager::{DeleteProfileError, VpnManager};
+use crate::profile_store::{normalize_dns_domains, normalize_tunnel_routes, DeleteProfileError, ProfileStore};
 
 pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
-    let mgr = VpnManager::new().map_err(CliError::cli)?;
+    let store = ProfileStore::new().map_err(CliError::cli)?;
     match cmd {
         ProfileCmd::Ls => {
-            let views = mgr.get_profiles().map_err(CliError::cli)?.iter().map(view).collect::<Result<Vec<_>, _>>()?;
+            let views = store.get_all().map_err(CliError::cli)?.iter().map(view).collect::<Result<Vec<_>, _>>()?;
             out.emit(&Value::Array(views.clone()), || print_table(&views));
         }
         ProfileCmd::Show { profile } => print(out, &target::resolve(&profile)?)?,
@@ -31,21 +31,21 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
             let auth_type = if engine == Engine::Checkpoint { AuthType::Saml } else { AuthType::Password };
             let mut p = VpnProfile { engine, port: engine.default_port(), auth_type, ..VpnProfile::default() };
             apply(&mut p, Some(name), Some(host), &fields)?;
-            ensure_name_free(&mgr, &p)?;
-            save(out, &mgr, p)?;
+            ensure_name_free(&store, &p)?;
+            save(out, &store, p)?;
         }
         ProfileCmd::Edit { profile, name, host, fields } => {
             let mut p = target::resolve(&profile)?;
             let renamed = name.as_ref().is_some_and(|n| n.trim() != p.name);
             apply(&mut p, name, host, &fields)?;
             if renamed {
-                ensure_name_free(&mgr, &p)?;
+                ensure_name_free(&store, &p)?;
             }
-            save(out, &mgr, p)?;
+            save(out, &store, p)?;
         }
         ProfileCmd::Rm { profile } => {
             let p = target::resolve(&profile)?;
-            mgr.delete_profile(&p.id).map_err(|e| match e {
+            store.delete_profile(&p.id).map_err(|e| match e {
                 DeleteProfileError::SessionActive => CliError::refused(
                     "SESSION_ACTIVE",
                     format!("Profile '{}' has an active session or a login in progress: run `vpnconnect disconnect` first", p.name),
@@ -76,12 +76,12 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
             if !p.trusted_certs.contains(&digest) {
                 p.trusted_certs.push(digest);
             }
-            save(out, &mgr, p)?;
+            save(out, &store, p)?;
         }
         ProfileCmd::Untrust { profile, digest } => {
             let (mut p, digest) = (target::resolve(&profile)?, digest_of(&digest)?);
             p.trusted_certs.retain(|d| *d != digest);
-            save(out, &mgr, p)?;
+            save(out, &store, p)?;
         }
     }
     Ok(())
@@ -146,20 +146,20 @@ fn apply(p: &mut VpnProfile, name: Option<String>, host: Option<String>, f: &Fie
 }
 
 /// Nome repetido deixaria a mira por nome exato ambígua.
-fn ensure_name_free(mgr: &VpnManager, p: &VpnProfile) -> Result<(), CliError> {
-    if mgr.get_profiles().map_err(CliError::cli)?.iter().any(|o| o.id != p.id && o.name == p.name) {
+fn ensure_name_free(store: &ProfileStore, p: &VpnProfile) -> Result<(), CliError> {
+    if store.get_all().map_err(CliError::cli)?.iter().any(|o| o.id != p.id && o.name == p.name) {
         return Err(CliError::refused("PROFILE_NAME_TAKEN", format!("Another Profile is already named '{}'", p.name)));
     }
     Ok(())
 }
 
 /// Valida os domínios de DNS e as redes como a GUI e grava o Profile pelo mesmo caminho dela.
-fn save(out: &Out, mgr: &VpnManager, mut p: VpnProfile) -> Result<(), CliError> {
+fn save(out: &Out, store: &ProfileStore, mut p: VpnProfile) -> Result<(), CliError> {
     p.dns_match_domains =
-        VpnManager::normalize_dns_domains(&p.dns_match_domains).map_err(|m| CliError::refused("INVALID_DNS_DOMAIN", m))?;
+        normalize_dns_domains(&p.dns_match_domains).map_err(|m| CliError::refused("INVALID_DNS_DOMAIN", m))?;
     p.tunnel_routes =
-        VpnManager::normalize_tunnel_routes(&p.tunnel_routes).map_err(|m| CliError::refused("INVALID_ROUTE", m))?;
-    print(out, &mgr.save_profile(p, None).map_err(CliError::cli)?)
+        normalize_tunnel_routes(&p.tunnel_routes).map_err(|m| CliError::refused("INVALID_ROUTE", m))?;
+    print(out, &store.save_profile(p, None).map_err(CliError::cli)?)
 }
 
 /// O digest como o editor da GUI o guarda: sem `:`, em minúsculas, 64 hex.

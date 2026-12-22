@@ -2,6 +2,7 @@ mod commands;
 mod dns_manager;
 mod keychain;
 mod models;
+mod preconnect;
 mod profile_store;
 mod settings_store;
 pub mod tray;

@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::models::VpnProfile;
+use crate::keychain;
+use crate::models::{AuthType, Engine, VpnProfile};
 
 pub struct ProfileStore {
     profiles_path: PathBuf,
@@ -37,7 +38,52 @@ impl ProfileStore {
         Ok(profiles.into_iter().find(|p| p.id == id))
     }
 
-    pub fn upsert(&self, mut profile: VpnProfile) -> Result<VpnProfile, String> {
+    /// Único ponto de gravação de Profile, da GUI e da CLI: o Engine é fixo depois da criação e
+    /// as regras do Engine valem aqui, não só nos clientes.
+    pub fn save_profile(
+        &self,
+        profile: VpnProfile,
+        password: Option<String>,
+    ) -> Result<VpnProfile, String> {
+        let mut profile = VpnProfile {
+            dns_match_domains: normalize_dns_domains(&profile.dns_match_domains)?,
+            tunnel_routes: normalize_tunnel_routes(&profile.tunnel_routes)?,
+            ..profile
+        };
+        if !profile.id.is_empty() {
+            if let Some(existing) = self.get_by_id(&profile.id)? {
+                if existing.engine != profile.engine {
+                    return Err(format!(
+                        "The engine of profile '{}' cannot be changed after it is created",
+                        existing.name
+                    ));
+                }
+            }
+        }
+        profile.normalize_for_engine();
+        let saved = self.upsert(profile)?;
+        if let Some(pwd) = password {
+            // O Check Point SAML não tem senha.
+            if !pwd.is_empty() && (saved.engine == Engine::Fortinet || saved.auth_type == AuthType::Password) {
+                keychain::set_password(&saved.id, &pwd)?;
+            }
+        }
+        Ok(saved)
+    }
+
+    /// Recusa o Profile da Sessão, que ficaria viva sem Profile; sem resposta do Helper não há Sessão conhecida e a exclusão segue.
+    pub fn delete_profile(&self, profile_id: &str) -> Result<(), DeleteProfileError> {
+        let has_session = crate::helper_client::status_frame(&crate::helper_client::socket_path())
+            .is_ok_and(|s| s["state"] != "disconnected" && s["profile_id"] == profile_id);
+        if has_session {
+            return Err(DeleteProfileError::SessionActive);
+        }
+        self.delete(profile_id).map_err(DeleteProfileError::Failed)?;
+        let _ = keychain::delete_password(profile_id);
+        Ok(())
+    }
+
+    fn upsert(&self, mut profile: VpnProfile) -> Result<VpnProfile, String> {
         if profile.id.is_empty() {
             profile.id = uuid::Uuid::new_v4().to_string();
         }
@@ -51,7 +97,7 @@ impl ProfileStore {
         Ok(profile)
     }
 
-    pub fn delete(&self, id: &str) -> Result<(), String> {
+    fn delete(&self, id: &str) -> Result<(), String> {
         let mut profiles = self.get_all()?;
         profiles.retain(|p| p.id != id);
         self.save(&profiles)
@@ -65,10 +111,85 @@ impl ProfileStore {
     }
 }
 
+#[derive(Debug)]
+pub enum DeleteProfileError {
+    /// O Profile tem a Sessão, conectada ou em login.
+    SessionActive,
+    Failed(String),
+}
+
+/// A mensagem que a GUI mostra; a CLI escreve a dela.
+impl From<DeleteProfileError> for String {
+    fn from(e: DeleteProfileError) -> Self {
+        match e {
+            DeleteProfileError::SessionActive => "This Profile has an active session or a login in progress. Disconnect before deleting it.".into(),
+            DeleteProfileError::Failed(m) => m,
+        }
+    }
+}
+
+/// Limpa os domínios de split DNS digitados: apara, põe em minúsculas e tira o `*.` ou `.`
+/// inicial (o domínio do scutil é o sufixo puro), depois descarta vazios e duplicados.
+/// Rejeita o que a validação de hostname do Helper recusaria.
+pub fn normalize_dns_domains(domains: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in domains {
+        let d = d.trim().to_lowercase();
+        let d = d.trim_start_matches("*.").trim_start_matches('.').to_string();
+        if d.is_empty() || out.contains(&d) {
+            continue;
+        }
+        // Mesma regra do is_valid_hostname do helper.
+        let valid = d.len() <= 253
+            && !d.starts_with('-')
+            && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        if !valid {
+            return Err(format!("Invalid DNS domain: {}", d));
+        }
+        out.push(d);
+    }
+    Ok(out)
+}
+
+/// Limpa as redes pela VPN digitadas: apara, lê como CIDR IPv4 (um endereço sozinho vira /32),
+/// zera os bits de host e descarta vazios e duplicados. Rejeita o que o `Route::parse_cidr` do
+/// Helper recusaria, inclusive a /0: full tunnel não é algo que o Profile peça.
+pub fn normalize_tunnel_routes(routes: &[String]) -> Result<Vec<String>, String> {
+    /// O mesmo limite do Helper (`MAX_TUNNEL_ROUTES`).
+    const MAX: usize = 256;
+    let mut out: Vec<String> = Vec::new();
+    for r in routes {
+        let r = r.trim();
+        if r.is_empty() {
+            continue;
+        }
+        let invalid = || format!("Invalid network: {} (use CIDR, like 10.0.0.0/8)", r);
+        let (addr, len) = match r.split_once('/') {
+            Some((addr, len)) if !len.is_empty() && len.bytes().all(|b| b.is_ascii_digit()) => {
+                (addr, len.parse::<u32>().map_err(|_| invalid())?)
+            }
+            Some(_) => return Err(invalid()),
+            None => (r, 32),
+        };
+        let addr: std::net::Ipv4Addr = addr.parse().map_err(|_| invalid())?;
+        if !(1..=32).contains(&len) {
+            return Err(invalid());
+        }
+        let network = std::net::Ipv4Addr::from(u32::from(addr) & (u32::MAX << (32 - len)));
+        let cidr = format!("{}/{}", network, len);
+        if !out.contains(&cidr) {
+            out.push(cidr);
+        }
+    }
+    if out.len() > MAX {
+        return Err(format!("Too many networks: {} (at most {})", out.len(), MAX));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::AuthType;
     use std::env;
 
     #[test]
@@ -141,5 +262,77 @@ mod tests {
         assert!(!profiles[0].otp_required);
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    fn store_in_temp_dir() -> (ProfileStore, PathBuf) {
+        let dir = env::temp_dir().join(format!("vpnconnect-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        (ProfileStore::with_path(dir.join("profiles.json")), dir)
+    }
+
+    #[test]
+    fn test_normalize_dns_domains() {
+        let input = vec![
+            " Corp.Example.com ".to_string(),
+            "*.corp.example.com".to_string(),
+            ".corp.local".to_string(),
+            "".to_string(),
+            "   ".to_string(),
+        ];
+        assert_eq!(
+            normalize_dns_domains(&input),
+            Ok(vec!["corp.example.com".to_string(), "corp.local".to_string()])
+        );
+        assert_eq!(normalize_dns_domains(&[]), Ok(vec![]));
+        for bad in ["corp_example.com", "-corp.com", "a;b.com"] {
+            assert!(normalize_dns_domains(&[bad.to_string()]).is_err());
+        }
+    }
+
+    #[test]
+    fn tunnel_routes_are_normalized_to_cidr_networks() {
+        let input: Vec<String> = [" 10.1.2.3/8 ", "10.0.0.0/8", "172.16.0.0/12", "192.0.2.7", "", "  "].map(String::from).to_vec();
+        assert_eq!(
+            normalize_tunnel_routes(&input),
+            Ok(["10.0.0.0/8", "172.16.0.0/12", "192.0.2.7/32"].map(String::from).to_vec())
+        );
+        assert_eq!(normalize_tunnel_routes(&[]), Ok(vec![]));
+        for bad in ["0.0.0.0/0", "10.0.0.0/33", "10.0.0.0/", "10.0.0/8", "corp.example.com", "::1/128"] {
+            let err = normalize_tunnel_routes(&[bad.to_string()]).unwrap_err();
+            assert!(err.starts_with("Invalid network"), "{bad}: {err}");
+        }
+        let many: Vec<String> = (0..257).map(|i| format!("10.{}.{}.0/24", i / 256, i % 256)).collect();
+        assert!(normalize_tunnel_routes(&many).unwrap_err().starts_with("Too many networks"));
+    }
+
+    #[test]
+    fn test_save_profile_refuses_changing_the_engine() {
+        let (store, dir) = store_in_temp_dir();
+        let saved = store.save_profile(VpnProfile { name: "Corp".into(), ..VpnProfile::default() }, None).unwrap();
+
+        let err = store.save_profile(VpnProfile { engine: Engine::Checkpoint, ..saved.clone() }, None).unwrap_err();
+
+        assert!(err.contains("engine") && err.contains("Corp"), "{err}");
+        assert_eq!(store.get_all().unwrap()[0].engine, Engine::Fortinet);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_save_profile_checkpoint_saml_drops_the_username_otp_and_password() {
+        let (store, dir) = store_in_temp_dir();
+        let profile = VpnProfile {
+            name: "Cp".into(),
+            engine: Engine::Checkpoint,
+            auth_type: AuthType::Saml,
+            username: Some("alice".into()),
+            otp_required: true,
+            ..VpnProfile::default()
+        };
+        let saved = store.save_profile(profile, Some("s3cret".into())).unwrap();
+        assert_eq!((saved.auth_type.clone(), saved.username.clone(), saved.otp_required), (AuthType::Saml, None, false));
+        // Nunca chegou ao Keychain.
+        assert_eq!(keychain::get_password(&saved.id).unwrap(), None);
+        let _ = keychain::delete_password(&saved.id);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

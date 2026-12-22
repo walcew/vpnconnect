@@ -95,7 +95,7 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         }
     };
     let state = guard.get_state().clone();
-    let profiles = guard.get_profiles().unwrap_or_default();
+    let profiles = guard.profile_store.get_all().unwrap_or_default();
     guard.clear_selection_if_missing(&profiles);
     let selected_id = guard.selected_profile_id().map(|s| s.to_string());
     drop(guard);
@@ -211,7 +211,7 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                     let mgr = mgr_state.lock().unwrap();
                     let selected = mgr.selected_profile_id().map(|s| s.to_string());
                     // Sem saber se o Profile exige OTP, não conecta.
-                    let (profile_id, needs_otp) = match (selected, mgr.get_profiles()) {
+                    let (profile_id, needs_otp) = match (selected, mgr.profile_store.get_all()) {
                         (Some(id), Ok(profiles)) => {
                             let needs_otp = profiles.iter().any(|p| p.id == id && p.needs_otp());
                             (Some(id), needs_otp)
