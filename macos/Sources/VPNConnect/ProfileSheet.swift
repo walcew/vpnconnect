@@ -23,6 +23,8 @@ struct ProfileSheet: View {
         @Published var draft: ProfileDraft
         @Published var password = ""
         @Published var advanced: Bool
+        /// O último campo com o foco, que se perde enquanto a sheet espera o Keychain.
+        var lastFocused: Field?
 
         init(_ editor: ProfileEditor) {
             draft = editor.draft
@@ -60,8 +62,12 @@ struct ProfileSheet: View {
                 .frame(width: Self.width)
                 .frame(maxHeight: 380)
                 .fixedSize(horizontal: false, vertical: true)
-                // O Tab leva o foco a um campo fora da vista sem rolar até ele.
-                .onChange(of: focused) { scroll.scrollTo($0) }
+                .onChange(of: focused) { field in
+                    guard let field else { return }
+                    typed.lastFocused = field
+                    // O Tab leva o foco a um campo fora da vista sem rolar até ele.
+                    scroll.scrollTo(field)
+                }
             }
             // Enquanto o Keychain não responde, o que vai ser gravado não muda.
             .disabled(editor.saving)
@@ -89,10 +95,11 @@ struct ProfileSheet: View {
         // Só o Cancel fecha sem gravar: assim o Rust sempre sabe.
         .interactiveDismissDisabled()
         .onAppear { focused = editor.focusNetworks ? .networks : .name }
-        // O foco segue no campo: sem isto, o VoiceOver não diria que o Save foi recusado. O valor vem do
-        // parâmetro: aqui, `editor` ainda é o de antes.
+        // O valor vem do parâmetro: aqui, `editor` ainda é o de antes.
         .onChange(of: editor.error) { error in
             guard let error else { return }
+            focused = typed.lastFocused
+            // Com o foco no campo, o VoiceOver não diria que o Save foi recusado.
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
                 .announcement: error.reason,
                 .priority: NSAccessibilityPriorityLevel.high.rawValue,
