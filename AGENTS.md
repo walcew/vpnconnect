@@ -2,12 +2,58 @@
 
 Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (Tauri 2, React) e a CLI `vpnconnect` são clientes iguais do Helper, o daemon root que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. A CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI.
 
+## GUI em migração para SwiftUI
+
+A GUI vai deixar o Tauri e virar uma casca SwiftUI nativa ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)). Enquanto a casca não substitui a GUI publicada:
+
+- `src/` (React) e a camada Tauri recebem só correções. Tela nova ou redesenho nasce na casca SwiftUI.
+- Regra nova vai para um módulo Rust sem dependência do Tauri, como `profile_store` e `helper_client`, para servir à CLI, à GUI atual e à casca.
+
+## Padrão da casca SwiftUI
+
+- **A casca não decide.** Ela desenha o snapshot que vem do Rust e devolve ações. Estado, validação e textos ficam no Rust, com teste lá.
+- **Compila só com as Command Line Tools, para macOS 13.** O estado da casca fica em `ObservableObject` com `@Published`, lido por `@StateObject` ou `@ObservedObject`. `@State` e `@Observable` são macros que essa combinação não compila.
+- **Controle do sistema primeiro.** Use o componente do SwiftUI; onde ele falhar, desça ao AppKit. Desenho próprio só para o que o sistema não tem, como o gráfico de banda.
+- **Cor e material do sistema.** Use as cores semânticas, para valer no claro, no escuro e no contraste alto. Cor nunca é o único sinal de um estado: acompanhe com texto ou símbolo.
+- **Teclado e VoiceOver alcançam tudo.** Botão só com ícone leva rótulo de acessibilidade.
+- **Movimento curto e com propósito**, respeitando a opção Reduzir Movimento do sistema.
+- **Teste a tela com dados extremos**: nome longo, nenhum Profile, muitos Profiles, erro comprido do gateway.
+
+## Skills de agente
+
+As skills são opcionais e ficam fora do git; o `skills-lock.json` versionado registra a origem, o commit e o hash de cada uma. Para instalá-las, rode `npx skills install` na raiz (acrescente `-a <agente>` para escolher o agente). Para incluir ou atualizar uma, use `npx skills add` ou `npx skills update` e faça commit só do lock.
+
+| Situação | Skill |
+|---|---|
+| Escrever ou revisar SwiftUI | `swiftui-pro`, com `write-swift` |
+| Janela, menu, tray, atalhos, Ajustes | `macos-design-guidelines` |
+| Polimento de uma tela | `emil-design-eng` |
+| Criar movimento; com gesto, mola ou material, também `apple-design` | `animate` |
+| Revisar um diff com movimento | `review-animations` |
+| Tela pronta, antes do PR | `break-ui` |
+
+Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias trazem exemplos em CSS ou para versões mais novas do macOS: aproveite o princípio e escreva em SwiftUI para o macOS 13.
+
 ## Testes e build
 
 - Toolchain: rustup. Rode com `PATH=$HOME/.cargo/bin:$PATH`; o cargo do Homebrew quebra o `tauri-build`.
 - Testes: `cd src-tauri && cargo test --workspace`. Os e2e da CLI rodam o executável de debug com `VPNCONNECT_TEST_HOME` (só vale em debug) diante de um Helper falso.
 - Build do front: `npm run build` na raiz. O `prebuild` compila o Helper.
 - Num build limpo, rode `cd src-tauri && cargo build --release -p vpnconnect-helper` antes do `cargo test` ou do `cargo build`: o `tauri.conf.json` empacota `target/release/vpnconnect-helper` e o `tauri-build` falha sem ele.
+
+## Idioma
+
+- **Inglês:** identificadores, nomes de arquivo e de branch, textos da GUI e da CLI, logs, mensagens de erro e o `README.md`.
+- **PT-BR:** comentários, `docs/`, `GLOSSARY.md`, commits, issues e PRs. Os termos do glossário ficam como estão lá.
+
+## Contribuição
+
+- Trabalhe numa branch e abra um PR para a `main`. O CI compila o front e roda `cargo test --workspace`; os dois precisam passar.
+- Um PR trata de um assunto só. Comportamento novo ou corrigido leva teste.
+- Commit: prefixo Conventional Commits e título em PT-BR no presente, com até 72 caracteres (`feat: Adiciona login por senha com OTP no Check Point`). No corpo, um item `-` por mudança.
+- Decisão que muda a arquitetura entra como ADR em `docs/adr/`, no mesmo PR.
+- O `cargo fmt` ainda não é aplicado ao repositório: siga o estilo do arquivo e formate só o que você mudou.
+- Endereço de gateway, usuário, senha, cookie de sessão e log de uma VPN real ficam fora do código, dos testes, das issues e dos PRs. Use os gateways falsos da suíte.
 
 ## Onde ler
 

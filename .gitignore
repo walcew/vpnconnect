@@ -6,3 +6,7 @@ target
 docs/superpowers/
 docs/plans/
 docs/specs/
+
+# Skills de agente: instaladas por máquina a partir do skills-lock.json (versionado)
+.agents/
+.claude/

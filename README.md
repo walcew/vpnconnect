@@ -92,6 +92,10 @@ The built `.app` will be in `src-tauri/target/release/bundle/macos/`.
 cargo tauri dev
 ```
 
+## Contributing
+
+Development guidelines, for people and coding agents alike, are in [AGENTS.md](AGENTS.md) (in Portuguese).
+
 ## Tech Stack
 
 - **Backend:** [Tauri v2](https://tauri.app/) + Rust
