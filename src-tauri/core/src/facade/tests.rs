@@ -409,6 +409,13 @@ fn a_session_without_expiry_or_dns_says_so() {
     let fields = session_fields(&s);
     assert_eq!(fields[2], ("Session expires", "Not reported by the gateway"));
     assert_eq!(fields[3..5], [("DNS servers", "None"), ("DNS domains", "None")]);
+    // O Helper anuncia os sufixos mesmo sem servidor que os resolva: eles não valem.
+    let mut state = connected("alpha");
+    state["ip"] = json!("10.0.0.3");
+    state["dns_suffixes"] = json!(["corp.example"]);
+    helper.emit(state);
+    let s = shell.until("the new IP", |s| session_fields(s)[0].1 == "10.0.0.3");
+    assert_eq!(session_fields(&s)[4], ("DNS domains", "None"));
     // Sem sufixos, o DNS da VPN resolve todos os nomes.
     let mut state = connected("alpha");
     state["dns_servers"] = json!(["10.0.0.53"]);
@@ -494,7 +501,7 @@ fn samples_arrive_apart_from_the_snapshot_and_the_first_has_no_speed() {
     let first = shell.reading();
     assert_eq!(speeds(&first), ("0 B/s", "0 B/s", "5.0 MB received · 2.0 KB sent"));
     assert_eq!((first.down_line.len(), first.up_line.len()), (1, 1));
-    assert_eq!(first.spoken_label, "Download and upload speed over the last minute. Down 0 B/s, up 0 B/s.");
+    assert_eq!(first.spoken_label, "Download and upload speed over the last minute. Down 0 B/s, up 0 B/s, peak 1.0 KB/s.");
 
     helper.broadcast(bandwidth(9 * 1024 * 1024, 2048));
     let second = shell.reading();

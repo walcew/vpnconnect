@@ -92,7 +92,7 @@ impl History {
         Throughput {
             title: "Throughput".into(),
             down_label: "Down".into(),
-            spoken_label: format!("{chart} Down {down}, up {up}."),
+            spoken_label: format!("{chart} Down {down}, up {up}, peak {}.", rate(scale)),
             down,
             up_label: "Up".into(),
             up,

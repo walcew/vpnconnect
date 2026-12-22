@@ -314,10 +314,10 @@ fn session_panel(p: &VpnProfile, session: &Session) -> Option<SessionPanel> {
 
 fn session_section(up: &Up) -> InfoSection {
     let timed = |label, time| InfoField { time: Some(time), ..field(label, time_text(time)) };
-    // São os domínios que valem agora, não a configuração do Profile: sem sufixos, o DNS da VPN
-    // resolve todos os nomes.
+    // São os domínios que valem agora, não a configuração do Profile: sem servidor nenhum vale, e sem
+    // sufixos o DNS da VPN resolve todos os nomes.
     let dns_domains = match (up.dns_domains, up.dns_servers) {
-        ([], []) => "None".into(),
+        (_, []) => "None".into(),
         ([], _) if up.full_tunnel => "All names (full tunnel)".into(),
         ([], _) => "All names".into(),
         (domains, _) => domains.join(", "),
