@@ -8,6 +8,7 @@ pub mod helper_client;
 pub mod helper_installer;
 pub mod keychain;
 pub mod models;
+pub mod notices;
 mod paths;
 pub mod preconnect;
 pub mod profile_store;

@@ -1,5 +1,7 @@
-//! A regra das notificações da GUI sobre a Sessão, sem Tauri: quando avisar uma queda, uma
-//! expiração ou o full tunnel. `gui_events` só entrega o estado e mostra o que a regra devolve.
+//! A regra das notificações das janelas sobre a Sessão: quando avisar uma queda, uma expiração, a
+//! expiração próxima ou o full tunnel, e com que texto. A GUI em Tauri e a casca nativa só entregam.
+
+use chrono::{DateTime, TimeZone};
 
 use crate::helper_client::Cause;
 use crate::models::{ConnectionState, FULL_TUNNEL_NOTICE};
@@ -8,6 +10,17 @@ const RECONNECT_HINT: &str = "Use Connect in the app or the menu bar to reconnec
 
 /// Notificação: título e corpo.
 pub type Notice = (&'static str, &'static str);
+
+const EXPIRING_HINT: &str = "Reconnect afterwards to keep using the VPN.";
+
+/// O aviso de expiração próxima, com a hora no fuso `zone`; `None` se o horário não se lê.
+pub fn expiring_notice<Z: TimeZone>(expires_at: &str, zone: &Z) -> Option<(String, &'static str)>
+where
+    Z::Offset: std::fmt::Display,
+{
+    let at = DateTime::parse_from_rfc3339(expires_at).ok()?.with_timezone(zone);
+    Some((format!("Session expires at {}", at.format("%H:%M")), EXPIRING_HINT))
+}
 
 /// O que a regra lembra da Sessão entre um estado e o seguinte.
 #[derive(Default)]
@@ -51,7 +64,15 @@ impl SessionNotices {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use chrono::{FixedOffset, Utc};
+
+    #[test]
+    fn expiring_notice_shows_the_time_in_the_given_zone() {
+        let zone = FixedOffset::west_opt(3 * 3600).unwrap();
+        let (title, body) = expiring_notice("2026-03-04T20:30:00Z", &zone).unwrap();
+        assert_eq!((title.as_str(), body), ("Session expires at 17:30", EXPIRING_HINT));
+        assert!(expiring_notice("not a time", &zone).is_none());
+    }
 
     fn connected(full_tunnel: bool) -> ConnectionState {
         ConnectionState::Connected { profile_id: "p1".into(), ip: "10.0.0.2".into(), since: Utc::now(), expires_at: None, dns_servers: vec![], dns_domains: vec![], full_tunnel }

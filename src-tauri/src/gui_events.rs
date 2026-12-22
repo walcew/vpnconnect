@@ -4,14 +4,14 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::bandwidth::bandwidth_update;
 use crate::helper_client::{run_events, socket_path, Incoming};
 use crate::models::*;
-use crate::notices::SessionNotices;
+use crate::notices::{expiring_notice, SessionNotices};
 use crate::vpn_manager::VpnManager;
 
 /// Os eventos são a única fonte da verdade do estado. O lock é
@@ -43,14 +43,6 @@ fn transition(connecting: &mut Option<String>, state: &ConnectionState, cert_dig
         (ConnectionState::Error { .. }, Some(digest)) => Some(("cert-warning", json!({"digest": digest, "profile_id": profile_id}))),
         _ => None,
     }
-}
-
-const EXPIRING_HINT: &str = "Reconnect afterwards to keep using the VPN.";
-
-/// Título do aviso de expiração, no horário local.
-fn expiring_notice(expires_at: &str) -> Option<String> {
-    let at = DateTime::parse_from_rfc3339(expires_at).ok()?.with_timezone(&chrono::Local);
-    Some(format!("Session expires at {}", at.format("%H:%M")))
 }
 
 fn notify(app: &AppHandle, title: &str, body: &str) {
@@ -91,8 +83,8 @@ pub fn start(app: AppHandle) {
                 }
                 Incoming::Bandwidth(_) => {}
                 Incoming::Expiring(expires_at) => {
-                    if let Some(title) = expiring_notice(&expires_at) {
-                        notify(&app, &title, EXPIRING_HINT);
+                    if let Some((title, body)) = expiring_notice(&expires_at, &chrono::Local) {
+                        notify(&app, &title, body);
                     }
                 }
                 Incoming::Log(message) => {
@@ -178,13 +170,5 @@ mod tests {
         transition(&mut pending, &connecting("p1"), None);
         assert_eq!(transition(&mut pending, &otp, None), Some(("gateway-otp", json!({"profile_id": "p1"}))));
         assert!(transition(&mut pending, &waiting, None).is_none());
-    }
-
-    #[test]
-    fn expiring_notice_shows_the_local_time() {
-        let at = chrono::Local::now() + chrono::Duration::minutes(15);
-        let title = expiring_notice(&at.to_rfc3339()).unwrap();
-        assert_eq!(title, format!("Session expires at {}", at.format("%H:%M")));
-        assert!(expiring_notice("not a time").is_none());
     }
 }
