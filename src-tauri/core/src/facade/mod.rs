@@ -442,6 +442,7 @@ impl State {
                     self.disconnect();
                 }
             }
+            Action::Perform(Command::ShowLog) => {}
             Action::Perform(Command::SetDnsFallback { on }) => self.settings.set_dns_fallback(on),
             Action::Perform(Command::InstallHelper) => {
                 if !self.helper_locked() && self.settings.start(HelperJob::Install) {

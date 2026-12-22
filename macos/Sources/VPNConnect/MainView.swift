@@ -49,12 +49,20 @@ struct MainView: View {
     private func detail(_ panel: Panel) -> some View {
         switch panel {
         case .profile(let header, let session, let section):
-            ProfilePanel(header: header, helperNotice: model.snapshot?.helperNotice, session: session, section: section, throughput: model.throughput, onPerform: model.perform)
+            ProfilePanel(header: header, helperNotice: model.snapshot?.helperNotice, session: session, section: section, throughput: model.throughput, onPerform: perform)
         case .message(let title, let text, let button):
             MessagePanel(title: title, text: text, button: button, helperNotice: model.snapshot?.helperNotice, onPerform: model.perform)
         }
     }
 
+    /// A janela de Log é da casca: o Rust só diz quando o botão dela vale.
+    private func perform(_ command: Command) {
+        if case .showLog = command {
+            openWindow(id: LogView.id)
+        } else {
+            model.perform(command)
+        }
+    }
 }
 
 private extension View {

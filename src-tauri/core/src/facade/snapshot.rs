@@ -135,6 +135,8 @@ pub enum Command {
     CancelConnect { profile_id: String },
     /// Abre de novo o navegador no login deste Profile.
     OpenBrowser { profile_id: String },
+    /// Abre a janela de Log. É a casca quem abre: a fachada não tem o que fazer com ele.
+    ShowLog,
     NewProfile,
     /// `focus_networks`: para escolher as redes que passam pela VPN.
     EditProfile { profile_id: String, focus_networks: bool },
@@ -423,7 +425,8 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
             let buttons = match &status {
                 Status::Connected(_) | Status::Reconnecting => vec![button("Disconnect", Command::Disconnect)],
                 Status::Disconnecting => vec![],
-                Status::Failed(_) | Status::Dropped(_) | Status::Expired(_) | Status::Ended(_) => vec![connect()],
+                Status::Failed(_) | Status::Dropped(_) => vec![button("Show Log", Command::ShowLog), connect()],
+                Status::Expired(_) | Status::Ended(_) => vec![connect()],
                 Status::WaitingSignIn(url) if is_web_url(url) => vec![
                     button("Open Browser Again", Command::OpenBrowser { profile_id: p.id.clone() }),
                     cancel(),

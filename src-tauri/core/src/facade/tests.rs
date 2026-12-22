@@ -828,7 +828,11 @@ fn a_login_waiting_for_the_keychain_is_dropped_when_another_session_starts() {
 
 #[test]
 fn a_helper_that_is_gone_ends_the_session_and_the_login() {
-    for (state, title, tone) in [(connected("alpha"), "Not connected", Tone::Off), (connecting("alpha"), "Couldn’t connect", Tone::Failed)] {
+    let cases = [
+        (connected("alpha"), "Not connected", Tone::Off, vec!["Connect"]),
+        (connecting("alpha"), "Couldn’t connect", Tone::Failed, vec!["Show Log", "Connect"]),
+    ];
+    for (state, title, tone, buttons) in cases {
         let (shell, helper) = Shell::with_helper(&[browser("alpha")], state);
         shell.until("the session", |s| status(s, "alpha").is_some());
         // Sem o socket, a reabertura do canal falha.
@@ -836,7 +840,7 @@ fn a_helper_that_is_gone_ends_the_session_and_the_login() {
         std::fs::remove_file(&socket).unwrap();
         helper.drop_connections();
         let s = shell.next();
-        assert_eq!((face(&s), header(&s).subtitle.as_str()), ((title, tone, vec!["Connect"]), "The Helper stopped responding, so the session ended."));
+        assert_eq!((face(&s), header(&s).subtitle.as_str()), ((title, tone, buttons), "The Helper stopped responding, so the session ended."));
 
         // O Helper que volta não tem Sessão: o motivo fica, e dá para conectar.
         let helper = FakeHelper::with_state(&socket, idle());
@@ -868,7 +872,11 @@ fn a_failed_login_shows_the_reason_of_the_gateway_until_the_next_attempt() {
     helper.emit(connecting("alpha"));
     helper.emit(failed("Login failed: the gateway refused the user name or password"));
     let s = shell.until_title("Couldn’t connect");
-    assert_eq!(face(&s), ("Couldn’t connect", Tone::Failed, vec!["Connect"]));
+    assert_eq!(face(&s), ("Couldn’t connect", Tone::Failed, vec!["Show Log", "Connect"]));
+    // O Show Log é da casca, que abre a janela: devolvido à fachada, não muda nada.
+    assert_eq!(header(&s).buttons[0].command, Command::ShowLog);
+    shell.press("Show Log");
+    assert_eq!(shell.next(), s);
     assert_eq!(header(&s).subtitle, "Login failed: the gateway refused the user name or password");
     assert_eq!(status(&s, "alpha"), Some(("Couldn’t connect", Tone::Failed)));
     assert_eq!(s.profiles[0].spoken_label, "alpha, Fortinet SSL VPN, Couldn’t connect");
@@ -893,7 +901,7 @@ fn what_is_missing_to_sign_in_is_an_error_that_never_reaches_the_helper() {
         shell.next();
         shell.press("Connect");
         let s = shell.until_title("Couldn’t connect");
-        assert_eq!((header(&s).subtitle.as_str(), face(&s).2), (reason, vec!["Connect"]));
+        assert_eq!((header(&s).subtitle.as_str(), face(&s).2), (reason, vec!["Show Log", "Connect"]));
         assert!(helper.commands().iter().all(|c| c == "status"), "{:?}", helper.commands());
     }
 }
@@ -1041,7 +1049,7 @@ fn a_missing_password_never_costs_the_session() {
          alpha is connected. Connecting here disconnects it first."
     );
     assert_eq!((status(&s, "alpha"), status(&s, "mike")), (Some(("Connected", Tone::Connected)), Some(("Couldn’t connect", Tone::Failed))));
-    assert_eq!(face(&s).2, ["Connect"]);
+    assert_eq!(face(&s).2, ["Show Log", "Connect"]);
 
     // O estado repetido ou mudado da Sessão não apaga a falha da outra tentativa.
     helper.emit(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
@@ -1585,15 +1593,15 @@ const DROPPED: (&str, Tone) = ("Tunnel dropped · 14:32", Tone::Failed);
 #[test]
 fn a_dropped_tunnel_or_an_expired_session_says_what_happened_and_when() {
     let cases = [
-        ("tunnel-dropped", DROPPED, Tone::Failed, "The tunnel dropped at 14:32. Connect to start a new session."),
-        ("expired", ("Session expired · 14:32", Tone::Off), Tone::Off, "The session expired at 14:32. Connect to sign in again."),
+        ("tunnel-dropped", DROPPED, Tone::Failed, vec!["Show Log", "Connect"], "The tunnel dropped at 14:32. Connect to start a new session."),
+        ("expired", ("Session expired · 14:32", Tone::Off), Tone::Off, vec!["Connect"], "The session expired at 14:32. Connect to sign in again."),
     ];
-    for (cause, row, tone, subtitle) in cases {
+    for (cause, row, tone, buttons, subtitle) in cases {
         let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
         shell.until_title("Connected");
         helper.emit(lost(cause));
         let s = shell.until_title("Not connected");
-        assert_eq!((status(&s, "alpha"), face(&s), header(&s).subtitle.as_str()), (Some(row), ("Not connected", tone, vec!["Connect"]), subtitle));
+        assert_eq!((status(&s, "alpha"), face(&s), header(&s).subtitle.as_str()), (Some(row), ("Not connected", tone, buttons), subtitle));
         assert_eq!(s.profiles[0].spoken_label, format!("alpha, Fortinet SSL VPN, {}", row.0));
 
         // A hora é a do fim: o canal reaberto repete o estado mais tarde, e a lista mudada mostra a releitura.
@@ -2721,7 +2729,7 @@ fn the_certificate_of_a_login_started_elsewhere_is_left_to_where_it_started() {
     shell.until_title("Connecting…");
     helper.emit(untrusted(&digest("aa")));
     let s = shell.until_title("Couldn’t connect");
-    assert_eq!((&s.request, face(&s).2), (&None, vec!["Connect"]));
+    assert_eq!((&s.request, face(&s).2), (&None, vec!["Show Log", "Connect"]));
 }
 
 #[test]
