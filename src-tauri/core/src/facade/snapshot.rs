@@ -1,10 +1,10 @@
 //! O [`Snapshot`]: tudo o que a janela desenha, com os textos prontos.
 
-use chrono::{DateTime, FixedOffset, Local};
+use chrono::{DateTime, Local};
 
 use super::editor::{Editor, ProfileEditor};
 use super::menu::{menu, Menu};
-use super::session::{Asking, Session, Status, Up};
+use super::session::{Asking, Before, Session, Status, Up};
 use super::settings::{Holder, Settings, SettingsPanel};
 use crate::models::{is_web_url, AuthType, Engine, VpnProfile};
 
@@ -578,12 +578,12 @@ fn ending(what: String, why: Option<&str>, next: &str) -> String {
 }
 
 /// Não promete a volta, nem como: o Helper reabre o túnel ou refaz o login, e desiste se precisar de gente.
-fn reconnecting(host: &str, before: Option<&(Up, DateTime<FixedOffset>)>) -> String {
+fn reconnecting(host: &str, before: Option<&Before>) -> String {
     let trying = format!("Trying to reconnect to {host}.");
-    let Some((up, at)) = before else { return trying };
-    let (what, at) = match up.expires_at.filter(|due| due <= at) {
-        Some(due) => ("The session expired", due.with_timezone(at.offset())),
-        None => ("The tunnel dropped", *at),
+    let Some(before) = before else { return trying };
+    let (what, at) = match before.expired() {
+        Some(due) => ("The session expired", due),
+        None => ("The tunnel dropped", before.at),
     };
     format!("{what} at {}. {trying}", at.format("%H:%M"))
 }
@@ -626,7 +626,7 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
 fn session_panel(p: &VpnProfile, session: &Session, sheet_opens: bool) -> Option<SessionPanel> {
     let (up, down) = match session.status_of(&p.id)? {
         Status::Connected(up) => (up, false),
-        Status::Reconnecting(Some((up, _))) => (up, true),
+        Status::Reconnecting(Some(before)) => (before.up, true),
         _ => return None,
     };
     let choose = Command::EditProfile { profile_id: p.id.clone(), focus_networks: true };

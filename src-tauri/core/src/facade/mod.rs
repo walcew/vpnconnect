@@ -721,16 +721,22 @@ impl State {
             ConnectionState::Error { message } if gave_up => Some(message.clone()),
             _ => None,
         };
-        let (left, due) = match live {
-            Some((_, Status::Connected(up))) => (now, up.expires_at),
-            Some((_, Status::Reconnecting(Some((up, at))))) => (at, up.expires_at),
-            _ => (now, None),
-        };
         // Sem `cause` e com motivo, a reconexão também desistiu (a rede do túnel reaberto não se aplicou,
         // por exemplo): é uma queda. O Disconnect pedido não traz motivo.
-        match cause.or(why.as_ref().map(|_| Cause::TunnelDropped))? {
-            Cause::TunnelDropped => Some(Ending::Dropped(hour(left), why)),
-            Cause::Expired => Some(Ending::Expired(hour(due.map_or(left, |due| left.min(due.with_timezone(left.offset())))), why)),
+        let cause = cause.or(why.as_ref().map(|_| Cause::TunnelDropped))?;
+        let (cause, at) = match live {
+            Some((_, Status::Reconnecting(Some(before)))) => match before.expired() {
+                Some(due) => (Cause::Expired, due),
+                None => (cause, before.at),
+            },
+            Some((_, Status::Connected(up))) if cause == Cause::Expired => {
+                (cause, up.expires_at.map_or(now, |due| now.min(due.with_timezone(now.offset()))))
+            }
+            _ => (cause, now),
+        };
+        match cause {
+            Cause::TunnelDropped => Some(Ending::Dropped(hour(at), why)),
+            Cause::Expired => Some(Ending::Expired(hour(at), why)),
             Cause::LoginFailed => None,
         }
     }
@@ -990,7 +996,7 @@ impl State {
 
     fn throughput(&self) -> Throughput {
         match self.session.live() {
-            Some((_, Status::Reconnecting(Some((up, _))))) => self.history.stopped(up.since),
+            Some((_, Status::Reconnecting(Some(before)))) => self.history.stopped(before.up.since),
             _ => self.history.view(self.up_since()),
         }
     }

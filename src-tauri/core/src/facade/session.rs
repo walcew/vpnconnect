@@ -18,8 +18,8 @@ pub(super) enum Status<'a> {
     WaitingApproval,
     WaitingCode,
     Connected(Up<'a>),
-    /// Com a Sessão como estava quando saiu do ar, e quando; `None` se a janela não a viu no ar.
-    Reconnecting(Option<(Up<'a>, DateTime<FixedOffset>)>),
+    /// `None` se a janela não viu a Sessão no ar.
+    Reconnecting(Option<Before<'a>>),
     Disconnecting,
     /// O login ou a conexão falhou: o motivo.
     Failed(&'a str),
@@ -39,6 +39,22 @@ pub(super) struct Up<'a> {
     pub dns_servers: &'a [String],
     pub dns_domains: &'a [String],
     pub full_tunnel: bool,
+}
+
+/// A Sessão como estava no ar antes da Reconexão automática.
+pub(super) struct Before<'a> {
+    pub up: Up<'a>,
+    /// Quando ela saiu do ar.
+    pub at: DateTime<FixedOffset>,
+}
+
+impl Before<'_> {
+    /// Uma regra só para a palavra e a hora, na reconexão e no fim dela: quem saiu do ar já passada a
+    /// expiração prevista expirou nela, seja qual for o `cause` com que o Helper desista.
+    pub fn expired(&self) -> Option<DateTime<FixedOffset>> {
+        let due = self.up.expires_at.filter(|due| *due <= self.at)?;
+        Some(due.with_timezone(self.at.offset()))
+    }
 }
 
 fn up(state: &ConnectionState) -> Option<Up<'_>> {
@@ -236,7 +252,7 @@ impl Session {
         }
         let status = match &self.helper {
             ConnectionState::Connecting { resuming: true, .. } => {
-                Status::Reconnecting(self.before_drop.as_ref().and_then(|(state, at)| Some((up(state)?, *at))))
+                Status::Reconnecting(self.before_drop.as_ref().and_then(|(state, at)| Some(Before { up: up(state)?, at: *at })))
             }
             ConnectionState::Connecting { .. } => Status::Connecting,
             ConnectionState::WaitingSaml { url, .. } => Status::WaitingSignIn(url),

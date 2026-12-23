@@ -663,6 +663,31 @@ fn a_reconnection_after_the_expiry_does_not_call_it_a_dropped_tunnel() {
     }
 }
 
+/// O painel não pode dizer que expirou enquanto reconecta e, no fim, que o túnel caiu.
+#[test]
+fn a_reconnection_after_the_expiry_ends_with_the_word_and_the_time_it_showed() {
+    let reason = "Could not reconnect: Could not reach the gateway";
+    for cause in [Some("tunnel-dropped"), Some("expired"), None] {
+        let mut up = connected("alpha");
+        up["expires_at"] = json!(local("14:10").to_rfc3339());
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], up);
+        shell.until_title("Connected");
+        helper.emit(resuming("alpha"));
+        let s = shell.until_title("Reconnecting…");
+        assert!(header(&s).subtitle.starts_with("The session expired at 14:10."), "{}", header(&s).subtitle);
+
+        shell.set_time("14:38");
+        let mut end = json!({"state": "disconnected", "reason": reason});
+        if let Some(cause) = cause {
+            end["cause"] = json!(cause);
+        }
+        helper.emit(end);
+        let s = shell.until_title("Not connected");
+        assert_eq!(status(&s, "alpha"), Some(("Session expired · 14:10", Tone::Off)), "{cause:?}");
+        assert_eq!(header(&s).subtitle, format!("The session expired at 14:10.\n{reason}"), "{cause:?}");
+    }
+}
+
 /// O Helper desfaz rotas e DNS no intervalo (ADR 0007): o tráfego sai pela rede local.
 #[test]
 fn a_reconnecting_session_does_not_claim_that_traffic_goes_through_the_vpn() {
