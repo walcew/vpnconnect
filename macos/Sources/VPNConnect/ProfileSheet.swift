@@ -38,6 +38,8 @@ struct ProfileSheet: View {
         @Published var advanced: Bool
         /// Por que o digest do campo não entrou.
         @Published var certificateError: String?
+        /// Sobe a cada recusa: o motivo é sempre o mesmo, e a sheet precisa rolar até ele de novo.
+        @Published var certificateRefusals = 0
         /// O último campo com o foco, que se perde enquanto a sheet espera o Keychain.
         var lastFocused: Field?
 
@@ -91,8 +93,7 @@ struct ProfileSheet: View {
                     typed.certificateError = nil
                     scroll.scrollTo(Self.certificateEntry)
                 }
-                .onChange(of: typed.draft.addedCerts) { _ in scroll.scrollTo(Self.certificateEntry) }
-                .onChange(of: typed.certificateError) { _ in scroll.scrollTo(Self.certificateEntry) }
+                .onChange(of: typed.certificateRefusals) { _ in scroll.scrollTo(Self.certificateEntry) }
             }
             // Durante um Save ou uma exclusão, os campos não mudam.
             .disabled(editor.busy)
@@ -120,7 +121,7 @@ struct ProfileSheet: View {
                 Button(editor.cancel, role: .cancel, action: onCancel)
                     .keyboardShortcut(.cancelAction)
                     .disabled(!editor.canCancel)
-                Button(editor.save) { onSave(typed.draft, typed.password) }
+                Button(editor.save, action: save)
                     // No campo do certificado, o Return é do Add. No macOS 27 o campo de várias linhas já o
                     // segura; isto garante o mesmo nos anteriores.
                     .keyboardShortcut(focused == .certificate ? nil : .defaultAction)
@@ -237,7 +238,6 @@ struct ProfileSheet: View {
                             .font(.callout.monospaced())
                             .onSubmit(addTyped)
                         Button(form.addCertificate, action: addTyped)
-                            .disabled(typed.draft.certificate.isEmpty)
                             .accessibilityLabel("\(form.addCertificate) \(form.certificate.label)")
                     }
                     if let error = typed.certificateError {
@@ -251,10 +251,21 @@ struct ProfileSheet: View {
         }
     }
 
+    /// O que ficou no campo entra antes do Save. Recusado, o motivo aparece junto dele e nada é salvo.
+    private func save() {
+        addTyped()
+        if typed.certificateError == nil {
+            onSave(typed.draft, typed.password)
+        } else {
+            typed.advanced = true
+        }
+    }
+
     private func addTyped() {
         let add = addCertificate(draft: typed.draft)
         typed.draft = add.draft
         typed.certificateError = add.error
+        if add.error != nil { typed.certificateRefusals += 1 }
         announce(add.error)
     }
 
