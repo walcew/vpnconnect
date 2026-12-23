@@ -11,6 +11,10 @@ struct AppMenus: Commands {
     @FocusedValue(\.isMainWindow) private var isMainWindow
 
     var body: some Commands {
+        // O About do sistema, com o autor, o projeto e o aviso de não afiliação.
+        CommandGroup(replacing: .appInfo) {
+            Button(texts.about) { showAbout(texts.credits) }
+        }
         CommandGroup(replacing: .newItem) {
             if let commands = model.snapshot?.commands {
                 // Vale de qualquer janela do app: a sheet é da principal, que vem para a frente.
@@ -53,6 +57,20 @@ struct AppMenus: Commands {
                 Divider()
             }
         }
+    }
+
+    private func showAbout(_ credits: AboutCredits) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.paragraphSpacing = 6
+        // Sem cor, o texto rico sai preto também no escuro.
+        let base: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
+        ]
+        let text = NSMutableAttributedString(string: credits.author + "\n", attributes: base)
+        text.append(NSAttributedString(string: credits.link + "\n", attributes: base.merging([.link: credits.url]) { $1 }))
+        text.append(NSAttributedString(string: credits.disclaimer, attributes: base.merging([.foregroundColor: NSColor.secondaryLabelColor]) { $1 }))
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: text])
     }
 
     private func onSelection(_ button: PanelButton) -> some View {

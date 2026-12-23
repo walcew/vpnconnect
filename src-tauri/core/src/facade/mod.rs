@@ -32,7 +32,7 @@ pub use editor::*;
 use helper::{Requester, Requests, SavedPassword};
 use log_buffer::Log;
 pub use log_buffer::{log_texts, LogLine, LogPage, LogTexts};
-pub use menu::{app_menu_texts, AppMenuTexts, Menu, MenuProfile};
+pub use menu::{app_menu_texts, AboutCredits, AppMenuTexts, Menu, MenuProfile};
 use session::{CertAsk, Ending, Session, Status, Step};
 use settings::{HelperJob, Settings};
 pub use settings::{HelperPanel, SettingsPanel, Switch};

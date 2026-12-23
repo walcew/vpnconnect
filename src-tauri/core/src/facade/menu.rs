@@ -17,6 +17,17 @@ pub struct AppMenuTexts {
     pub help: String,
     /// O que o item de ajuda abre no navegador.
     pub help_url: String,
+    pub about: String,
+    pub credits: AboutCredits,
+}
+
+/// O que o About do sistema mostra além do nome e da versão.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AboutCredits {
+    pub author: String,
+    pub link: String,
+    pub url: String,
+    pub disclaimer: String,
 }
 
 #[uniffi::export]
@@ -27,6 +38,15 @@ pub fn app_menu_texts() -> AppMenuTexts {
         hide_sidebar: "Hide Sidebar".into(),
         help: "VPN Connect Help".into(),
         help_url: "https://github.com/walcew/vpnconnect#readme".into(),
+        about: "About VPN Connect".into(),
+        credits: AboutCredits {
+            author: "Created by Wallacy Santos Ferreira".into(),
+            link: "View on GitHub".into(),
+            url: "https://github.com/walcew/vpnconnect".into(),
+            disclaimer: "This project is not affiliated with Fortinet, FortiClient or Check Point. This is an independent \
+                         open-source project. All trademarks belong to their respective owners."
+                .into(),
+        },
     }
 }
 
