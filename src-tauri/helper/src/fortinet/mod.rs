@@ -120,7 +120,7 @@ impl Fortinet {
     async fn request(&self, method: &str, path: &str, host: &str, cookie: Option<&str>, form: Option<&str>) -> Result<http::Response, String> {
         tokio::time::timeout(STEP_TIMEOUT, self.exchange(method, path, host, cookie, form))
             .await
-            .map_err(|_| format!("{} {} timed out", method, path))?
+            .map_err(|_| format!("{} {} timed out", method, without_query(path)))?
     }
 
     /// Uma troca HTTP sem prazo próprio; quem chama decide quanto esperar.
@@ -139,8 +139,8 @@ impl Fortinet {
             req.push_str("\r\n");
         }
         let mut stream = self.tls.connect().await?;
-        stream.write_all(req.as_bytes()).await.map_err(|e| format!("{} {} failed: {}", method, path, e))?;
-        http::read_response(&mut stream).await.map_err(|e| format!("{} {} failed: {}", method, path, e))
+        stream.write_all(req.as_bytes()).await.map_err(|e| format!("{} {} failed: {}", method, without_query(path), e))?;
+        http::read_response(&mut stream).await.map_err(|e| format!("{} {} failed: {}", method, without_query(path), e))
     }
 
     /// Login por senha em um ou dois passos. Com o gateway pedindo token: usa o OTP se houver,
@@ -254,6 +254,11 @@ impl Fortinet {
             .map_err(Failed)?;
         session_cookie(&resp).ok_or_else(|| LoginError::Refused("SAML login failed: the gateway returned no session cookie".into()))
     }
+}
+
+/// O caminho como vai numa mensagem de erro, que chega ao log: a query de um passo de login é credencial.
+fn without_query(path: &str) -> &str {
+    path.split('?').next().unwrap_or(path)
 }
 
 impl engine::Engine for Fortinet {

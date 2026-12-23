@@ -78,6 +78,8 @@ pub struct GatewayOptions {
     pub no_dns: bool,
     /// O `saml/auth_id` não traz o `SVPNCOOKIE`, só um cookie de sessão; o cookie vem no `logincheck` vazio.
     pub saml_cookie_on_logincheck: bool,
+    /// Fecha a conexão no `saml/auth_id`, sem responder.
+    pub hang_up_on_saml_id: bool,
     /// `remoteauthtimeout` do `/remote/info`, em segundos; None manda 120, o do gateway testado.
     pub remoteauthtimeout: Option<u64>,
     /// Ignora os Echo-Request do cliente, como um gateway que sumiu sem fechar o TLS.
@@ -349,6 +351,9 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
         let timeout = shared.options.remoteauthtimeout.unwrap_or(120);
         http("", &format!("<info remoteauthtimeout='{}' sso_port='{}' saml_redirect='1'/>", timeout, shared.sso_port))
     } else if request_line.starts_with(&format!("GET /remote/saml/auth_id?id={} ", SAML_ID)) {
+        if shared.options.hang_up_on_saml_id {
+            return;
+        }
         if shared.options.saml_cookie_on_logincheck {
             http(&format!("Set-Cookie: {}; path=/; secure; httponly\r\n", SAML_SESSION), "")
         } else {

@@ -1874,6 +1874,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_saml_step_tells_the_reason_without_the_id() {
+        let _ports = SAML_PORTS.lock().await;
+        let (gw, mut c, _os, waiting) = saml_connect(GatewayOptions { hang_up_on_saml_id: true, ..Default::default() }).await;
+        assert_eq!(waiting["state"], "waiting-saml");
+        browser(gw.sso_port, SAML_ID).await;
+        // Todos os frames até o fim: o motivo também sai no log.
+        loop {
+            let frame = c.recv().await.unwrap();
+            assert!(!frame.to_string().contains(SAML_ID), "id leaked: {}", frame);
+            if frame["state"] == "disconnected" {
+                assert!(frame["reason"].as_str().unwrap().contains("GET /remote/saml/auth_id failed"), "{}", frame);
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn disconnect_while_waiting_for_saml_returns_to_disconnected_and_closes_the_listener() {
         let _ports = SAML_PORTS.lock().await;
         let (gw, mut c, os, waiting) = saml_connect(GatewayOptions::default()).await;
