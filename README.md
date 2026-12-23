@@ -26,7 +26,8 @@ The window is a native SwiftUI app, simple and focused, with the profile-based a
 - **Menu bar** — connect, disconnect and switch profiles without opening the window
 - **Real-time logs** — monitor connection logs and bandwidth
 - **CLI** — the `vpnconnect` command covers what the window does (connect, status, Profiles, settings), with `--json` output
-- **Dead tunnel and expiry handling** — the network is restored as soon as the tunnel drops or the session expires, with a notification
+- **Automatic reconnect** — when the tunnel drops or the login expires on the gateway, the session comes back on its own whenever the gateway allows it without the browser, a code or an approval; it can be turned off in Settings
+- **Dead tunnel and expiry handling** — the network is restored as soon as the tunnel drops or the session expires; when the session cannot come back, a notification says why
 - **Lightweight** — small binary, minimal resource usage
 
 ## Installation
@@ -129,7 +130,7 @@ Development guidelines, for people and coding agents alike, are in [AGENTS.md](A
 
 ## Disclaimer
 
-This project is **not affiliated with, endorsed by, or associated with Fortinet, FortiClient, FortiGate, FortiVPN, or Check Point Software Technologies** in any way. These are registered trademarks of their owners. This is an independent, open-source project.
+This project is **not affiliated with, endorsed by, or associated with Fortinet, FortiClient, FortiGate, FortiVPN, or Check Point Software Technologies** in any way. These are registered trademarks of their owners; the app shows the Fortinet and Check Point marks only to tell which firewall a Profile connects to. This is an independent, open-source project.
 
 ## License
 
