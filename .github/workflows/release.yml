@@ -67,7 +67,7 @@ jobs:
           DEVELOPER_DIR: /Library/Developer/CommandLineTools
 
       # Sobre o app de dentro do DMG, que é o que se instala. O build de Intel roda num runner arm64.
-      - name: Verify the architecture and the signature
+      - name: Verify the architecture, the signature and the Helper
         run: |
           mkdir "$RUNNER_TEMP/dmg"
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" macos/.build/app/release/*.dmg
@@ -75,6 +75,12 @@ jobs:
           lipo "$app/Contents/MacOS/vpnconnect" -verify_arch "$LIPO_ARCH"
           lipo "$app/Contents/Resources/vpnconnect-helper" -verify_arch "$LIPO_ARCH"
           codesign --verify --deep --strict "$app"
+          # O instalador recusa um Helper com outro hash que não o que o macos/build.sh gravou no executável.
+          helper_sha256="$(shasum -a 256 < "$app/Contents/Resources/vpnconnect-helper")"
+          if ! grep -qF "${helper_sha256%% *}" "$app/Contents/MacOS/vpnconnect"; then
+            echo "::error::The bundled Helper is not the one the app was built with"
+            exit 1
+          fi
         env:
           LIPO_ARCH: ${{ matrix.lipo_arch }}
 
