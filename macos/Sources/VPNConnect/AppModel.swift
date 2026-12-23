@@ -62,8 +62,10 @@ final class AppModel: ObservableObject {
 
         /// Fora da fila principal: se o Quit veio de um bloco dela, ela só volta a andar depois dele.
         func onReadyToQuit() {
-            RunLoop.main.perform(inModes: [.common, .modalPanel]) { NSApp.reply(toApplicationShouldTerminate: true) }
-            CFRunLoopWakeUp(CFRunLoopGetMain())
+            Notifications.shared.whenHandedOver {
+                RunLoop.main.perform(inModes: [.common, .modalPanel]) { NSApp.reply(toApplicationShouldTerminate: true) }
+                CFRunLoopWakeUp(CFRunLoopGetMain())
+            }
         }
 
         func onNotify(title: String, body: String) {

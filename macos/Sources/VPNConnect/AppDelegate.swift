@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard model.quit() else { return .terminateNow }
         (sender as? Application)?.isQuitting = true
+        Notifications.shared.isQuitting = true
         return .terminateLater
     }
 }

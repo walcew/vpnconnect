@@ -1,6 +1,6 @@
 //! O Quit: o que ele encerra, o que ele espera e até quando.
 
-use super::editor::{acme, asked_to_delete, asked_to_save, deleting_alpha, slow_writes};
+use super::editor::{acme, asked_to_delete, asked_to_save, asking_to_delete, deleting_alpha, slow_deletes, slow_writes};
 use super::settings::{missing, open_on};
 use super::*;
 
@@ -58,6 +58,7 @@ fn quit_ends_the_session_or_the_login_and_waits_for_the_helper_to_say_so() {
         helper.emit(idle());
         shell.leaves();
         assert_eq!(sent(&helper), ["disconnect"]);
+        assert!(shell.notified().is_empty());
     }
 }
 
@@ -110,26 +111,65 @@ fn quit_during_a_switch_ends_the_session_and_never_connects_the_target() {
     assert_eq!(sent(&helper), ["disconnect"]);
 }
 
-#[test]
-fn a_quit_racing_the_connect_never_leaves_a_login_behind() {
-    for i in 0..60 {
-        let dir = home(&[browser("alpha")]);
-        std::fs::write(dir.join("settings.json"), r#"{"dns_fallback": false}"#).unwrap();
-        let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), |r| match r["cmd"].as_str() {
+/// Um Helper sem Sessão que segura a resposta a um request `cmd`, o primeiro depois de armado, até o
+/// envio no canal.
+fn holding(dir: &Path, cmd: &'static str) -> (FakeHelper, Arc<Mutex<Option<Receiver<()>>>>) {
+    let gate: Arc<Mutex<Option<Receiver<()>>>> = Arc::default();
+    let held = gate.clone();
+    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), move |r| {
+        let wait = if r["cmd"] == cmd { held.lock().unwrap().take() } else { None };
+        if let Some(wait) = wait {
+            let _ = wait.recv();
+        }
+        match r["cmd"].as_str() {
             Some("connect") => vec![change_to(connecting("alpha")), response(json!({}))],
             Some("disconnect") => vec![change_to(idle()), response(json!({}))],
             _ => vec![current_state()],
-        });
-        let shell = Shell::open_in(dir);
-        shell.next();
-        shell.connect("alpha");
-        // De nada a 1 ms, para o Quit cair dos dois lados do envio.
-        std::thread::sleep(Duration::from_micros(i % 20 * 50));
-        shell.quit();
-        shell.leaves();
-        let sent = sent(&helper);
-        assert!(sent.is_empty() || sent == ["connect", "disconnect"], "{sent:?}");
-    }
+        }
+    });
+    (helper, gate)
+}
+
+#[test]
+fn a_connect_still_in_the_queue_when_quit_comes_never_reaches_the_helper() {
+    let dir = home(&[browser("alpha"), browser("mike")]);
+    let (helper, gate) = holding(&dir, "status");
+    let shell = Shell::open_in(dir);
+    shell.next();
+    helper.wait_for("status");
+    let editor = asking_to_delete(&shell, "mike");
+    // A pergunta da exclusão ocupa a fila dos pedidos, e o connect fica atrás dela.
+    let (release, held) = mpsc::channel();
+    *gate.lock().unwrap() = Some(held);
+    shell.facade.delete_profile(editor.id);
+    wait_for_requests(&helper, "status", 2);
+    shell.connect("alpha");
+    shell.facade.select_profile("alpha".into());
+    // As credenciais já foram lidas, e o connect está na fila.
+    shell.until("the connect", |s| header(s).subtitle == "Signing in to alpha.example");
+    shell.quit();
+    shell.stays();
+    release.send(()).unwrap();
+    shell.leaves();
+    assert!(sent(&helper).is_empty(), "{:?}", sent(&helper));
+}
+
+#[test]
+fn a_connect_already_sent_when_quit_comes_is_disconnected() {
+    let dir = home(&[browser("alpha")]);
+    std::fs::write(dir.join("settings.json"), r#"{"dns_fallback": false}"#).unwrap();
+    let (helper, gate) = holding(&dir, "connect");
+    let (release, held) = mpsc::channel();
+    *gate.lock().unwrap() = Some(held);
+    let shell = Shell::open_in(dir);
+    shell.next();
+    shell.connect("alpha");
+    helper.wait_for("connect");
+    shell.quit();
+    shell.stays();
+    release.send(()).unwrap();
+    shell.leaves();
+    assert_eq!(sent(&helper), ["connect", "disconnect"]);
 }
 
 #[test]
@@ -183,11 +223,11 @@ fn quit_waits_for_a_profile_being_deleted() {
 #[test]
 fn a_deletion_still_asking_the_helper_ends_before_the_app_leaves() {
     let dir = home(&[profile("alpha")]);
-    let (keychain, answer, asked) = super::editor::slow_deletes(&dir);
+    let (keychain, answer, asked) = slow_deletes(&dir);
     let _helper = FakeHelper::with_state(&dir.join("helper.sock"), idle());
     let shell = Shell::open_with_keychain(dir, keychain);
     shell.next();
-    let editor = super::editor::asking_to_delete(&shell, "alpha");
+    let editor = asking_to_delete(&shell, "alpha");
     shell.facade.delete_profile(editor.id);
     shell.quit();
     asked_to_delete(&asked);
@@ -220,12 +260,75 @@ fn a_mute_helper_or_keychain_does_not_hold_the_app_past_the_deadline() {
     shell.leaves();
 }
 
+const STILL_UP: &str = "The VPN may still be connected";
+
 #[test]
-fn a_refused_disconnect_does_not_hold_the_app() {
-    let (shell, _helper) = with_refusing_helper(&[browser("alpha")], "alpha");
-    shell.until_title("Connected");
+fn a_session_the_helper_keeps_does_not_hold_the_app_and_is_announced_before_it_leaves() {
+    // Recusado; e aceito sem nunca acabar, até o `StillActive`.
+    let (refusing, _helper) = with_refusing_helper(&[browser("alpha")], "alpha");
+    let (endless, _other) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+    for shell in [refusing, endless] {
+        shell.until_title("Connected");
+        shell.quit();
+        // O primeiro disconnect e o do Quit esperam cada um o seu prazo, curto nos testes.
+        shell.quits.recv_timeout(Duration::from_secs(20)).expect("the app was not let go");
+        assert_eq!(shell.notified(), [STILL_UP]);
+    }
+}
+
+#[test]
+fn a_mute_helper_is_announced_only_with_a_session_known() {
+    for (state, notices) in [(connected("alpha"), vec![STILL_UP]), (idle(), vec![])] {
+        let dir = home(&[browser("alpha")]);
+        // Conta o estado no canal e não responde a mais nada.
+        let _helper = FakeHelper::start(&dir.join("helper.sock"), state.clone(), |_| vec![]);
+        let shell = Shell::open_in(dir);
+        shell.next();
+        if state != idle() {
+            shell.reached("the session", |s| s.menu.tone == Tone::Connected);
+        }
+        shell.quit();
+        shell.expire_quit();
+        shell.leaves();
+        assert_eq!(shell.notified(), notices);
+    }
+}
+
+/// Um Quit que já perguntou ao Helper e espera o Keychain, com uma Sessão que outro cliente abriu
+/// depois; e a resposta do Keychain.
+fn session_opened_while_quit_waits() -> (Shell, FakeHelper, Sender<bool>) {
+    let dir = home(&[browser("alpha")]);
+    let (keychain, answer, asked) = slow_writes(&dir);
+    let (helper, _gate) = holding(&dir, "none");
+    let shell = Shell::open_with_keychain(dir, keychain);
+    shell.next();
+    let editor = shell.create();
+    shell.facade.save_profile(editor.id, acme(), "s3cret".into());
+    asked_to_save(&asked);
+    let before = helper.commands().iter().filter(|c| *c == "status").count();
     shell.quit();
+    wait_for_requests(&helper, "status", before + 1);
+    shell.stays();
+    helper.emit(connected("alpha"));
+    shell.until("the other session", |s| s.menu.tone == Tone::Connected);
+    (shell, helper, answer)
+}
+
+#[test]
+fn a_session_opened_elsewhere_while_quit_waits_for_the_keychain_is_ended_too() {
+    let (shell, helper, answer) = session_opened_while_quit_waits();
+    answer.send(true).unwrap();
     shell.leaves();
+    assert!(shell.notified().is_empty());
+    assert_eq!(sent(&helper), ["disconnect"]);
+}
+
+#[test]
+fn a_session_opened_elsewhere_is_announced_if_the_keychain_never_answers() {
+    let (shell, _helper, _answer) = session_opened_while_quit_waits();
+    shell.expire_quit();
+    shell.leaves();
+    assert_eq!(shell.notified(), [STILL_UP]);
 }
 
 #[test]

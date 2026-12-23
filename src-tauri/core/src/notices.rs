@@ -22,6 +22,10 @@ where
     Some((format!("Session expires at {}", at.format("%H:%M")), EXPIRING_HINT))
 }
 
+/// O app saiu sem a confirmação de que a Sessão acabou.
+pub const STILL_UP_NOTICE: Notice =
+    ("The VPN may still be connected", "VPN Connect quit before the session ended. Open it again to check and disconnect.");
+
 /// O que a regra lembra da Sessão entre um estado e o seguinte.
 #[derive(Default)]
 pub struct SessionNotices {

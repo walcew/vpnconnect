@@ -214,7 +214,7 @@ impl Requests {
                     }
                     // O desistido responde como feito: ninguém mais espera por ele.
                     HelperRequest::Disconnect(owner) => {
-                        let result = if take(&taken, id) { requester.disconnect(&owner) } else { Ok(()) };
+                        let result = if take(&taken, id) { requester.end_session(Some(&owner)) } else { Ok(()) };
                         Action::Answer { id, result }
                     }
                     HelperRequest::Code(code) => Action::CodeSent { id, result: requester.send_code(&code) },
@@ -226,10 +226,11 @@ impl Requests {
                         Action::Status { id, state, cert_digest, cause }
                     }
                     HelperRequest::EndSession => {
-                        if let Err(e) = helper_client::end_session(&requester.socket, None) {
+                        let result = requester.end_session(None);
+                        if let Err(e) = &result {
                             log::error!("Couldn’t end the session before quitting: {e}");
                         }
-                        Action::SessionEnded
+                        Action::SessionEnded { confirmed: result.is_ok() }
                     }
                 };
                 let _ = answers.send(answer);
@@ -356,8 +357,9 @@ impl Requester {
         Ok(helper_client::send_otp(&self.socket, code)?)
     }
 
-    fn disconnect(&self, owner: &str) -> Result<(), String> {
-        match helper_client::end_session(&self.socket, Some(owner))? {
+    /// Encerra a Sessão deste Profile, ou a que houver.
+    fn end_session(&self, only: Option<&str>) -> Result<(), String> {
+        match helper_client::end_session(&self.socket, only)? {
             SessionEnd::NoSession(_) | SessionEnd::Ended(_) => Ok(()),
             SessionEnd::StillActive(message) => Err(message),
         }

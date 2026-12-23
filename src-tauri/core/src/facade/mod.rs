@@ -23,7 +23,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use crate::helper_client::{Cause, Credentials, Totals};
 use crate::helper_installer::{HelperStatus, Installer};
 use crate::models::{encode_invalid, is_web_url, AuthType, ConnectionState, VpnProfile};
-use crate::notices::{expiring_notice, SessionNotices};
+use crate::notices::{expiring_notice, SessionNotices, STILL_UP_NOTICE};
 use crate::profile_store::{DeleteProfileError, ProfileStore};
 use crate::settings_store::SettingsStore;
 use crate::{cli, helper_client, keychain};
@@ -114,8 +114,8 @@ enum Action {
     /// Venceu o prazo para conferir de novo um Helper que não respondeu.
     RecheckHelper,
     Quit,
-    /// O Helper encerrou o que havia no ar, ou não conseguiu.
-    SessionEnded,
+    /// O Helper encerrou o que havia no ar, ou, sem `confirmed`, não conseguiu ou não respondeu.
+    SessionEnded { confirmed: bool },
     /// Terminou uma gravação ou exclusão de senha: o Quit pode estar à espera dela.
     KeychainIdle,
     /// Venceu o prazo do Quit.
@@ -156,7 +156,12 @@ const QUIT_AFTER: Duration = Duration::from_secs(10);
 /// O Quit pedido: o que falta para o app sair.
 #[derive(Default)]
 struct Quit {
-    session_ended: bool,
+    /// O Helper respondeu ao último pedido de encerrar a Sessão, ou desistiu-se de esperá-lo.
+    session_answered: bool,
+    /// E confirmou que não há mais Sessão.
+    confirmed: bool,
+    /// Depois da resposta, ainda se esperou uma gravação.
+    waited: bool,
     overdue: bool,
     answered: bool,
 }
@@ -342,7 +347,12 @@ impl Facade {
                 if !(from_shell && state.quit.is_some()) {
                     state.apply(action);
                 }
-                if state.take_ready_to_quit() {
+                let leaving = state.take_ready_to_quit();
+                // Antes da saída, que pode levar um aviso junto.
+                for (title, body) in state.notify.drain(..) {
+                    observer.on_notify(title, body);
+                }
+                if leaving {
                     observer.on_ready_to_quit();
                 }
                 if std::mem::take(&mut state.log_changed) {
@@ -357,9 +367,6 @@ impl Facade {
                 state.watch_push_hint();
                 if let Some(url) = state.open_url.take().filter(|url| is_web_url(url)) {
                     observer.on_open_url(encode_invalid(&url));
-                }
-                for (title, body) in state.notify.drain(..) {
-                    observer.on_notify(title, body);
                 }
                 if let Some(id) = state.session.asking().map(|a| a.id()).filter(|id| raised != Some(*id)) {
                     raised = Some(id);
@@ -602,9 +609,9 @@ impl State {
             }
             Action::RecheckHelper => self.helper.check_helper(),
             Action::Quit => self.begin_quit(),
-            Action::SessionEnded => {
+            Action::SessionEnded { confirmed } => {
                 if let Some(quit) = &mut self.quit {
-                    quit.session_ended = true;
+                    (quit.session_answered, quit.confirmed) = (true, confirmed);
                 }
             }
             Action::KeychainIdle => {}
@@ -666,7 +673,21 @@ impl State {
     fn take_ready_to_quit(&mut self) -> bool {
         let writing = self.editor.as_ref().is_some_and(Editor::busy) || self.helper.writing();
         let Some(quit) = &mut self.quit else { return false };
-        (quit.overdue || quit.session_ended && !writing) && !std::mem::replace(&mut quit.answered, true)
+        if quit.session_answered {
+            quit.waited |= writing;
+            // Outro cliente pode ter conectado enquanto o Quit esperava a gravação.
+            if quit.waited && !writing {
+                (quit.waited, quit.session_answered) = (false, false);
+                self.helper.end_session();
+            }
+        }
+        let ready = (quit.overdue || quit.session_answered && !writing) && !std::mem::replace(&mut quit.answered, true);
+        // No prazo vencido, a confirmação pode ser de antes de outro cliente conectar.
+        if ready && (quit.overdue || !quit.confirmed) && self.session.live().is_some() {
+            let (title, body) = STILL_UP_NOTICE;
+            self.notify.push((title.into(), body.into()));
+        }
+        ready
     }
 
     /// A queda ou a expiração que um `cause` declara. O Helper não manda a hora: vale a em que a fachada
