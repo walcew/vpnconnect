@@ -1,20 +1,19 @@
 # VPN Connect
 
-Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (Tauri 2, React) e a CLI `vpnconnect` são clientes iguais do Helper, o daemon root que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. A CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI.
+Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (uma casca SwiftUI sobre o Rust) e a CLI `vpnconnect` são clientes iguais do Helper, o daemon root que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. A CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI.
 
-## GUI em migração para SwiftUI
+## Estrutura
 
-A GUI vai deixar o Tauri e virar uma casca SwiftUI nativa ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)). Enquanto a casca não substitui a GUI publicada:
-
-- `src/` (React) e a camada Tauri recebem só correções. Tela nova ou redesenho nasce na casca SwiftUI.
-- Regra nova vai para o crate `vpnconnect-core` (`src-tauri/core`), sem dependência do Tauri, para servir à CLI, à GUI atual e à casca.
+- `macos/`: a casca SwiftUI ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)), um pacote SwiftPM, e o `build.sh`, que monta o app. O ícone, `icon.icns`, é o desenho de `icon.svg`.
+- `rust/`: o workspace. `core` tem o estado e os textos da GUI, a CLI e a ponte UniFFI; `helper`, o Helper com os dois Engines; `fake-helper`, o Helper falso dos testes.
+- Regra nova vai para o `rust/core`, para servir à CLI e à casca.
 
 ## Portabilidade
 
 Hoje só o macOS é entregue e testado, mas o cliente será portado para Windows e Linux. O código novo mantém esse caminho aberto:
 
 - **O comum não conhece o sistema.** Engines, protocolo do Helper, Profiles, estado da GUI, validação e textos usam só Rust portável. Caminho, comando ou API de um sistema fica atrás de uma interface.
-- **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`src-tauri/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes.
+- **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`rust/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes.
 - **Cada sistema terá a sua casca nativa** sobre o mesmo Rust. O contrato da ponte (snapshot e ações) fala do domínio; tipo ou conceito de SwiftUI e AppKit fica na casca.
 - **O suporte a outro sistema entra com o port**, junto de quem o compile e teste. Até lá, basta a separação: nada de `cfg` ou implementação vazia para Windows e Linux.
 
@@ -35,7 +34,7 @@ As skills são opcionais e ficam fora do git; o `skills-lock.json` versionado re
 | Situação | Skill |
 |---|---|
 | Escrever ou revisar SwiftUI | `swiftui-pro`, com `write-swift` |
-| Janela, menu, tray, atalhos, Ajustes | `macos-design-guidelines` |
+| Janela, menu, barra de menus, atalhos, Ajustes | `macos-design-guidelines` |
 | Polimento de uma tela | `emil-design-eng` |
 | Criar movimento; com gesto, mola ou material, também `apple-design` | `animate` |
 | Revisar um diff com movimento | `review-animations` |
@@ -45,11 +44,11 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 
 ## Testes e build
 
-- Toolchain: rustup. Rode com `PATH=$HOME/.cargo/bin:$PATH`; o cargo do Homebrew quebra o `tauri-build`.
-- Testes: `cd src-tauri && cargo test --workspace`. Os e2e da CLI rodam o executável de debug com `VPNCONNECT_TEST_HOME` (só vale em debug), e os da fachada chamam a API que a casca consome; os dois diante do Helper falso de `src-tauri/fake-helper`.
-- Build do front: `npm run build` na raiz. O `prebuild` compila o Helper.
-- Casca SwiftUI: `macos/build.sh debug` (ou `release`) gera os bindings e monta `macos/.build/app/debug/VPN Connect.app`. Para abri-la com Profiles fictícios, crie-os com a CLI do próprio bundle e rode `Contents/MacOS/vpnconnect` com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ela abre os seus Profiles.
-- Num build limpo, rode `cd src-tauri && cargo build --release -p vpnconnect-helper` antes do `cargo test` ou do `cargo build`: o `tauri.conf.json` empacota `target/release/vpnconnect-helper` e o `tauri-build` falha sem ele.
+- Toolchain: o stable do rustup. Rode com `PATH=$HOME/.cargo/bin:$PATH`: um cargo de outra origem não tem os alvos do rustup.
+- Testes: `cd rust && cargo test --workspace`. Os e2e da CLI rodam `core/src/bin/vpnconnect.rs`, a mesma entrada da CLI do app, com `VPNCONNECT_TEST_HOME` (só vale em debug), e os da fachada chamam a API que a casca consome; os dois diante do Helper falso de `rust/fake-helper`.
+- App: `macos/build.sh debug` gera os bindings e monta `macos/.build/app/debug/VPN Connect.app`. O `release` monta também o DMG e o `.app.tar.gz`, com o mesmo script que a release usa. O segundo argumento é a arquitetura (`aarch64` ou `x86_64`).
+- Para abrir o app com Profiles fictícios, crie-os com a CLI do bundle de debug e rode o `Contents/MacOS/vpnconnect` dele com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ele abre os seus Profiles.
+- A versão do app, do Helper e da CLI sai do `rust/Cargo.toml`. A tag da release é `v` mais ela, e o workflow recusa outra.
 
 ## Idioma
 
@@ -58,7 +57,7 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 
 ## Contribuição
 
-- Trabalhe numa branch e abra um PR para a `main`. O CI compila o front e a casca e roda `cargo test --workspace`; tudo precisa passar.
+- Trabalhe numa branch e abra um PR para a `main`. O CI roda `cargo test --workspace` e compila a casca; tudo precisa passar.
 - Um PR trata de um assunto só. Comportamento novo ou corrigido leva teste.
 - Commit: prefixo Conventional Commits e título em PT-BR no presente, com até 72 caracteres (`feat: Adiciona login por senha com OTP no Check Point`). No corpo, um item `-` por mudança.
 - Decisão que muda a arquitetura entra como ADR em `docs/adr/`, no mesmo PR.
@@ -76,9 +75,9 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 
 Uma feature da GUI só está pronta quando a CLI a cobre. Toda feature que mexe em Profiles, sessão, settings ou Helper entrega, no mesmo PR:
 
-1. o comando em `src-tauri/core/src/cli/`, com a flag `--json` e o help em `args.rs` explicando como as flags se combinam;
-2. o código de saída e o `code` de cada erro novo na tabela de `src-tauri/core/src/cli/output.rs`;
-3. o teste e2e em `src-tauri/tests/cli.rs`;
-4. a skill atualizada em `src-tauri/core/src/cli/skill/SKILL.md`: o comando, o que é decisão humana e os códigos de erro novos.
+1. o comando em `rust/core/src/cli/`, com a flag `--json` e o help em `args.rs` explicando como as flags se combinam;
+2. o código de saída e o `code` de cada erro novo na tabela de `rust/core/src/cli/output.rs`;
+3. o teste e2e em `rust/core/tests/cli.rs`;
+4. a skill atualizada em `rust/core/src/cli/skill/SKILL.md`: o comando, o que é decisão humana e os códigos de erro novos.
 
-Fica de fora da CLI só o que existe por ser janela: tray, notificações nativas e preferências visuais. `src-tauri/tests/skill.rs` falha se a skill citar comando ou flag que não existe, ou esquecer um código da tabela de saída.
+Fica de fora da CLI só o que existe por ser janela: menu da barra de menus, notificações nativas e preferências visuais. `rust/core/tests/skill.rs` falha se a skill citar comando ou flag que não existe, ou esquecer um código da tabela de saída.

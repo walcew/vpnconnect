@@ -1,6 +1,6 @@
 # Protocolo Fortinet SSL VPN no Engine
 
-O que o Engine Fortinet do Helper (`src-tauri/helper/src/fortinet/`) implementa hoje: login por senha com OTP e FortiToken push, login SAML pelo navegador externo, configuração do túnel, túnel TLS com PPP e logout. Escrito do zero a partir do comportamento observado do FortiClient (doc de engenharia reversa do `vpn-client`, seções 4 e 5), das RFCs do PPP (1661 e 1332, DNS na 1877) e do comportamento público de clientes de terceiros. Nenhum código de openfortivpn ou openconnect foi copiado ou traduzido.
+O que o Engine Fortinet do Helper (`rust/helper/src/fortinet/`) implementa hoje: login por senha com OTP e FortiToken push, login SAML pelo navegador externo, configuração do túnel, túnel TLS com PPP e logout. Escrito do zero a partir do comportamento observado do FortiClient (doc de engenharia reversa do `vpn-client`, seções 4 e 5), das RFCs do PPP (1661 e 1332, DNS na 1877) e do comportamento público de clientes de terceiros. Nenhum código de openfortivpn ou openconnect foi copiado ou traduzido.
 
 Marcas: **obs** = visto no FortiClient ou no gateway real; **rfc** = padrão PPP; **inf** = inferência, ainda sem prova contra o gateway real.
 

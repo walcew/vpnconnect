@@ -1,6 +1,6 @@
 # A GUI passa a ser uma casca nativa sobre o Rust, em SwiftUI no macOS
 
-**Status:** aceito em 2026-12-22, migração em andamento. Até ela terminar, a GUI publicada é a de Tauri e React em `src/`.
+**Status:** aceito em 2026-12-22 e em vigor desde a 1.0.0, a primeira versão com a casca SwiftUI no lugar da GUI em Tauri e React.
 
 A janela desenha os próprios controles em HTML sobre uma webview. Foco, teclado, acessibilidade, menus e materiais do macOS precisam ser imitados um a um. Decidimos que **cada sistema tem a sua casca nativa** sobre o mesmo Rust. A primeira, e a única por enquanto, é a do macOS: **SwiftUI**, com AppKit onde o SwiftUI não chega, no **macOS 13 ou mais novo**. O mesmo cliente deve chegar depois ao Windows e ao Linux, e as fronteiras já são desenhadas para isso.
 
@@ -22,5 +22,5 @@ A janela desenha os próprios controles em HTML sobre uma webview. Foco, teclado
 - O port também precisa cobrir o que hoje só existe para o macOS: a trait `Os` e a observação da rede (`net/system.rs`, `net/watch.rs`), o socket do Helper e a regra de quem pode usá-lo (`server.rs`, `helper_client.rs`), a instalação do Helper (`helper_installer.rs`), a leitura do DNS (`dns_manager.rs`) e o cofre de senhas (`keychain.rs`).
 - O mínimo sobe do macOS 12 para o 13, a versão que traz o `MenuBarExtra`.
 - Sem o Xcode, as macros do SwiftUI não compilam: `@State` falha com o SDK do macOS 27. O estado da casca fica em `ObservableObject`. O `@Observable` também fica de fora, porque exige o macOS 14.
-- Saem o Tauri, o React e o npm. Tray, notificações, ícone no Dock, empacotamento, assinatura ad-hoc e a release passam a ser do projeto.
+- Saíram o Tauri, o React e o npm. Barra de menus, notificações, ícone no Dock, empacotamento, assinatura ad-hoc e a release passaram a ser do projeto (`macos/build.sh`).
 - O bundle id, o diretório de dados e o service do Keychain continuam os mesmos, para preservar os Profiles e as senhas de quem atualiza.

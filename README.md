@@ -10,7 +10,7 @@ If you've ever used the official FortiClient on macOS, you know the pain: bloate
 
 I got tired of depending on it. So I built **VPN Connect** — a minimal, native macOS client with its own Fortinet and Check Point engines, written in Rust. No telemetry, no bloat, no surprises. Just a clean interface to manage your VPN profiles and connect.
 
-The UI is inspired by [OpenVPN Connect](https://openvpn.net/client/) — simple, focused, and easy to use. Built with native macOS vibrancy for a modern frosted glass look that blends with your desktop.
+The window is a native SwiftUI app, simple and focused, with the profile-based approach of [OpenVPN Connect](https://openvpn.net/client/).
 
 ## Features
 
@@ -22,8 +22,8 @@ The UI is inspired by [OpenVPN Connect](https://openvpn.net/client/) — simple,
 - **Networks through the VPN** — limit a Profile to the networks you choose, instead of the routes the gateway sends
 - **Full tunnel warning** — the app and the CLI tell you when all your traffic goes through the VPN
 - **Certificate trust management** — pin server certificates by SHA256 digest
-- **Native macOS look** — vibrancy blur, overlay title bar, system tray integration
-- **System tray** — connect/disconnect and switch profiles without opening the app
+- **Native macOS app** — system controls, light and dark appearance, keyboard shortcuts and VoiceOver labels
+- **Menu bar** — connect, disconnect and switch profiles without opening the window
 - **Real-time logs** — monitor connection logs and bandwidth
 - **CLI** — the `vpnconnect` command covers what the window does (connect, status, Profiles, settings), with `--json` output
 - **Dead tunnel and expiry handling** — the network is restored as soon as the tunnel drops or the session expires, with a notification
@@ -40,14 +40,16 @@ brew install --cask vpnconnect
 
 ### Manual
 
-Download the `.dmg` for your architecture from [Releases](https://github.com/walcew/vpnconnect/releases):
+Download the `.dmg` for your architecture (macOS 13 or later) from [Releases](https://github.com/walcew/vpnconnect/releases):
 
 - **Apple Silicon (M1/M2/M3/M4):** `VPN.Connect_x.x.x_aarch64.dmg`
 - **Intel:** `VPN.Connect_x.x.x_x64.dmg`
 
 ### First run and upgrades
 
-On first run, the app installs its privileged Helper with a single admin password prompt. The Helper owns the VPN session: it logs in to the gateway, opens the tunnel and applies routes and DNS. There is nothing else to install.
+On first run, the app offers to install its privileged Helper, with a single admin password prompt. The Helper owns the VPN session: it logs in to the gateway, opens the tunnel and applies routes and DNS. There is nothing else to install.
+
+Each new version brings its own Helper: after an upgrade, the app asks you to update it, with the admin password, before the next connection. Profiles, saved passwords and settings stay as they are.
 
 Upgrading from 0.3.x or earlier? Reinstall the Helper once, when the app asks for it: the installer also removes the previous Helper. Extra openfortivpn options saved in a profile (`extra_args`) no longer apply; the app logs a warning when you connect such a profile.
 
@@ -71,38 +73,43 @@ The protocol the engines speak is documented in [docs/fortinet-protocol.md](docs
 
 | Platform | Status |
 |---|---|
-| macOS | Supported |
+| macOS 13 (Ventura) or later | Supported |
 | Windows, Linux | Planned, no date yet |
 
-The window is moving from Tauri and React to a native interface on each system, starting with SwiftUI on macOS. The VPN engines, the Profiles and the rules stay in Rust, shared by every platform and by the CLI. That release will require macOS 13 (Ventura) or later. The published app still uses Tauri; the decision and its trade-offs are in [ADR 0006](docs/adr/0006-native-swiftui-shell.md) (in Portuguese).
+Each system gets its own native interface. The VPN engines, the Profiles and the rules stay in Rust, shared by every platform and by the CLI. The decision and its trade-offs are in [ADR 0006](docs/adr/0006-native-swiftui-shell.md) (in Portuguese).
 
-## Prerequisites
-
-- macOS 12 (Monterey) or later
+macOS 12 (Monterey) stays on [0.9.0](https://github.com/walcew/vpnconnect/releases/tag/v0.9.0), the last version that runs on it.
 
 ## Building from Source
 
 ### Requirements
 
-- [Rust](https://rustup.rs/) (1.77.2+; CI uses 1.99)
-- [Node.js](https://nodejs.org/) (18+)
-- [Tauri CLI](https://tauri.app/)
-- Xcode Command Line Tools (`xcode-select --install`)
+- [Rust](https://rustup.rs/), current stable, through rustup
+- Xcode Command Line Tools (`xcode-select --install`); Xcode itself is not needed. CI builds with the ones of macOS 26
 
 ### Build
 
 ```bash
-npm install
-cargo tauri build
+macos/build.sh release
 ```
 
-The built `.app` will be in `src-tauri/target/release/bundle/macos/`.
+The script builds the Rust workspace, generates the Swift bindings and assembles `VPN Connect.app`, the `.dmg` and the `.app.tar.gz` in `macos/.build/app/release/`. For the other architecture, add its Rust target (`rustup target add x86_64-apple-darwin`) and pass it: `macos/build.sh release x86_64`.
 
 ### Development
 
 ```bash
-cargo tauri dev
+macos/build.sh debug             # macos/.build/app/debug/VPN Connect.app
+cd rust && cargo test --workspace
 ```
+
+### Architecture
+
+- `macos/` — the SwiftUI app. It draws the state that comes from Rust and sends actions back.
+- `rust/core` — state, rules, texts and the CLI, exposed to Swift through UniFFI.
+- `rust/helper` — the privileged Helper, with the VPN engines. The window and the CLI are both clients of its socket.
+- `rust/fake-helper` — a scripted Helper for the tests.
+
+The window and the `vpnconnect` command are the same executable: with arguments it runs the CLI, without arguments it opens the window.
 
 ## Contributing
 
@@ -110,16 +117,15 @@ Development guidelines, for people and coding agents alike, are in [AGENTS.md](A
 
 ## Tech Stack
 
-- **Backend:** [Tauri v2](https://tauri.app/) + Rust
-- **Frontend:** React 19 + TypeScript + Tailwind CSS v4 (to be replaced by SwiftUI, see [Platforms and Roadmap](#platforms-and-roadmap))
+- **App:** SwiftUI, with AppKit where needed
+- **Core and CLI:** Rust, bridged to Swift with [UniFFI](https://github.com/mozilla/uniffi-rs)
 - **VPN engines:** Fortinet SSL VPN client in Rust (rustls, utun, PPP) and Check Point SSL tunnel client in Rust (rustls, utun), both running in the privileged Helper
 - **Security:** macOS Keychain for credential storage
 - **DNS:** Native macOS `scutil` integration
 
 ## Credits
 
-- [OpenVPN Connect](https://openvpn.net/client/) — UI inspiration for the clean, profile-based interface
-- [Tauri](https://tauri.app/) — the framework powering this native desktop app
+- [OpenVPN Connect](https://openvpn.net/client/) — inspiration for the clean, profile-based interface
 
 ## Disclaimer
 
