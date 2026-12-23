@@ -403,9 +403,11 @@ fn a_digest_that_is_not_a_sha256_stays_in_the_field_with_the_reason() {
         let add = add_certificate(draft.clone());
         assert_eq!((add.error.as_deref(), add.draft), (Some(NOT_A_DIGEST), draft));
     }
-    // Um campo vazio não é um erro.
+    // Um campo vazio não é um erro, e o Add nele não faz nada.
     for empty in ["", "  "] {
-        assert_eq!(add_certificate(typing(blank(), empty)).error, None);
+        let draft = typing(blank(), empty);
+        let add = add_certificate(draft.clone());
+        assert_eq!((add.error, add.draft), (None, draft));
     }
 }
 

@@ -69,8 +69,9 @@ pub fn change_engine(draft: ProfileDraft, engine: Engine) -> ProfileDraft {
     }
 }
 
+/// O rascunho depois de tentar adicionar o que está no campo.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct AddedCertificate {
+pub struct CertificateEntry {
     pub draft: ProfileDraft,
     /// Por que o que está no campo não entrou.
     pub error: Option<String>,
@@ -78,19 +79,19 @@ pub struct AddedCertificate {
 
 /// Passa o que está no campo para os certificados do rascunho. Nada vai ao arquivo antes do Save.
 #[uniffi::export]
-pub fn add_certificate(mut draft: ProfileDraft) -> AddedCertificate {
+pub fn add_certificate(mut draft: ProfileDraft) -> CertificateEntry {
     if draft.certificate.trim().is_empty() {
-        return AddedCertificate { draft, error: None };
+        return CertificateEntry { draft, error: None };
     }
     match normalize_cert_digest(&draft.certificate) {
-        Err(error) => AddedCertificate { draft, error: Some(error) },
+        Err(error) => CertificateEntry { draft, error: Some(error) },
         Ok(digest) => {
             draft.certificate.clear();
             draft.removed_certs.retain(|d| *d != digest);
             if !draft.added_certs.contains(&digest) {
                 draft.added_certs.push(digest);
             }
-            AddedCertificate { draft, error: None }
+            CertificateEntry { draft, error: None }
         }
     }
 }
