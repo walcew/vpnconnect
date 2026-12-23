@@ -4,7 +4,6 @@
 use std::fs;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -161,15 +160,13 @@ fn record(os: &dyn Os, applied: &Mutex<Applied>, change: impl FnOnce(&mut Applie
     }
 }
 
-/// Grava de forma atômica (temporário + rename), só para root (0700 no diretório, 0600 no arquivo).
+/// Grava de forma atômica (temporário + rename), num diretório e num arquivo que só o Helper abre.
 fn save_state(path: &Path, applied: &Applied) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
-        private_dir(dir)?;
+        system::private_dir(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    // Um temporário que já existia mantém o modo antigo.
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let mut file = system::private_file(&tmp)?;
     file.write_all(&serde_json::to_vec(applied)?)?;
     file.sync_all()?;
     fs::rename(&tmp, path)
@@ -194,21 +191,6 @@ pub fn recover(os: &dyn Os) {
             remove_state(&path);
         }
     }
-}
-
-/// Cria o diretório 0700, ou o corrige se já existe com outro modo. Recusa diretório de outro dono
-/// ou que não é diretório (symlink incluído): o arquivo guarda o que o root vai remover no boot.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let meta = fs::symlink_metadata(dir)?;
-    // SAFETY: geteuid não falha nem toca memória.
-    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
-        return Err(std::io::Error::other(format!("{} is not a directory owned by this user", dir.display())));
-    }
-    if meta.mode() & 0o777 != 0o700 {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
 }
 
 fn remove_state(path: &Path) {
@@ -329,12 +311,6 @@ pub fn rehome_gateway_route(os: &dyn Os, gateway: IpAddr, applied: &Mutex<Applie
 mod tests {
     use super::*;
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ovg-{}-{}", name, std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
-    }
-
     fn cidr(text: &str) -> Route {
         Route::parse_cidr(text).unwrap()
     }
@@ -406,36 +382,5 @@ mod tests {
         let many: Vec<String> = (0..25).map(|i| format!("10.{i}.0.0/16")).collect();
         let refs: Vec<&str> = many.iter().map(String::as_str).collect();
         assert!(describe_routes(&config_with(&refs, false)).ends_with("10.19.0.0/16 and 5 more"));
-    }
-
-    #[test]
-    fn state_dir_and_file_are_private() {
-        let dir = temp_dir("state-dir");
-        let file = dir.join("session-state.json");
-        save_state(&file, &Applied::default()).unwrap();
-        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
-        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn existing_state_dir_with_a_loose_mode_is_tightened() {
-        let dir = temp_dir("loose-dir");
-        fs::DirBuilder::new().mode(0o755).create(&dir).unwrap();
-        save_state(&dir.join("session-state.json"), &Applied::default()).unwrap();
-        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn state_dir_that_is_a_symlink_is_refused() {
-        let target = temp_dir("link-target");
-        let link = temp_dir("link");
-        fs::create_dir(&target).unwrap();
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let err = save_state(&link.join("session-state.json"), &Applied::default()).unwrap_err();
-        assert!(err.to_string().contains("not a directory owned by this user"), "{}", err);
-        fs::remove_file(&link).unwrap();
-        fs::remove_dir_all(&target).unwrap();
     }
 }
