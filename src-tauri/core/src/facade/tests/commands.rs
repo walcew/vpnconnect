@@ -192,3 +192,12 @@ fn a_keychain_that_refuses_a_delete_from_a_menu_says_why_and_keeps_the_profile()
     assert_eq!((reason.as_deref(), sheet.busy, sheet.delete_confirmation), (Some("Failed to delete password from Keychain: denied"), false, None));
     assert_eq!((shell.saved().len(), shell.password("alpha").as_deref()), (1, Some("old")));
 }
+
+#[test]
+fn the_menu_texts_that_do_not_wait_for_a_snapshot() {
+    let texts = app_menu_texts();
+    let labels = [&texts.close_window, &texts.show_sidebar, &texts.hide_sidebar, &texts.help];
+    assert_eq!(labels, ["Close Window", "Show Sidebar", "Hide Sidebar", "VPN Connect Help"]);
+    assert_eq!(texts.help_url, "https://github.com/walcew/vpnconnect#readme");
+    assert!(is_web_url(&texts.help_url));
+}

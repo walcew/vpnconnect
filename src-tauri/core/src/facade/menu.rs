@@ -1,10 +1,33 @@
-//! O menu da barra de menus: o estado numa linha, os Profiles e as ações gerais.
+//! O menu da barra de menus (o estado numa linha, os Profiles e as ações gerais) e os textos fixos dos menus
+//! do app.
 
 use super::editor::{cut, Editor};
 use super::session::{Session, Status};
 use super::settings::Settings;
 use super::snapshot::{button, tone, Command, PanelButton, Tone, NO_PROFILES, UNREADABLE};
 use crate::models::VpnProfile;
+
+/// Os textos dos menus do app que não esperam um snapshot: menu que nasce vazio não é criado.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AppMenuTexts {
+    pub close_window: String,
+    pub show_sidebar: String,
+    pub hide_sidebar: String,
+    pub help: String,
+    /// O que o item de ajuda abre no navegador.
+    pub help_url: String,
+}
+
+#[uniffi::export]
+pub fn app_menu_texts() -> AppMenuTexts {
+    AppMenuTexts {
+        close_window: "Close Window".into(),
+        show_sidebar: "Show Sidebar".into(),
+        hide_sidebar: "Hide Sidebar".into(),
+        help: "VPN Connect Help".into(),
+        help_url: "https://github.com/walcew/vpnconnect#readme".into(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Menu {

@@ -4,6 +4,8 @@ import VPNConnectCore
 /// Os comandos da janela nos menus do app. Rótulo, comando e disponibilidade vêm do Rust; o atalho é da casca.
 struct AppMenus: Commands {
     @ObservedObject var model: AppModel
+    /// Fora do snapshot: estes itens já existem antes do primeiro.
+    private let texts = appMenuTexts()
     /// Só com a janela principal recebendo o teclado há um Profile selecionado à vista para se agir nele.
     @FocusedValue(\.isMainWindow) private var isMainWindow
 
@@ -28,7 +30,13 @@ struct AppMenus: Commands {
         // O SwiftUI não põe o Close num app sem janelas repetíveis. Também é este item, que não espera o
         // primeiro snapshot, que faz o menu File existir: menu que nasce vazio não é criado.
         CommandGroup(replacing: .saveItem) {
-            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w")
+            Button(texts.closeWindow) { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w")
+        }
+        // O app não tem livro de ajuda: o item padrão só abriria um aviso de que ele falta.
+        CommandGroup(replacing: .help) {
+            Button(texts.help) {
+                if let url = URL(string: texts.helpUrl) { NSWorkspace.shared.open(url) }
+            }
         }
         // No lugar do item que a cena de Log poria, sem atalho e com outro nome.
         CommandGroup(before: .windowList) {
