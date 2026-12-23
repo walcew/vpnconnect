@@ -6,7 +6,7 @@ struct VPNConnectApp: App {
     private var model: AppModel { delegate.model }
 
     var body: some Scene {
-        Window("VPN Connect", id: "main") {
+        Window("VPN Connect", id: MainView.id) {
             MainView(model: model)
                 .frame(minWidth: 720, minHeight: 430)
         }
@@ -29,6 +29,12 @@ struct VPNConnectApp: App {
         // Dá o item Settings… no menu do app, com ⌘,.
         Settings {
             SettingsView(model: model)
+        }
+
+        MenuBarExtra {
+            MenuBarMenu(model: model)
+        } label: {
+            MenuBarIcon(model: model)
         }
     }
 }

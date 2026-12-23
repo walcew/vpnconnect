@@ -1,0 +1,57 @@
+import AppKit
+import SwiftUI
+
+/// Abre as janelas, com ou sem outra no ar, e mantém o ícone no Dock só enquanto há alguma.
+enum Windows {
+    /// Guardado pelo ícone da barra de menus, que existe sem janela nenhuma.
+    static var open: OpenWindowAction?
+
+    /// A principal, para a frente. Só na thread principal, como tudo aqui.
+    static func showMain() {
+        present { open?(id: MainView.id) }
+    }
+
+    static func showSettings() {
+        // O item que a cena de Settings põe no menu do app: o `openSettings` só existe do macOS 14 em diante.
+        present {
+            guard let menu = NSApp.mainMenu?.items.first?.submenu,
+                  let index = menu.items.firstIndex(where: { $0.keyEquivalent == "," }) else { return }
+            menu.performActionForItem(at: index)
+        }
+    }
+
+    private static func present(_ open: () -> Void) {
+        // Antes de a janela aparecer: ativado sem Dock, o app ficaria sem a barra de menus dele.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.unhide(nil)
+        open()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Ao fechar a última janela, o app fica só na barra de menus.
+    static func watch() {
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { _ in
+            // Depois do aviso, quando a janela já saiu.
+            DispatchQueue.main.async {
+                if !anyOpen { NSApp.setActivationPolicy(.accessory) }
+            }
+        }
+        // O AppKit não encerra o app com uma sheet aberta, e o Quit e o logout parariam num pedido de código.
+        NotificationCenter.default.addObserver(forName: NSWindow.willBeginSheetNotification, object: nil, queue: .main) { note in
+            DispatchQueue.main.async {
+                (note.object as? NSWindow)?.attachedSheet?.preventsApplicationTerminationWhenModal = false
+            }
+        }
+    }
+
+    /// Qualquer janela com barra de título: a principal, a de Log, a de Settings e a About. Escondido com ⌘H, o
+    /// app não tem janela à vista, mas elas continuam abertas.
+    private static var anyOpen: Bool {
+        NSApp.isHidden || NSApp.windows.contains { $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized) }
+    }
+
+    /// A principal está à vista. O SwiftUI começa o identificador da janela pelo id da cena.
+    static var mainIsVisible: Bool {
+        NSApp.windows.contains { $0.isVisible && $0.identifier?.rawValue.hasPrefix(MainView.id) == true }
+    }
+}

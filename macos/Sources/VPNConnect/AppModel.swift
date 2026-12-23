@@ -32,6 +32,7 @@ final class AppModel: ObservableObject {
     func cancelDeleteProfile(_ id: UInt64) { facade?.cancelDeleteProfile(id: id) }
     func deleteProfile(_ id: UInt64) { facade?.deleteProfile(id: id) }
     func reload() { facade?.reload() }
+    func windowOpened() { facade?.windowOpened() }
     /// `false` se não há quem responda.
     func quit() -> Bool { facade?.quit() ?? false }
 
@@ -56,7 +57,7 @@ final class AppModel: ObservableObject {
 
         /// Antes do snapshot com o pedido: a sheet precisa da janela à vista.
         func onShowWindow() {
-            DispatchQueue.main.async { showMainWindow() }
+            DispatchQueue.main.async { Windows.showMain() }
         }
 
         /// Fora da fila principal: se o Quit veio de um bloco dela, ela só volta a andar depois dele.
@@ -85,19 +86,6 @@ func announce(_ text: String?, was old: String? = nil) {
         .announcement: text,
         .priority: NSAccessibilityPriorityLevel.high.rawValue,
     ])
-}
-
-/// Traz a janela principal para a frente, na thread principal.
-// shortcut: conta com a janela fechada seguir em `NSApp.windows` (com duas cenas `Window`, fechá-la não
-// encerra o app) e com o identificador que o SwiftUI dá à cena começar pelo id `main`; a #86 usa `openWindow`.
-func showMainWindow() {
-    NSApp.unhide(nil)
-    // Pelo id da cena: a de Settings ou a de Log também podem ser a principal.
-    if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
-        window.deminiaturize(nil)
-        window.makeKeyAndOrderFront(nil)
-    }
-    NSApp.activate(ignoringOtherApps: true)
 }
 
 final class ThroughputModel: ObservableObject {

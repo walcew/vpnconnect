@@ -9,9 +9,27 @@ final class Application: NSApplication {
     }
 }
 
-/// O ciclo de vida do app. É dono do modelo, que por isso começa antes das janelas.
+/// O ciclo de vida do app, que segue na barra de menus sem janela nenhuma. É dono do modelo, que por isso
+/// começa antes delas.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Windows.watch()
+        // O sistema pode restaurar o app como ele saiu, sem janela.
+        DispatchQueue.main.async {
+            if !Windows.mainIsVisible { Windows.showMain() }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// O clique no Dock, ou abrir o app de novo: a principal volta, mesmo com Log ou Settings no ar.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if Windows.mainIsVisible { return true }
+        Windows.showMain()
+        return false
+    }
 
     /// Todo Quit passa por aqui, o do logout inclusive. O Rust encerra a Sessão e diz quando sair.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

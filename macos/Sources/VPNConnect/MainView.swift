@@ -2,6 +2,8 @@ import SwiftUI
 import VPNConnectCore
 
 struct MainView: View {
+    static let id = "main"
+
     @ObservedObject var model: AppModel
     @Environment(\.openWindow) private var openWindow
 
@@ -41,6 +43,7 @@ struct MainView: View {
             // A janela mostra uma sheet por vez: com esta aberta, o pedido de um login vai sobre ela.
             .loginSheet(model, shown: true)
         }
+        .onAppear { model.windowOpened() }
         // A CLI também grava Profiles: relê quando a janela volta a ficar ativa.
         .onWindowKey { model.reload() }
     }
