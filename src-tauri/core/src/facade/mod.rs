@@ -5,6 +5,7 @@
 mod editor;
 mod helper;
 mod log_buffer;
+mod menu;
 mod session;
 mod settings;
 mod snapshot;
@@ -31,6 +32,7 @@ pub use editor::*;
 use helper::{Requester, Requests, SavedPassword};
 use log_buffer::Log;
 pub use log_buffer::{log_texts, LogLine, LogPage, LogTexts};
+pub use menu::{Menu, MenuProfile};
 use session::{CertAsk, Ending, Session, Status, Step};
 use settings::{HelperJob, Settings};
 pub use settings::{HelperPanel, SettingsPanel, Switch};
@@ -59,6 +61,7 @@ pub trait FacadeObserver: Send {
 /// O que muda o estado: as ações da casca e o que o Helper conta.
 enum Action {
     SelectProfile(String),
+    WindowOpened,
     Reload,
     Perform(Command),
     /// A resposta ao pedido `id` com o que a pessoa digitou.
@@ -202,6 +205,12 @@ impl Facade {
         let _ = self.actions.send(Action::SelectProfile(id));
     }
 
+    /// A janela principal abriu, na primeira vez ou de novo: seleciona o Profile da Sessão, ou da última
+    /// tentativa.
+    pub fn window_opened(&self) {
+        let _ = self.actions.send(Action::WindowOpened);
+    }
+
     /// Aciona um botão do snapshot. O que não cabe mais no estado atual é ignorado.
     pub fn perform(&self, command: Command) {
         let _ = self.actions.send(Action::Perform(command));
@@ -287,6 +296,7 @@ impl Facade {
                 let from_shell = matches!(
                     action,
                     Action::SelectProfile(_)
+                        | Action::WindowOpened
                         | Action::Reload
                         | Action::Perform(_)
                         | Action::SubmitCode(..)
@@ -421,6 +431,10 @@ impl State {
                     self.selected_id = Some(id);
                     self.settled = true;
                 }
+            }
+            Action::WindowOpened => {
+                let subject = self.session.subject().map(str::to_string);
+                self.selected_id = subject.filter(|id| self.has(id)).or(self.selected_id.take());
             }
             Action::Reload => {
                 self.reload();

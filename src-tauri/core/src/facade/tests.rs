@@ -1,5 +1,6 @@
 mod editor;
 mod log_buffer;
+mod menu;
 mod settings;
 
 use std::cell::RefCell;

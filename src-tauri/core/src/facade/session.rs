@@ -247,6 +247,16 @@ impl Session {
         self.live().map(|(owner, _)| owner).or_else(|| self.waiting().map(|to| to.id.as_str()))
     }
 
+    /// O Profile da última coisa que aconteceu: o do Connect que espera, o de quem pediu um Disconnect
+    /// recusado, o da Sessão ou o da última tentativa. É dele que o menu fala e nele que a janela abre.
+    pub fn subject(&self) -> Option<&str> {
+        self.waiting()
+            .map(|to| to.id.as_str())
+            .or(self.disconnect_error.as_ref().map(|e| e.asked_on.as_str()))
+            .or_else(|| self.live().map(|(owner, _)| owner))
+            .or(self.end.as_ref().map(|e| e.profile_id.as_str()))
+    }
+
     /// Esquece o que ficou de um Profile excluído.
     pub fn forget(&mut self, profile_id: &str) {
         self.end.take_if(|e| e.profile_id == profile_id);

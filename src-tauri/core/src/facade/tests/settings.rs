@@ -88,11 +88,11 @@ fn status_of(installed: bool, version: Option<&str>) -> HelperStatus {
     }
 }
 
-fn running() -> HelperStatus {
+pub(super) fn running() -> HelperStatus {
     status_of(true, Some(APP))
 }
 
-fn outdated() -> HelperStatus {
+pub(super) fn outdated() -> HelperStatus {
     status_of(true, Some("0.0.1"))
 }
 
@@ -100,13 +100,13 @@ fn stopped() -> HelperStatus {
     status_of(true, None)
 }
 
-fn missing() -> HelperStatus {
+pub(super) fn missing() -> HelperStatus {
     status_of(false, None)
 }
 
 /// O instalador falso: o estado que o teste escolhe, o registro das chamadas e o fim de cada uma quando
 /// o teste manda.
-struct Mac {
+pub(super) struct Mac {
     status: Arc<Mutex<HelperStatus>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
     /// Um sinal por leitura do estado.
@@ -115,7 +115,7 @@ struct Mac {
 }
 
 impl Mac {
-    fn new(status: HelperStatus) -> (Self, Installer) {
+    pub(super) fn new(status: HelperStatus) -> (Self, Installer) {
         let status = Arc::new(Mutex::new(status));
         let calls = Arc::new(Mutex::new(Vec::new()));
         let (answers, inbox) = mpsc::channel();
@@ -144,7 +144,7 @@ impl Mac {
     }
 
     /// Responde o diálogo de administrador: o Helper fica em `status`.
-    fn answer(&self, result: Result<(), AdminError>, status: HelperStatus) {
+    pub(super) fn answer(&self, result: Result<(), AdminError>, status: HelperStatus) {
         self.set(status);
         self.answers.send(result).unwrap();
     }
@@ -160,7 +160,7 @@ impl Mac {
 }
 
 /// A fachada com o Helper em `status`, já conferido.
-fn open_on(dir: PathBuf, status: HelperStatus) -> (Shell, Mac) {
+pub(super) fn open_on(dir: PathBuf, status: HelperStatus) -> (Shell, Mac) {
     let (mac, installer) = Mac::new(status);
     let keychain = file_keychain(&dir);
     let shell = Shell::open_with(dir, keychain, installer);
@@ -191,7 +191,7 @@ fn perform(shell: &Shell, command: Command) -> Snapshot {
 }
 
 /// Espera a linha de estado do Helper.
-fn until_helper(shell: &Shell, state: &str) -> Snapshot {
+pub(super) fn until_helper(shell: &Shell, state: &str) -> Snapshot {
     shell.until(state, |s| s.settings.helper.state == state)
 }
 

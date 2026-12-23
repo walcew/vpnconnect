@@ -398,11 +398,16 @@ impl Editor {
 /// Um nome ou um erro enorme empurraria os botões para fora da tela. O corte é no meio: o fim costuma ser o
 /// que distingue um Profile do outro e o que diz onde olhar.
 pub(super) fn shortened(name: &str) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= 120 {
-        return name.into();
+    cut(name, 120, 80, 30)
+}
+
+/// Acima de `limit` caracteres, só os `head` primeiros e os `tail` últimos.
+pub(super) fn cut(text: &str, limit: usize, head: usize, tail: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= limit {
+        return text.into();
     }
-    let (head, tail) = (&chars[..80], &chars[chars.len() - 30..]);
+    let (head, tail) = (&chars[..head], &chars[chars.len() - tail..]);
     head.iter().chain(&['…']).chain(tail).collect()
 }
 

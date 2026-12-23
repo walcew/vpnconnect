@@ -3,6 +3,7 @@
 use chrono::{DateTime, Local};
 
 use super::editor::{Editor, ProfileEditor};
+use super::menu::{menu, Menu};
 use super::session::{Asking, Session, Status, Up};
 use super::settings::{Holder, Settings, SettingsPanel};
 use crate::models::{is_web_url, AuthType, Engine, VpnProfile};
@@ -26,6 +27,8 @@ pub struct Snapshot {
     /// Por que o Connect está desligado pelo Helper, com o que fazer; vai no topo do painel.
     pub helper_notice: Option<Notice>,
     pub settings: SettingsPanel,
+    /// O item na barra de menus, que segue lá com a janela fechada.
+    pub menu: Menu,
 }
 
 /// O que um login pede à pessoa antes de seguir.
@@ -223,6 +226,9 @@ fn time_left(secs: i64) -> String {
 
 const PUSH_HINT: &str = "Waiting for authentication. If your gateway uses FortiToken push, approve it on your phone.";
 
+pub(super) const UNREADABLE: &str = "Couldn’t read your Profiles";
+pub(super) const NO_PROFILES: &str = "No Profiles yet";
+
 /// `push_hint` é o Profile cujo login já passou do prazo da dica do push.
 pub(super) fn snapshot(
     profiles: Result<&[VpnProfile], &String>,
@@ -246,14 +252,15 @@ pub(super) fn snapshot(
             error: session.disconnect_error().filter(|e| e.owner == id).map(|e| e.reason.as_str()),
         },
     });
+    let menu = menu(profiles, session, editor, settings);
     let panel = match (selected, profiles) {
         (Some(p), _) => {
             let header = header(p, list, session, push_hint == Some(p.id.as_str()), blocked);
             Panel::Profile { header, session: session_panel(p, session, sheet_opens), section: profile_section(p) }
         }
-        (None, Err(e)) => Panel::Message { title: "Couldn’t read your Profiles".into(), text: e.clone(), button: None },
+        (None, Err(e)) => Panel::Message { title: UNREADABLE.into(), text: e.clone(), button: None },
         (None, Ok(_)) => Panel::Message {
-            title: "No Profiles yet".into(),
+            title: NO_PROFILES.into(),
             text: "A Profile keeps the gateway address and how you sign in. Add one to connect.".into(),
             button: Some(new_profile.clone()),
         },
@@ -274,6 +281,7 @@ pub(super) fn snapshot(
         new_profile,
         helper_notice: settings.notice(held_by).filter(|_| explains),
         settings: settings.view(holder.is_some()),
+        menu,
         edit: PanelButton { enabled: sheet_opens && selected.is_some(), ..button("Edit", edit) },
     }
 }
@@ -283,7 +291,7 @@ pub(super) fn can_open_editor(editor: Option<&Editor>, session: &Session) -> boo
     editor.is_none() && session.asking().is_none()
 }
 
-fn button(label: &str, command: Command) -> PanelButton {
+pub(super) fn button(label: &str, command: Command) -> PanelButton {
     PanelButton { label: label.into(), enabled: true, command, prominent: false }
 }
 
@@ -360,7 +368,7 @@ fn row_status(status: &Status) -> Option<RowStatus> {
     Some(RowStatus { text: text.into(), tone: tone(status) })
 }
 
-fn tone(status: &Status) -> Tone {
+pub(super) fn tone(status: &Status) -> Tone {
     match status {
         Status::Connected(_) => Tone::Connected,
         Status::Failed(_) | Status::Dropped(_) => Tone::Failed,
