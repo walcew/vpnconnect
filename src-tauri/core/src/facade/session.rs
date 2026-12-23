@@ -131,6 +131,7 @@ pub(super) struct Session {
     pending: Option<Pending>,
     /// Como terminou a última tentativa; vale até a próxima, em qualquer Profile.
     end: Option<EndReason>,
+    unowned: Option<String>,
     disconnect_error: Option<DisconnectError>,
     attempt: Option<Attempt>,
     own: Option<OwnLogin>,
@@ -221,7 +222,7 @@ impl EndReason {
 
 impl Session {
     pub fn new() -> Self {
-        Self { helper: ConnectionState::Disconnected, before_drop: None, pending: None, end: None, disconnect_error: None, attempt: None, own: None, code: None, leftover: None, up: false, last_request: 0 }
+        Self { helper: ConnectionState::Disconnected, before_drop: None, pending: None, end: None, unowned: None, disconnect_error: None, attempt: None, own: None, code: None, leftover: None, up: false, last_request: 0 }
     }
 
     /// O estado de um Profile: o do Connect que espera, o dono da Sessão ou a última tentativa; `None`
@@ -306,6 +307,11 @@ impl Session {
         self.disconnect_error.as_ref()
     }
 
+    /// O motivo de uma falha sem Profile dono, a de antes de o app abrir: vale até a próxima tentativa.
+    pub fn unowned_failure(&self) -> Option<&str> {
+        self.unowned.as_deref()
+    }
+
     /// O Profile do Connect que ainda não saiu.
     pub fn waiting(&self) -> Option<&VpnProfile> {
         self.attempt.as_ref().map(|a| &a.to)
@@ -317,7 +323,7 @@ impl Session {
         if self.waiting().is_some_and(|t| t.id == to.id) || self.live().is_some_and(|(owner, _)| owner == to.id) {
             return None;
         }
-        self.end = None;
+        (self.end, self.unowned) = (None, None);
         self.disconnect_error = None;
         self.last_request += 1;
         let id = self.last_request;
@@ -599,6 +605,8 @@ impl Session {
     pub fn on_helper_gone(&mut self) {
         let fell = std::mem::take(&mut self.up);
         self.settle(ConnectionState::Error { message: HELPER_GONE.into() }, None, None);
+        // Este texto é nosso, e não um `reason` do Helper: sem Sessão, não há falha a contar no menu.
+        self.unowned = None;
         if !fell {
             return;
         }
@@ -626,6 +634,7 @@ impl Session {
         if self.helper != before {
             // O motivo de uma troca que parou é do destino dela: fica enquanto a Sessão for a mesma.
             self.disconnect_error.take_if(|e| e.asked_on == e.owner || self.helper.profile_id() != Some(&e.owner));
+            self.unowned = None;
         }
         if another {
             self.end = None;
@@ -652,6 +661,11 @@ impl Session {
         // Só aqui o fim é deste login: antes do pedido chegar ao Helper, ele ainda não começou.
         let own = self.own.take();
         // Sem dono, o motivo é de antes de a janela abrir, ou repetido: não há a quem atribuir.
+        if owner.is_none() && self.helper != before {
+            if let ConnectionState::Error { message } = &self.helper {
+                self.unowned = Some(message.clone());
+            }
+        }
         if let (ConnectionState::Error { message }, Some(profile_id)) = (&self.helper, owner) {
             // O certificado de um login de outro cliente fica com ele: a CLI diz como confiar.
             let own = own.filter(|own| own.profile_id == profile_id);

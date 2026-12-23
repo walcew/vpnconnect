@@ -172,7 +172,9 @@ fn state_line(list: &[VpnProfile], session: &Session) -> (String, Option<String>
     if let Some(e) = session.disconnect_error() {
         return (format!("Couldn’t disconnect {}", name(&e.owner)), Some(brief(&e.reason)), false);
     }
-    let Some((id, status)) = session.current().or(session.last()).and_then(|id| Some((id, session.status_of(id)?))) else { return ("Not connected".into(), None, false) };
+    let Some((id, status)) = session.current().or(session.last()).and_then(|id| Some((id, session.status_of(id)?))) else {
+        return ("Not connected".into(), session.unowned_failure().map(brief), false);
+    };
     let name = name(id);
     let reason = match &status {
         Status::Failed(reason) | Status::Ended(reason) => Some(brief(reason)),

@@ -169,6 +169,24 @@ fn the_menu_keeps_the_ip_and_the_full_tunnel_while_the_session_is_up() {
     assert_eq!(s.menu.details, ["Not now", "IP address: 10.0.0.2", FULL_TUNNEL_NOTICE]);
 }
 
+/// A falha que já existia quando o app abriu não é de Profile nenhum, e o menu a diz mesmo assim.
+#[test]
+fn the_menu_says_a_failure_from_before_the_app_opened_until_the_next_attempt() {
+    let (shell, helper) = with_otp_profile(failed("Tunnel setup failed"));
+    let s = shell.until("the reason", |s| !s.menu.details.is_empty());
+    assert_eq!((s.menu.state.as_str(), s.menu.details.clone()), ("Not connected", vec!["Tunnel setup failed".to_string()]));
+    assert_eq!(header(&s).subtitle, "Ready to connect.");
+
+    // Desistir no OTP não o traz de volta, nem o canal que reabre e repete o estado.
+    click(&shell, "mike");
+    let s = shell.until("the request", |s| s.request.is_some());
+    shell.facade.cancel_request(s.request.unwrap().id);
+    assert_eq!(shell.until("no request", |s| s.request.is_none()).menu.details, [""; 0]);
+    write(&shell.dir, &[browser("alpha")]);
+    helper.drop_connections();
+    assert_eq!(shell.until("the reread", |s| s.profiles.len() == 1).menu.details, [""; 0]);
+}
+
 #[test]
 fn the_menu_says_why_a_connection_failed_on_one_short_line() {
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connecting("alpha"));
