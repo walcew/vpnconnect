@@ -12,8 +12,8 @@ case "${1:-}" in
 esac
 config="$1"
 cd "$(dirname "$0")"
-manifest=../src-tauri/Cargo.toml
-target="$(cd ../src-tauri && pwd)/target"
+manifest=../rust/Cargo.toml
+target="$(cd ../rust && pwd)/target"
 export CARGO_TARGET_DIR="$target"
 
 cargo build --locked --manifest-path "$manifest" --profile "$profile" -p vpnconnect-helper
@@ -43,7 +43,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/VPNConnect" "$app/Contents/MacOS/vpnconnect"
 cp "$target/$config/vpnconnect-helper" "$app/Contents/Resources/"
-cp ../src-tauri/icons/icon.icns "$app/Contents/Resources/"
+cp icon.icns "$app/Contents/Resources/"
 version="$(cargo pkgid --manifest-path "$manifest" -p vpnconnect-core)"
 version="${version##*[#@]}"
 cp Info.plist "$app/Contents/"

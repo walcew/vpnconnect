@@ -6,9 +6,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
-use crate::bandwidth::{bandwidth_update, Sample};
-use crate::helper_client::{Incoming, Totals};
-use crate::models::BandwidthPayload;
+use crate::bandwidth::{bandwidth_update, Reading, Sample};
+use crate::helper_client::Totals;
 
 /// O quanto o gráfico mostra.
 const WINDOW: Duration = Duration::from_secs(60);
@@ -47,7 +46,7 @@ pub(super) struct History {
     /// O `since` da Sessão das amostras: outra Sessão, outra linha de base e outro gráfico.
     since: Option<DateTime<Utc>>,
     last: Option<Sample>,
-    readings: VecDeque<(Instant, BandwidthPayload)>,
+    readings: VecDeque<(Instant, Reading)>,
 }
 
 impl History {
@@ -56,8 +55,7 @@ impl History {
         if self.since != Some(since) {
             *self = Self { since: Some(since), ..Self::default() };
         }
-        let Some(reading) = bandwidth_update(&mut self.last, &Incoming::Bandwidth(totals), at) else { return };
-        self.readings.push_back((at, reading));
+        self.readings.push_back((at, bandwidth_update(&mut self.last, totals, at)));
         while self.readings.front().is_some_and(|(first, _)| at.duration_since(*first) > WINDOW) {
             self.readings.pop_front();
         }
@@ -76,7 +74,7 @@ impl History {
     }
 
     /// A última amostra da Sessão que começou em `since`.
-    fn latest(&self, since: Option<DateTime<Utc>>) -> Option<&(Instant, BandwidthPayload)> {
+    fn latest(&self, since: Option<DateTime<Utc>>) -> Option<&(Instant, Reading)> {
         self.readings.back().filter(|_| since.is_some() && since == self.since)
     }
 
@@ -98,8 +96,8 @@ impl History {
             };
         };
         let scale = self.readings.iter().fold(MIN_SCALE, |max, (_, r)| max.max(r.rx_speed).max(r.tx_speed));
-        let line = |speed: fn(&BandwidthPayload) -> f64| {
-            let point = |(at, r): &(Instant, BandwidthPayload)| ChartPoint {
+        let line = |speed: fn(&Reading) -> f64| {
+            let point = |(at, r): &(Instant, Reading)| ChartPoint {
                 x: 1.0 - now.duration_since(*at).as_secs_f64() / WINDOW.as_secs_f64(),
                 y: speed(r) / scale,
             };
@@ -121,7 +119,7 @@ impl History {
     }
 }
 
-fn transferred(reading: &BandwidthPayload) -> String {
+fn transferred(reading: &Reading) -> String {
     format!("{} received · {} sent", size(reading.rx_bytes as f64), size(reading.tx_bytes as f64))
 }
 
@@ -129,7 +127,7 @@ fn rate(bytes_per_sec: f64) -> String {
     format!("{}/s", size(bytes_per_sec))
 }
 
-/// Em múltiplos de 1024, como a GUI em Tauri.
+/// Em múltiplos de 1024.
 fn size(bytes: f64) -> String {
     if bytes < 1023.5 {
         return format!("{bytes:.0} B");

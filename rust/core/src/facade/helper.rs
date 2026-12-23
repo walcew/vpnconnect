@@ -38,7 +38,7 @@ pub(super) fn listen(socket: PathBuf, woken: Receiver<()>, patience: Patience, a
                 }
             })
         };
-        helper_client::watch_waking(&socket, pause, |watched| {
+        helper_client::watch(&socket, pause, |watched| {
             let action = match watched {
                 Watched::Opened => Action::HelperOpened,
                 Watched::Frame(Incoming::State { state, cert_digest, cause }) => Action::HelperState(state, cert_digest, cause),
@@ -166,7 +166,7 @@ impl Requests {
             for job in jobs {
                 let _writing = (!matches!(job, KeychainJob::Prepare(..))).then(|| Writing { pending: &writing, done: &done });
                 let action = match job {
-                    // As mesmas checagens da CLI e da GUI em Tauri. O OTP a fachada pede depois.
+                    // As mesmas checagens da CLI. O OTP a fachada pede depois.
                     KeychainJob::Prepare(id, profile) => {
                         Action::Prepared { id, result: preconnect::resolve_credentials(&profile, &keychain.get) }
                     }
