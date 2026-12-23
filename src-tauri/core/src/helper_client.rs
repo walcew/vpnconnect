@@ -5,6 +5,7 @@
 //! se o Helper reiniciar.
 
 use std::io::{BufRead, BufReader, Write};
+use std::ops::ControlFlow;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -383,14 +384,14 @@ pub enum Watched {
 pub fn watch(path: &Path, on: impl FnMut(Watched)) {
     let pause = |delay| {
         std::thread::sleep(delay);
-        false
+        ControlFlow::Continue(false)
     };
     watch_waking(path, pause, on)
 }
 
 /// Como [`watch`], com a espera entre as tentativas por conta de quem chama. `pause` devolve `true` se foi
-/// interrompida porque vale tentar já, e a espera crescente recomeça.
-pub(crate) fn watch_waking(path: &Path, mut pause: impl FnMut(Duration) -> bool, mut on: impl FnMut(Watched)) {
+/// interrompida porque vale tentar já, e a espera crescente recomeça; com `Break`, ninguém mais ouve.
+pub(crate) fn watch_waking(path: &Path, mut pause: impl FnMut(Duration) -> ControlFlow<(), bool>, mut on: impl FnMut(Watched)) {
     let mut delay = RECONNECT_MIN;
     loop {
         delay = match listen_once(path, &mut on) {
@@ -401,8 +402,10 @@ pub(crate) fn watch_waking(path: &Path, mut pause: impl FnMut(Duration) -> bool,
                 next_delay(delay)
             }
         };
-        if pause(delay) {
-            delay = RECONNECT_MIN;
+        match pause(delay) {
+            ControlFlow::Continue(true) => delay = RECONNECT_MIN,
+            ControlFlow::Continue(false) => {}
+            ControlFlow::Break(()) => return,
         }
     }
 }

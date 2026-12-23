@@ -10,14 +10,16 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
 type Script = dyn Fn(&Value) -> Vec<Value> + Send + Sync;
 
+/// Solto, fecha o socket e as conexões: as threads dele não passam do teste.
 pub struct FakeHelper {
+    socket: PathBuf,
     requests: Arc<Mutex<Vec<Value>>>,
     live: Arc<Mutex<Live>>,
 }
@@ -26,6 +28,7 @@ pub struct FakeHelper {
 struct Live {
     state: Value,
     streams: Vec<UnixStream>,
+    closed: bool,
 }
 
 impl Live {
@@ -37,18 +40,30 @@ impl Live {
     }
 }
 
+impl Drop for FakeHelper {
+    fn drop(&mut self) {
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.drop_connections();
+        // Acorda o `accept`, que então vê o fim.
+        let _ = UnixStream::connect(&self.socket);
+    }
+}
+
 impl FakeHelper {
     /// Sobe o Helper em `socket` com o estado `state` (o corpo do evento, ex.
     /// `{"state": "disconnected"}`). `script` responde a cada request com a lista de quadros.
     pub fn start(socket: &Path, state: Value, script: impl Fn(&Value) -> Vec<Value> + Send + Sync + 'static) -> Self {
         let listener = UnixListener::bind(socket).unwrap();
-        let live = Arc::new(Mutex::new(Live { state, streams: Vec::new() }));
+        let live = Arc::new(Mutex::new(Live { state, streams: Vec::new(), closed: false }));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let script: Arc<Script> = Arc::new(script);
-        let helper = Self { requests: requests.clone(), live: live.clone() };
+        let helper = Self { socket: socket.to_path_buf(), requests: requests.clone(), live: live.clone() };
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
+                if live.lock().unwrap().closed {
+                    break;
+                }
                 let (live, script, log) = (live.clone(), script.clone(), requests.clone());
                 std::thread::spawn(move || {
                     let reader = BufReader::new(stream.try_clone().unwrap());
@@ -59,6 +74,9 @@ impl FakeHelper {
                         if !greeted {
                             greeted = true;
                             let mut live = live.lock().unwrap();
+                            if live.closed {
+                                return;
+                            }
                             write(&mut stream, &event(state_event(&live.state)));
                             live.streams.push(stream.try_clone().unwrap());
                         }
@@ -120,7 +138,7 @@ impl FakeHelper {
 
     /// Fecha as conexões abertas, como um Helper que reinicia; quem reabrir recebe o estado atual.
     pub fn drop_connections(&self) {
-        for stream in self.live.lock().unwrap().streams.drain(..) {
+        for stream in self.live.lock().unwrap_or_else(|e| e.into_inner()).streams.drain(..) {
             let _ = stream.shutdown(Shutdown::Both);
         }
     }

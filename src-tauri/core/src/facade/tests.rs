@@ -7,7 +7,7 @@ mod settings;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -223,6 +223,21 @@ impl Drop for Shell {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+#[test]
+fn a_released_facade_stops_even_with_the_helper_up() {
+    let dir = home(&[]);
+    let (tx, rx) = mpsc::channel();
+    let _helper = FakeHelper::with_state(&dir.join("helper.sock"), json!({"state": "disconnected"}));
+    let shell = Shell::open_with_passwords(dir, move |_| {
+        // O Keychain é da thread dele: some quando ela termina.
+        let _ = &tx;
+        Ok::<_, String>(None)
+    });
+    shell.next();
+    drop(shell);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Err::<(), _>(RecvTimeoutError::Disconnected));
 }
 
 /// A checagem do Helper que nunca volta: nos testes que não são dele, o estado fica desconhecido e não

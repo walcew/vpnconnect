@@ -1,6 +1,8 @@
 //! O que a fachada faz fora da thread do estado: ouve os eventos, usa o Keychain e manda os pedidos ao
 //! Helper.
 
+use std::cell::Cell;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -20,14 +22,21 @@ use crate::settings_store::SettingsStore;
 /// sinal em `woken` encurta a espera entre as tentativas.
 pub(super) fn listen(socket: PathBuf, woken: Receiver<()>, patience: Patience, actions: Sender<Action>) {
     std::thread::spawn(move || {
-        let pause = |delay| match woken.recv_timeout(patience(delay)) {
-            Ok(()) => true,
-            Err(RecvTimeoutError::Timeout) => false,
-            // Sem quem acorde, a espera é a de sempre.
-            Err(RecvTimeoutError::Disconnected) => {
-                std::thread::sleep(delay);
-                false
+        // A fachada foi solta e já não recebe ações.
+        let closed = Cell::new(false);
+        let pause = |delay| {
+            if closed.get() {
+                return ControlFlow::Break(());
             }
+            ControlFlow::Continue(match woken.recv_timeout(patience(delay)) {
+                Ok(()) => true,
+                Err(RecvTimeoutError::Timeout) => false,
+                // Sem quem acorde, a espera é a de sempre.
+                Err(RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(delay);
+                    false
+                }
+            })
         };
         helper_client::watch_waking(&socket, pause, |watched| {
             let action = match watched {
@@ -38,7 +47,7 @@ pub(super) fn listen(socket: PathBuf, woken: Receiver<()>, patience: Patience, a
                 Watched::Frame(Incoming::Log(line)) => Action::HelperLog(line),
                 Watched::Gone => Action::HelperGone,
             };
-            let _ = actions.send(action);
+            closed.set(actions.send(action).is_err());
         })
     });
 }

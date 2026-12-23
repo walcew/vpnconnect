@@ -62,6 +62,8 @@ pub trait FacadeObserver: Send {
 
 /// O que muda o estado: as ações da casca e o que o Helper conta.
 enum Action {
+    /// A casca soltou a fachada.
+    Close,
     SelectProfile(String),
     WindowOpened,
     Reload,
@@ -185,13 +187,19 @@ struct Keychain {
 /// As ações voltam na hora: quem as aplica é a thread da fachada, dona do estado. O que bloqueia roda
 /// fora dela (o Keychain numa thread, o socket do Helper em outras duas) e devolve o resultado como ação.
 ///
-/// A casca cria uma só e fica com ela o tempo todo: as threads vivem até o processo sair, porque a
-/// que ouve o Helper não tem como ser interrompida.
+/// A casca cria uma só e fica com ela o tempo todo. Solta, ela encerra as próprias threads; a que ouve o
+/// Helper só percebe quando ele fala ou fecha o canal.
 #[derive(uniffi::Object)]
 pub struct Facade {
     actions: Sender<Action>,
     /// Quem escreve é a thread da fachada; a casca só lê, na thread dela.
     log: SharedLog,
+}
+
+impl Drop for Facade {
+    fn drop(&mut self) {
+        let _ = self.actions.send(Action::Close);
+    }
 }
 
 type SharedLog = Arc<Mutex<Log>>;
@@ -325,7 +333,7 @@ impl Facade {
             observer.on_snapshot(shown.clone());
             // O id do último pedido que mostrou a janela.
             let mut raised = None;
-            for action in inbox {
+            for action in inbox.into_iter().take_while(|a| !matches!(a, Action::Close)) {
                 let from_shell = matches!(
                     action,
                     Action::SelectProfile(_)
@@ -467,6 +475,7 @@ impl State {
 
     fn apply(&mut self, action: Action) {
         match action {
+            Action::Close => {}
             Action::SelectProfile(id) => {
                 // Clicar na linha que já é a selecionada não escolhe nada. E a clicada pode ter sumido
                 // numa releitura: fica a seleção de antes.
