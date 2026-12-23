@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, SecondsFormat};
 
 pub(super) const MAX_LINES: usize = 5_000;
 pub(super) const MAX_CHARS: usize = 2_000;
@@ -31,12 +31,14 @@ pub fn log_texts() -> LogTexts {
     }
 }
 
-/// Uma linha como se mostra e se copia: `stamp` seguido de `text`.
+/// Uma linha como se mostra: `stamp` seguido de `text`.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct LogLine {
     /// A hora em que chegou, com o espaço que a separa do texto.
     pub stamp: String,
     pub text: String,
+    /// Um aviso do app, que o texto também diz ser.
+    pub warning: bool,
 }
 
 /// O que falta a quem já leu até `after`. As linhas são numeradas e o número nunca volta: quem desenha
@@ -51,6 +53,8 @@ pub struct LogPage {
     pub lines: Vec<LogLine>,
     /// Não há linha guardada: a página sem linhas novas não é um log vazio.
     pub empty: bool,
+    /// Quantas linhas há guardadas; vazio sem nenhuma.
+    pub count: String,
 }
 
 /// O texto vem do gateway: fica numa linha só, sem controle nem marca de direção, e com tamanho
@@ -70,20 +74,30 @@ pub(super) fn plain(line: &str) -> String {
 
 #[derive(Default)]
 pub(super) struct Log {
-    lines: VecDeque<LogLine>,
+    /// Cada linha com o instante em que chegou, que o Copy leva inteiro.
+    lines: VecDeque<(DateTime<FixedOffset>, LogLine)>,
     first: u64,
     /// O aviso saiu e ninguém leu: outro não sai, e uma rajada não enfileira trabalho na casca.
     announced: bool,
 }
 
 impl Log {
-    /// Guarda a linha; `true` pede o aviso.
+    /// Guarda uma linha do Helper; `true` pede o aviso.
     pub fn push(&mut self, at: DateTime<FixedOffset>, text: &str) -> bool {
+        self.keep(at, plain(text), false)
+    }
+
+    /// Como [`Self::push`], de um aviso do próprio app.
+    pub fn warn(&mut self, at: DateTime<FixedOffset>, text: &str) -> bool {
+        self.keep(at, plain(&format!("Warning: {text}")), true)
+    }
+
+    fn keep(&mut self, at: DateTime<FixedOffset>, text: String, warning: bool) -> bool {
         if self.lines.len() == MAX_LINES {
             self.lines.pop_front();
             self.first += 1;
         }
-        self.lines.push_back(LogLine { stamp: at.format("%H:%M:%S  ").to_string(), text: plain(text) });
+        self.lines.push_back((at, LogLine { stamp: at.format("%H:%M:%S  ").to_string(), text, warning }));
         self.announce()
     }
 
@@ -101,11 +115,17 @@ impl Log {
     pub fn since(&mut self, after: u64) -> LogPage {
         self.announced = false;
         let skip = after.saturating_sub(self.first).min(self.lines.len() as u64) as usize;
-        let lines = self.lines.iter().skip(skip).cloned().collect();
-        LogPage { first: self.first, next: self.first + self.lines.len() as u64, lines, empty: self.lines.is_empty() }
+        let lines = self.lines.iter().skip(skip).map(|(_, line)| line.clone()).collect();
+        let count = match self.lines.len() {
+            0 => String::new(),
+            1 => "1 line".into(),
+            n => format!("{n} lines"),
+        };
+        LogPage { first: self.first, next: self.first + self.lines.len() as u64, lines, empty: self.lines.is_empty(), count }
     }
 
+    /// Copiada, a linha leva a data e o fuso, que a janela não mostra.
     pub fn text(&self) -> String {
-        self.lines.iter().map(|l| format!("{}{}", l.stamp, l.text)).collect::<Vec<_>>().join("\n")
+        self.lines.iter().map(|(at, l)| format!("[{}] {}", at.to_rfc3339_opts(SecondsFormat::Secs, false), l.text)).collect::<Vec<_>>().join("\n")
     }
 }
