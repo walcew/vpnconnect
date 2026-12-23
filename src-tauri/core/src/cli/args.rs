@@ -257,7 +257,7 @@ pub enum ProfileCmd {
     /// Trust a certificate (sha256 digest) for a Profile
     #[command(long_about = "Add a certificate digest to the Profile's trusted certificates, as the app's \
         \"Trust & Reconnect\" does. The digest is 64 hex characters (sha256 of the certificate); \
-        upper case and `:` separators are accepted and normalized. Adding a digest already trusted \
+        upper case, `:` separators and line breaks are accepted and normalized. Adding a digest already trusted \
         succeeds. Only a human decides whether to trust a certificate.")]
     Trust {
         /// Profile id or exact name
@@ -266,6 +266,9 @@ pub enum ProfileCmd {
         digest: String,
     },
     /// Stop trusting a certificate (sha256 digest) for a Profile
+    #[command(long_about = "Remove a certificate digest from the Profile's trusted certificates. The digest is \
+        64 hex characters (sha256 of the certificate); upper case, `:` separators and line breaks are accepted \
+        and normalized. Removing a digest that is not trusted succeeds.")]
     Untrust {
         /// Profile id or exact name
         profile: String,
