@@ -12,7 +12,7 @@ on:
         default: true
         type: boolean
       dry_run:
-        description: 'Validate the build only: no release, no checksums, DMGs as workflow artifacts'
+        description: 'Validate the build only: no release, no checksums, DMGs and .app.tar.gz as workflow artifacts'
         required: false
         default: false
         type: boolean
@@ -20,146 +20,137 @@ on:
 jobs:
   build:
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            arch: aarch64
+          - arch: aarch64
             lipo_arch: arm64
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-            arch: x86_64
+          - arch: x86_64
             lipo_arch: x86_64
-    runs-on: ${{ matrix.platform }}
+    runs-on: macos-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 'lts/*'
-          cache: 'npm'
-
       - name: Setup Rust toolchain
-        # shortcut: Rust fixado em 1.99 porque o layout de build do Cargo 1.100 quebra o tauri-build 2.5.6 ("Is a directory"); voltar para stable quando o tauri-build suportar o novo layout
-        uses: dtolnay/rust-toolchain@1.99
+        uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.arch }}-apple-darwin
+
+      # A versão sai só do rust/Cargo.toml: o app, o Helper e a CLI a leem de lá.
+      - name: Check the tag against the version
+        id: version
+        run: |
+          version="$(cargo pkgid --manifest-path rust/Cargo.toml -p vpnconnect-core)"
+          tag="v${version##*[#@]}"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $tag in rust/Cargo.toml"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
-          shared-key: ${{ matrix.target }}
+          workspaces: './rust -> target'
+          shared-key: ${{ matrix.arch }}-apple-darwin
 
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build helper binary
-        run: |
-          cd src-tauri
-          cargo build --release --target ${{ matrix.target }} -p vpnconnect-helper
-          mkdir -p target/release
-          cp target/${{ matrix.target }}/release/vpnconnect-helper target/release/vpnconnect-helper
-
-      - name: Build and release with Tauri
-        uses: tauri-apps/tauri-action@v0
+      - name: Build app, DMG and .app.tar.gz
+        run: macos/build.sh release "$ARCH"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # O prebuild roda `cargo build --release` sem --target; sem isto ele compila o helper para o
-          # host (arm64) e sobrescreve o target/release/vpnconnect-helper copiado no passo anterior.
-          CARGO_BUILD_TARGET: ${{ matrix.target }}
-          # Code signing (uncomment when ready):
-          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          # APPLE_ID: ${{ secrets.APPLE_ID }}
-          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        with:
-          # Sem tagName o tauri-action só compila, sem criar release (dry_run).
-          tagName: ${{ inputs.dry_run != true && 'v__VERSION__' || '' }}
-          releaseName: ${{ inputs.dry_run != true && 'VPN Connect v__VERSION__' || '' }}
-          releaseBody: 'See the assets to download and install this version. Installed from the DMG before 0.6.0? Delete the old "OpenFortiVpn Connect.app" from /Applications.'
-          releaseDraft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft == 'true' }}
-          prerelease: false
-          args: '--target ${{ matrix.target }}'
+          ARCH: ${{ matrix.arch }}
+          DEVELOPER_DIR: /Library/Developer/CommandLineTools
 
-      # Depois do Tauri: o prebuild dele pode sobrescrever o helper com o do host.
-      - name: Verify bundled Helper architecture
+      # Sobre o app de dentro do DMG, que é o que se instala. O build de Intel roda num runner arm64.
+      - name: Verify the architecture and the signature
         run: |
-          lipo src-tauri/target/release/vpnconnect-helper -verify_arch ${{ matrix.lipo_arch }}
+          mkdir "$RUNNER_TEMP/dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" macos/.build/app/release/*.dmg
+          app="$RUNNER_TEMP/dmg/VPN Connect.app"
+          lipo "$app/Contents/MacOS/vpnconnect" -verify_arch "$LIPO_ARCH"
+          lipo "$app/Contents/Resources/vpnconnect-helper" -verify_arch "$LIPO_ARCH"
+          codesign --verify --deep --strict "$app"
+        env:
+          LIPO_ARCH: ${{ matrix.lipo_arch }}
 
-      - name: Upload DMGs (dry run)
-        if: inputs.dry_run == true
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dmg-${{ matrix.arch }}
-          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          name: vpnconnect-${{ matrix.arch }}
+          path: |
+            macos/.build/app/release/*.dmg
+            macos/.build/app/release/*.app.tar.gz
           if-no-files-found: error
 
-  checksums:
+  # Um job só cria a release, com os arquivos das duas arquiteturas prontos.
+  release:
     needs: build
     if: inputs.dry_run != true
     runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.tag.outputs.tag }}
     permissions:
       contents: write
     steps:
-      - name: Determine tag
-        id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          else
-            # For workflow_dispatch, get the latest draft release tag
-            TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName -q '.[0].tagName')
-            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vpnconnect-*
+          merge-multiple: true
+          path: artifacts
 
-      - name: Download release DMGs
+      # Publicar um rascunho cria a tag, que chega aqui de novo: a release que já existe recebe os arquivos.
+      - name: Create or update the release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          DRAFT: ${{ inputs.draft == true }}
+          NOTES: 'See the assets to download and install this version. Installed from the DMG before 0.6.0? Delete the old "OpenFortiVpn Connect.app" from /Applications.'
         run: |
-          gh release download "${{ steps.tag.outputs.tag }}" \
-            --repo "$GITHUB_REPOSITORY" \
-            --pattern "*.dmg" \
-            --dir ./artifacts
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber
+            [ "$DRAFT" = true ] || gh release edit "$TAG" --draft=false
+          else
+            gh release create "$TAG" artifacts/* --target "$GITHUB_SHA" --title "VPN Connect $TAG" --notes "$NOTES" --draft="$DRAFT"
+          fi
+
+  checksums:
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - name: Download release DMGs
+        run: gh release download "$TAG" --pattern "*.dmg" --dir ./artifacts
 
       - name: Generate checksums
         run: |
           cd artifacts
-          sha256sum *.dmg > checksums-sha256.txt
+          sha256sum -- *.dmg > checksums-sha256.txt
           cat checksums-sha256.txt
 
       - name: Upload checksums to release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${{ steps.tag.outputs.tag }}" \
-            ./artifacts/checksums-sha256.txt \
-            --repo "$GITHUB_REPOSITORY" \
-            --clobber
+        run: gh release upload "$TAG" ./artifacts/checksums-sha256.txt --clobber
 
   dispatch-homebrew:
-    needs: checksums
+    needs: [build, checksums]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Homebrew tap update
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
-          VERSION="${{ needs.checksums.outputs.tag }}"
-          VERSION="${VERSION#v}"
+          VERSION="${TAG#v}"
           curl -fsSL -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer $HOMEBREW_TAP_TOKEN" \
