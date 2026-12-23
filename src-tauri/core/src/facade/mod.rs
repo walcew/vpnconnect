@@ -469,8 +469,8 @@ impl State {
                 }
             }
             Action::WindowOpened => {
-                let subject = self.session.subject().map(str::to_string);
-                self.selected_id = subject.filter(|id| self.has(id)).or(self.selected_id.take());
+                let current = self.session.current().map(str::to_string);
+                self.selected_id = current.filter(|id| self.has(id)).or(self.selected_id.take());
             }
             Action::Reload => {
                 self.reload();

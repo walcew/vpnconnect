@@ -1376,16 +1376,15 @@ fn switching_with_a_dying_helper() -> (Shell, FakeHelper) {
 }
 
 #[test]
-fn the_reason_of_a_switch_stays_after_the_helper_comes_back() {
+fn the_reason_of_a_switch_goes_with_the_session_that_did_not_end() {
     let (shell, helper) = switching_with_a_dying_helper();
     write(&shell.dir, &[browser("alpha"), browser("mike"), browser("zulu")]);
     helper.emit(idle());
     helper.drop_connections();
     let s = shell.until("the new Helper", |s| s.profiles.len() == 3 && status(s, "alpha").is_none());
-    assert_eq!(header(&s).subtitle, "Couldn’t disconnect alpha: Helper closed the connection");
+    assert_eq!(header(&s).subtitle, "Ready to connect.");
     assert_eq!(asked(&helper), ["disconnect"]);
 
-    // A próxima ação o leva.
     shell.press("Connect");
     helper.wait_for("connect");
     shell.until("the next attempt", |s| header(s).subtitle == "Signing in to mike.example");
@@ -1398,8 +1397,7 @@ fn a_helper_that_dies_during_a_switch_ends_both() {
     std::fs::remove_file(shell.dir.join("helper.sock")).unwrap();
     helper.drop_connections();
     let s = shell.until("the Helper gone", |s| status(s, "alpha").is_none());
-    assert_eq!(status(&s, "mike"), None);
-    assert_eq!(header(&s).subtitle, "Couldn’t disconnect alpha: Helper closed the connection");
+    assert_eq!((status(&s, "mike"), header(&s).subtitle.as_str()), (None, "Ready to connect."));
     let s = select(&shell, "alpha");
     assert_eq!(header(&s).subtitle, "The Helper stopped responding, so the session ended.");
     assert_eq!(asked(&helper), ["disconnect"]);

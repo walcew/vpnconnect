@@ -77,7 +77,7 @@ fn state_line(list: &[VpnProfile], session: &Session) -> String {
     if let Some(e) = session.disconnect_error() {
         return format!("Couldn’t disconnect {}", name(&e.owner));
     }
-    let Some((id, status)) = session.subject().and_then(|id| Some((id, session.status_of(id)?))) else { return "Not connected".into() };
+    let Some((id, status)) = session.current().or(session.last()).and_then(|id| Some((id, session.status_of(id)?))) else { return "Not connected".into() };
     let name = name(id);
     match status {
         Status::Waiting | Status::Connecting => format!("Connecting to {name}…"),

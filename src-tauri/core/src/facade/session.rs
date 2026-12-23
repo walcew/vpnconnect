@@ -247,14 +247,15 @@ impl Session {
         self.live().map(|(owner, _)| owner).or_else(|| self.waiting().map(|to| to.id.as_str()))
     }
 
-    /// O Profile da última coisa que aconteceu: o do Connect que espera, o de quem pediu um Disconnect
-    /// recusado, o da Sessão ou o da última tentativa. É dele que o menu fala e nele que a janela abre.
-    pub fn subject(&self) -> Option<&str> {
-        self.waiting()
-            .map(|to| to.id.as_str())
-            .or(self.disconnect_error.as_ref().map(|e| e.asked_on.as_str()))
-            .or_else(|| self.live().map(|(owner, _)| owner))
-            .or(self.end.as_ref().map(|e| e.profile_id.as_str()))
+    /// O Profile do que está em curso: o do Connect que espera ou, sem ele, o da Sessão. É nele que a
+    /// janela abre.
+    pub fn current(&self) -> Option<&str> {
+        self.waiting().map(|to| to.id.as_str()).or_else(|| self.live().map(|(owner, _)| owner))
+    }
+
+    /// O Profile da última tentativa ou Sessão, que já acabou.
+    pub fn last(&self) -> Option<&str> {
+        self.end.as_ref().map(|e| e.profile_id.as_str())
     }
 
     /// Esquece o que ficou de um Profile excluído.
@@ -274,7 +275,7 @@ impl Session {
         own.opened.clone()
     }
 
-    /// Por que o último Disconnect não encerrou a Sessão, que continua.
+    /// Por que o último Disconnect não encerrou a Sessão. Só existe enquanto ela continua.
     pub fn disconnect_error(&self) -> Option<&DisconnectError> {
         self.disconnect_error.as_ref()
     }
@@ -500,7 +501,10 @@ impl Session {
                     self.last_request += 1;
                     *code = CodeAsk { id: self.last_request, sent: false, error: Some(format!("Couldn’t disconnect: {reason}")) };
                 }
-                self.disconnect_error = Some(DisconnectError { asked_on, owner: p.profile_id, reason });
+                // Se ela já não é a deste Profile, o motivo não diz mais nada.
+                if self.helper.profile_id() == Some(&p.profile_id) {
+                    self.disconnect_error = Some(DisconnectError { asked_on, owner: p.profile_id, reason });
+                }
             }
         }
     }
@@ -579,13 +583,12 @@ impl Session {
             _ => self.code = None,
         }
         if self.helper != before {
-            // O motivo de uma troca que parou é do destino dela: fica até a próxima ação ou Sessão.
-            self.disconnect_error.take_if(|e| e.asked_on == e.owner);
+            // O motivo de uma troca que parou é do destino dela: fica enquanto a Sessão for a mesma.
+            self.disconnect_error.take_if(|e| e.asked_on == e.owner || self.helper.profile_id() != Some(&e.owner));
         }
         if another {
             self.end = None;
             self.attempt = None;
-            self.disconnect_error = None;
         }
         if self.helper.profile_id().is_some() {
             self.own.take_if(|own| !own.continues_in(&self.helper));

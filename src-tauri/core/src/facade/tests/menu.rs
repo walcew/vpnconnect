@@ -154,11 +154,63 @@ fn a_refused_disconnect_is_said_in_the_menu_and_the_session_stays_marked() {
     click(&shell, "mike");
     let s = shell.until("the refusal", |s| s.menu.state == "Couldn’t disconnect alpha");
     assert_eq!(menu(&s), ("Couldn’t disconnect alpha", Tone::Connected, vec!["alpha"], true));
-    // O motivo está no painel de quem o pediu.
+    // A janela abre na Sessão que continua; o motivo está no painel de quem o pediu.
+    select(&shell, "mike");
     shell.facade.window_opened();
-    let s = shell.next();
-    assert_eq!(s.selected_id.as_deref(), Some("mike"));
+    assert_eq!(shell.next().selected_id.as_deref(), Some("alpha"));
+    let s = select(&shell, "mike");
     assert!(header(&s).subtitle.starts_with("Couldn’t disconnect alpha: Not now"), "{}", header(&s).subtitle);
+}
+
+#[test]
+fn a_refused_disconnect_is_forgotten_when_that_session_ends() {
+    let ends = [(lost("tunnel-dropped"), "The tunnel to alpha dropped · 14:32"), (idle(), "Not connected")];
+    for (end, line) in ends {
+        let (shell, helper) = with_refusing_helper(&[browser("alpha"), browser("mike")], "alpha");
+        shell.until_title("Connected");
+        select(&shell, "mike");
+        click(&shell, "mike");
+        shell.until("the refusal", |s| s.menu.state == "Couldn’t disconnect alpha");
+        helper.emit(end);
+        let s = shell.until("the end", |s| s.menu.tone == Tone::Off);
+        assert_eq!((menu(&s), header(&s).subtitle.as_str()), ((line, Tone::Off, vec![], false), "Ready to connect."));
+    }
+}
+
+#[test]
+fn a_refusal_that_arrives_after_another_session_began_is_not_said() {
+    let dir = home(&[browser("alpha"), browser("mike"), browser("zulu")]);
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let helper = FakeHelper::start(&dir.join("helper.sock"), connected("alpha"), move |r| match r["cmd"].as_str() {
+        Some("disconnect") => {
+            let _ = held.lock().unwrap().recv();
+            vec![refusal("Not now")]
+        }
+        _ => vec![current_state()],
+    });
+    let shell = Shell::open_in(dir);
+    shell.until_title("Connected");
+    click(&shell, "mike");
+    helper.wait_for("disconnect");
+    helper.emit(connected("zulu"));
+    shell.until("the switch given up", |s| s.menu.state == "Disconnecting from alpha…");
+    release.send(()).unwrap();
+    let s = shell.until("the other session", |s| s.menu.state != "Disconnecting from alpha…");
+    assert_eq!(menu(&s), ("Connected to zulu", Tone::Connected, vec!["zulu"], true));
+}
+
+#[test]
+fn a_failed_login_or_a_dropped_session_does_not_take_the_selection_when_the_window_opens() {
+    for (state, end) in [(connecting("alpha"), failed("Wrong password")), (connected("alpha"), lost("expired"))] {
+        let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], state);
+        shell.until("the session", |s| s.menu.tone != Tone::Off);
+        helper.emit(end);
+        shell.until("the end", |s| s.menu.tone == Tone::Off);
+        select(&shell, "mike");
+        shell.facade.window_opened();
+        assert_eq!(shell.next().selected_id.as_deref(), Some("mike"));
+    }
 }
 
 #[test]
@@ -213,12 +265,6 @@ fn the_window_opens_on_the_owner_and_without_one_keeps_the_selection() {
     helper.wait_for("status");
     helper.emit(connected("mike"));
     shell.until("the session", |s| status(s, "mike").is_some());
-    shell.facade.window_opened();
-    assert_eq!(shell.next().selected_id.as_deref(), Some("mike"));
-    // O dono é também quem teve a Sessão até ela cair.
-    select(&shell, "zulu");
-    helper.emit(lost("tunnel-dropped"));
-    shell.until("the drop", |s| status(s, "mike").is_some_and(|(text, _)| text.starts_with("Tunnel dropped")));
     shell.facade.window_opened();
     assert_eq!(shell.next().selected_id.as_deref(), Some("mike"));
 }
