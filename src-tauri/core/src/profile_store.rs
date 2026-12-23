@@ -81,14 +81,16 @@ impl ProfileStore {
         Ok(saved)
     }
 
-    /// Recusa o Profile da Sessão, que ficaria viva sem Profile.
+    /// Recusa o Profile da Sessão, que ficaria viva sem Profile. A senha sai primeiro: recusada pelo
+    /// Keychain, o Profile fica, e ela não sobra guardada sem ninguém saber.
     pub fn delete_profile(&self, profile_id: &str) -> Result<(), DeleteProfileError> {
         if has_session(&crate::helper_client::socket_path(), profile_id) {
             return Err(DeleteProfileError::SessionActive);
         }
-        self.delete(profile_id).map_err(DeleteProfileError::Failed)?;
-        let _ = keychain::delete_password(profile_id);
-        Ok(())
+        self.probe_write().map_err(DeleteProfileError::Failed)?;
+        keychain::delete_password(profile_id).map_err(DeleteProfileError::Failed)?;
+        self.delete(profile_id)
+            .map_err(|e| DeleteProfileError::Failed(format!("{e}. Its saved password was already removed from the Keychain.")))
     }
 
     fn upsert(&self, mut profile: VpnProfile) -> Result<VpnProfile, String> {

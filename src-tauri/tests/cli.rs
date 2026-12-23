@@ -1241,6 +1241,36 @@ fn profile_rm_deletes_the_profile_and_its_password_only() {
 }
 
 #[test]
+fn profile_rm_keeps_the_profile_when_the_keychain_refuses() {
+    let home = home_with_corp(&[]);
+    // Um diretório no lugar do item: apagar a senha falha.
+    let item = home.0.join("keychain/vpn-p1");
+    std::fs::remove_file(&item).unwrap();
+    std::fs::create_dir(&item).unwrap();
+
+    let out = home.run(&["profile", "rm", "Corp", "--json"]);
+
+    assert_refused(&out, 255, "CLI_ERROR");
+    assert!(json_err(&out)["error"]["message"].as_str().unwrap().contains("Keychain"));
+    assert_eq!(home.stored_profiles()[0]["id"], "p1");
+}
+
+#[test]
+fn profile_rm_keeps_the_password_when_the_profiles_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home_with_corp(&[]);
+    let mode = |m| std::fs::set_permissions(&home.0, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+
+    let out = home.run(&["profile", "rm", "Corp", "--json"]);
+
+    mode(0o700);
+    assert_refused(&out, 255, "CLI_ERROR");
+    assert_eq!(home.stored_profiles()[0]["id"], "p1");
+    assert_eq!(home.stored_password("p1").as_deref(), Some("s3cret"));
+}
+
+#[test]
 fn profile_rm_refuses_the_profile_of_the_session() {
     let pending = ["connecting", "waiting-saml", "waiting-push", "waiting-otp", "disconnecting"];
     let states = pending.map(|s| json!({"state": s, "profile_id": "p1"}));

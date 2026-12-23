@@ -232,7 +232,7 @@ pub enum ProfileCmd {
     #[command(long_about = "Delete a Profile and its saved password; asks nothing. Refused with SESSION_ACTIVE \
         while that Profile has the session, connected or signing in: run `vpnconnect disconnect` first. Other \
         Profiles can be deleted during a session. If the Helper does not answer or refuses this user, no session \
-        is known and the Profile is deleted.")]
+        is known and the Profile is deleted. If the Keychain refuses to delete the password, the Profile stays.")]
     Rm {
         /// Profile id or exact name
         profile: String,
