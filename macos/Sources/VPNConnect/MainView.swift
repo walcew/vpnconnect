@@ -19,13 +19,23 @@ struct MainView: View {
                 detail(snapshot.panel)
                     .navigationTitle(snapshot.title)
                     .toolbar {
-                        Button { model.perform(.showLog) } label: {
-                            Label(logTexts().title, systemImage: "text.alignleft").labelStyle(.titleAndIcon)
+                        ToolbarItem {
+                            Button { model.perform(.showLog) } label: {
+                                Label(logTexts().title, systemImage: "text.alignleft")
+                            }
+                            .help(logTexts().title)
                         }
-                        Button { model.perform(snapshot.edit.command) } label: {
-                            Label(snapshot.edit.label, systemImage: "pencil").labelStyle(.titleAndIcon)
+                        // Sem o espaço, o macOS 26 junta os dois botões numa cápsula só.
+                        if #available(macOS 26, *) {
+                            ToolbarSpacer(.fixed)
                         }
-                        .disabled(!snapshot.edit.enabled)
+                        ToolbarItem {
+                            Button { model.perform(snapshot.edit.command) } label: {
+                                Label(snapshot.edit.label, systemImage: "pencil")
+                            }
+                            .disabled(!snapshot.edit.enabled)
+                            .help(snapshot.edit.label)
+                        }
                     }
             }
         }
