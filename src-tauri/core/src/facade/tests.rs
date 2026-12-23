@@ -632,15 +632,18 @@ fn while_it_reconnects_the_panel_keeps_the_session_and_says_when_it_dropped() {
     let s = shell.until_title("Reconnecting…");
     let dropped = "The tunnel dropped at 14:40. Trying to reconnect to alpha.example.";
     assert_eq!((header(&s).subtitle.as_str(), header(&s).subtitle_time, face(&s).2), (dropped, None, vec!["Disconnect"]));
-    // O que a Sessão tinha; só a linha do tráfego muda.
-    assert_eq!(session(&s).unwrap().section.fields[..5], before.fields[..5]);
+    // O que a Sessão tinha; o DNS e o tráfego, desfeitos no intervalo, dizem que não valem.
+    let during = session(&s).unwrap().section.clone();
+    assert_eq!(during.fields[..3], before.fields[..3]);
+    let unused = "Not in use while reconnecting";
+    assert_eq!(session_fields(&s)[3..5], [("DNS servers", unused), ("DNS domains", unused)]);
 
     // A hora é a da queda: o canal reaberto repete o estado mais tarde.
     shell.set_time("14:44");
     write(&shell.dir, &[browser("alpha"), browser("mike"), browser("zulu")]);
     helper.drop_connections();
     let s = shell.until("the reread", |s| s.profiles.len() == 3);
-    assert_eq!((header(&s).subtitle.as_str(), &session(&s).unwrap().section.fields[..5]), (dropped, &before.fields[..5]));
+    assert_eq!((header(&s).subtitle.as_str(), &session(&s).unwrap().section), (dropped, &during));
 
     // A Sessão de outro Profile, que o canal só mostrou já reconectando, não herda nada.
     select(&shell, "mike");

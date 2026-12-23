@@ -624,33 +624,36 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
 }
 
 fn session_panel(p: &VpnProfile, session: &Session, sheet_opens: bool) -> Option<SessionPanel> {
-    let (up, down) = match session.status_of(&p.id)? {
+    let (up, reconnecting) = match session.status_of(&p.id)? {
         Status::Connected(up) => (up, false),
         Status::Reconnecting(Some(before)) => (before.up, true),
         _ => return None,
     };
     let choose = Command::EditProfile { profile_id: p.id.clone(), focus_networks: true };
-    let notice = (up.full_tunnel && !down).then(|| Notice {
+    let notice = (up.full_tunnel && !reconnecting).then(|| Notice {
         title: "Full tunnel: all of this Mac's traffic goes through the VPN".into(),
         text: "The organization behind the VPN can see all of it.".into(),
         button: PanelButton { enabled: sheet_opens, ..button("Choose Networks…", choose) },
     });
-    Some(SessionPanel { notice, section: session_section(&up, down) })
+    Some(SessionPanel { notice, section: session_section(&up, reconnecting) })
 }
 
-/// `down` é a Reconexão automática: a rede está desfeita, e o tráfego sai pela rede local.
-fn session_section(up: &Up, down: bool) -> InfoSection {
+/// Na Reconexão automática a rede está desfeita: o DNS da VPN não vale, e o tráfego sai pela local.
+fn session_section(up: &Up, reconnecting: bool) -> InfoSection {
     let timed = |label, time| InfoField { time: Some(time), ..field(label, time_text(time)) };
-    // São os domínios que valem agora, não a configuração do Profile: sem servidor nenhum vale, e sem
-    // sufixos o DNS da VPN resolve todos os nomes.
-    let dns_domains = match (up.dns_domains, up.dns_servers) {
+    // No ar, são os domínios que valem agora, não a configuração do Profile: sem servidor nenhum vale,
+    // e sem sufixos o DNS da VPN resolve todos os nomes.
+    let mut dns_domains = match (up.dns_domains, up.dns_servers) {
         (_, []) => "None".into(),
         ([], _) if up.full_tunnel => "All names (full tunnel)".into(),
         ([], _) => "All names".into(),
         (domains, _) => domains.join(", "),
     };
-    let dns_servers = if up.dns_servers.is_empty() { "None".into() } else { up.dns_servers.join(", ") };
-    let traffic = match (down, up.full_tunnel) {
+    let mut dns_servers = if up.dns_servers.is_empty() { "None".into() } else { up.dns_servers.join(", ") };
+    if reconnecting {
+        (dns_servers, dns_domains) = ("Not in use while reconnecting".into(), "Not in use while reconnecting".into());
+    }
+    let traffic = match (reconnecting, up.full_tunnel) {
         (true, _) => "Not through the VPN while reconnecting",
         (false, true) => "All traffic (full tunnel)",
         (false, false) => "Only the VPN networks",
