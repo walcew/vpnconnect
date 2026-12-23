@@ -264,8 +264,6 @@ pub(super) struct Editor {
     /// Na criação, o id que o Profile terá: a senha é gravada antes dele.
     pub profile_id: String,
     pub is_new: bool,
-    /// Aberta pelo comando de excluir, já na confirmação: o Cancel dela fecha a sheet.
-    pub only_deletes: bool,
     focus_networks: bool,
     /// O que a sheet mostrou ao abrir: só o que ficou diferente disso é gravado.
     base: ProfileDraft,
@@ -280,8 +278,8 @@ pub(super) enum Phase {
     Idle,
     /// O Save espera o Keychain, com o que vai ser gravado.
     Saving(ProfileDraft),
-    /// A confirmação da exclusão está aberta.
-    Confirming,
+    /// A confirmação da exclusão está aberta. `cancel_closes`: a sheet abriu já nela, e o Cancel a fecha.
+    Confirming { cancel_closes: bool },
     /// Exclusão confirmada, à espera do Helper e do Keychain. `erasing`: a senha já está saindo.
     Deleting { erasing: bool },
 }
@@ -289,15 +287,15 @@ pub(super) enum Phase {
 impl Editor {
     pub fn create(id: u64) -> Self {
         let profile_id = uuid::Uuid::new_v4().to_string();
-        Self { id, profile_id, is_new: true, only_deletes: false, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), phase: Phase::Idle, error: None, refusals: 0 }
+        Self { id, profile_id, is_new: true, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), phase: Phase::Idle, error: None, refusals: 0 }
     }
 
     pub fn edit(id: u64, profile: &VpnProfile, focus_networks: bool) -> Self {
-        Self { id, profile_id: profile.id.clone(), is_new: false, only_deletes: false, focus_networks, base: ProfileDraft::of(profile), phase: Phase::Idle, error: None, refusals: 0 }
+        Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), phase: Phase::Idle, error: None, refusals: 0 }
     }
 
     pub fn deleting(id: u64, profile: &VpnProfile) -> Self {
-        Self { only_deletes: true, phase: Phase::Confirming, ..Self::edit(id, profile, false) }
+        Self { phase: Phase::Confirming { cancel_closes: true }, ..Self::edit(id, profile, false) }
     }
 
     /// A exclusão deste Profile foi confirmada e está em curso: ele já não conecta.
@@ -380,7 +378,7 @@ impl Editor {
             enabled: !in_use && !self.busy(),
             hint: in_use.then(|| "Disconnect to delete".into()),
         });
-        let delete_confirmation = matches!(self.phase, Phase::Confirming).then(|| Confirmation {
+        let delete_confirmation = matches!(self.phase, Phase::Confirming { .. }).then(|| Confirmation {
             // O nome gravado agora, que a CLI pode ter mudado.
             title: format!("Delete “{}”?", shortened(profile.map_or(&self.base.name, |p| &p.name))),
             message: "Its saved password is removed from the Keychain too. You can’t undo this.".into(),

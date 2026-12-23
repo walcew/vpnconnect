@@ -532,10 +532,11 @@ impl State {
             Action::PasswordSaved { id, result } => self.on_password_saved(id, result),
             Action::AskDelete(id) => self.ask_delete(id),
             Action::CancelDelete(id) => {
-                if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Confirming)) {
+                let Some(editor) = self.editor.as_mut().filter(|e| e.id == id) else { return };
+                if let Phase::Confirming { cancel_closes } = editor.phase {
                     editor.phase = Phase::Idle;
-                    // Aberta só para excluir: desistir volta à janela como estava.
-                    if editor.only_deletes {
+                    // A sheet aberta só para excluir: desistir volta à janela como estava.
+                    if cancel_closes {
                         self.editor = None;
                     }
                 }
@@ -865,16 +866,15 @@ impl State {
         // O nome como está gravado agora, que a CLI pode ter mudado.
         self.reload();
         if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && !e.is_new && !e.busy()) {
-            editor.phase = Phase::Confirming;
-            editor.error = None;
             // Pedida pela sheet, o Cancel volta a ela.
-            editor.only_deletes = false;
+            editor.phase = Phase::Confirming { cancel_closes: false };
+            editor.error = None;
         }
     }
 
     /// Um Profile que entrou em uso, ou um login que pede algo, fecha a confirmação: ela não volta sozinha.
     fn watch_delete_confirmation(&mut self) {
-        let Some(editor) = self.editor.as_mut().filter(|e| matches!(e.phase, Phase::Confirming)) else { return };
+        let Some(editor) = self.editor.as_mut().filter(|e| matches!(e.phase, Phase::Confirming { .. })) else { return };
         if self.session.uses(&editor.profile_id) || self.session.asking().is_some() {
             editor.phase = Phase::Idle;
         }
@@ -887,7 +887,7 @@ impl State {
         if self.session.uses(&editor.profile_id) {
             return editor.refuse(DeleteProfileError::SessionActive.into());
         }
-        if !matches!(editor.phase, Phase::Confirming) {
+        if !matches!(editor.phase, Phase::Confirming { .. }) {
             return;
         }
         editor.phase = Phase::Deleting { erasing: false };
