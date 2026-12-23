@@ -148,7 +148,7 @@ pub(crate) fn has_session(socket: &Path, profile_id: &str) -> bool {
 
 #[derive(Debug)]
 pub enum DeleteProfileError {
-    /// O Profile tem a Sessão, conectada ou em login.
+    /// O Profile tem a Sessão, conectada, em login ou em reconexão.
     SessionActive,
     Failed(String),
 }

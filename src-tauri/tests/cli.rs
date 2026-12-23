@@ -1290,7 +1290,8 @@ fn profile_rm_keeps_the_profile_whose_session_starts_meanwhile() {
 fn profile_rm_refuses_the_profile_of_the_session() {
     let pending = ["connecting", "waiting-saml", "waiting-push", "waiting-otp", "disconnecting"];
     let states = pending.map(|s| json!({"state": s, "profile_id": "p1"}));
-    for current in std::iter::once(connected()).chain(states) {
+    let resuming = json!({"state": "connecting", "profile_id": "p1", "resuming": true});
+    for current in [connected(), resuming].into_iter().chain(states) {
         let home = home_with_corp(&[]);
         let _helper = FakeHelper::with_state(&home.socket(), current.clone());
 
