@@ -13,7 +13,10 @@ const APP: &str = env!("CARGO_PKG_VERSION");
 pub struct SettingsPanel {
     pub title: String,
     pub general_title: String,
+    pub auto_reconnect: Switch,
     pub dns_fallback: Switch,
+    /// Por que os ajustes não foram lidos ou gravados.
+    pub general_error: Option<String>,
     pub helper: HelperPanel,
 }
 
@@ -43,8 +46,6 @@ pub struct Switch {
     pub label: String,
     pub help: String,
     pub on: bool,
-    /// Por que o ajuste não foi lido ou gravado.
-    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -125,7 +126,7 @@ fn release(version: &str) -> Vec<u64> {
 /// O que a janela de Settings mostra, só da thread da fachada.
 pub(super) struct Settings {
     store: Result<SettingsStore, String>,
-    dns_fallback: bool,
+    stored: AppSettings,
     error: Option<String>,
     helper: Option<HelperStatus>,
     job: Option<HelperJob>,
@@ -139,7 +140,7 @@ pub(super) struct Settings {
 
 impl Settings {
     pub fn new(store: Result<SettingsStore, String>) -> Self {
-        let mut settings = Self { store, dns_fallback: true, error: None, helper: None, job: None, helper_error: None, succeeded: None, confirming: false, was_stopped: false };
+        let mut settings = Self { store, stored: AppSettings::default(), error: None, helper: None, job: None, helper_error: None, succeeded: None, confirming: false, was_stopped: false };
         settings.read();
         settings
     }
@@ -147,20 +148,20 @@ impl Settings {
     /// Relê o arquivo, que a CLI também grava. Sem conseguir, vale o padrão, o mesmo que a conexão usa.
     pub fn read(&mut self) {
         match self.store.as_ref().map_err(Clone::clone).and_then(SettingsStore::get) {
-            Ok(stored) => (self.dns_fallback, self.error) = (stored.dns_fallback, None),
-            Err(e) => (self.dns_fallback, self.error) = (AppSettings::default().dns_fallback, Some(e)),
+            Ok(stored) => (self.stored, self.error) = (stored, None),
+            Err(e) => (self.stored, self.error) = (AppSettings::default(), Some(e)),
         }
     }
 
     /// Parte do arquivo como está agora, para não desfazer o que a CLI mudou.
-    pub fn set_dns_fallback(&mut self, on: bool) {
+    pub fn change(&mut self, change: impl FnOnce(&mut AppSettings)) {
         let written = self.store.as_ref().map_err(Clone::clone).and_then(|store| {
             let mut stored = store.get()?;
-            stored.dns_fallback = on;
-            store.save(&stored)
+            change(&mut stored);
+            store.save(&stored).map(|()| stored)
         });
         match written {
-            Ok(()) => (self.dns_fallback, self.error) = (on, None),
+            Ok(stored) => (self.stored, self.error) = (stored, None),
             // O switch volta ao que o arquivo diz agora.
             Err(e) => {
                 self.read();
@@ -348,12 +349,19 @@ impl Settings {
         SettingsPanel {
             title: "Settings".into(),
             general_title: "General".into(),
+            auto_reconnect: Switch {
+                label: "Reconnect automatically".into(),
+                help: "When the tunnel drops or the session expires, VPN Connect brings it back if it can do so without you. \
+                       If that needs the browser, a code or a phone approval, it stays disconnected. Applies from the next connection."
+                    .into(),
+                on: self.stored.auto_reconnect,
+            },
             dns_fallback: Switch {
                 label: "DNS fallback".into(),
                 help: "Keeps your current DNS servers as a fallback when a full tunnel VPN doesn’t provide DNS servers of its own.".into(),
-                on: self.dns_fallback,
-                error: self.error.clone(),
+                on: self.stored.dns_fallback,
             },
+            general_error: self.error.clone(),
             helper: self.helper_panel(in_session),
         }
     }

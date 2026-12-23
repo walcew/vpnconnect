@@ -169,6 +169,8 @@ pub enum Command {
     EditProfile { profile_id: String, focus_networks: bool },
     /// Abre a sheet do Profile já na confirmação da exclusão; o Cancel dela fecha a sheet.
     DeleteProfile { profile_id: String },
+    /// Liga ou desliga a Reconexão automática, gravando na hora.
+    SetAutoReconnect { on: bool },
     /// Liga ou desliga o DNS fallback, gravando na hora.
     SetDnsFallback { on: bool },
     /// Instala, atualiza ou reinstala o Helper: o sistema pede a senha de administrador.

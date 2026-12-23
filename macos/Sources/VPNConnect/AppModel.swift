@@ -8,7 +8,7 @@ final class AppModel: ObservableObject {
         didSet {
             announce(snapshot?.settings.helper.announcement, was: oldValue?.settings.helper.announcement)
             announce(snapshot?.settings.helper.error, was: oldValue?.settings.helper.error)
-            announce(snapshot?.settings.dnsFallback.error, was: oldValue?.settings.dnsFallback.error)
+            announce(snapshot?.settings.generalError, was: oldValue?.settings.generalError)
         }
     }
     /// Fora do `@Published` de cima: uma amostra de banda só redesenha quem a mostra.

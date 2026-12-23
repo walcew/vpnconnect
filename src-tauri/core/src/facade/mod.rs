@@ -499,7 +499,8 @@ impl State {
                 }
             }
             Action::Perform(Command::ShowLog) => {}
-            Action::Perform(Command::SetDnsFallback { on }) => self.settings.set_dns_fallback(on),
+            Action::Perform(Command::SetAutoReconnect { on }) => self.settings.change(|s| s.auto_reconnect = on),
+            Action::Perform(Command::SetDnsFallback { on }) => self.settings.change(|s| s.dns_fallback = on),
             Action::Perform(Command::InstallHelper) => {
                 if !self.helper_locked() && self.settings.start(HelperJob::Install) {
                     self.helper.change_helper(HelperJob::Install);

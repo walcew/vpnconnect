@@ -9,28 +9,30 @@ struct SettingsView: View {
     var body: some View {
         Form {
             if let settings = model.snapshot?.settings {
-                Section(settings.generalTitle) { dnsFallback(settings.dnsFallback) }
+                Section(settings.generalTitle) {
+                    toggle(settings.autoReconnect) { .setAutoReconnect(on: $0) }
+                    toggle(settings.dnsFallback) { .setDnsFallback(on: $0) }
+                    if let error = settings.generalError {
+                        ErrorLine(text: error)
+                    }
+                }
                 HelperSection(helper: settings.helper, onPerform: model.perform)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 440)
+        .frame(width: 540, height: 500)
         .navigationTitle(model.snapshot?.settings.title ?? "")
         // Ao abrir e ao voltar para ela: a CLI também grava os ajustes e troca o Helper.
         .onWindowKey { model.reload() }
     }
 
-    @ViewBuilder
-    private func dnsFallback(_ row: Switch) -> some View {
+    private func toggle(_ row: Switch, _ command: @escaping (Bool) -> Command) -> some View {
         // O valor é sempre o do Rust: uma gravação recusada devolve o switch.
-        Toggle(isOn: Binding(get: { row.on }, set: { model.perform(.setDnsFallback(on: $0)) })) {
+        Toggle(isOn: Binding(get: { row.on }, set: { model.perform(command($0)) })) {
             Text(row.label)
             Text(row.help)
         }
         .toggleStyle(.switch)
-        if let error = row.error {
-            ErrorLine(text: error)
-        }
     }
 }
 

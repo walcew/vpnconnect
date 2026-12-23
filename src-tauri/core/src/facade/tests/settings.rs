@@ -7,7 +7,7 @@ use crate::helper_installer::{AdminError, HelperStatus};
 use vpnconnect_fake_helper::{change_to, hang_up, refusal};
 
 fn dns(s: &Snapshot) -> (bool, Option<&str>) {
-    (s.settings.dns_fallback.on, s.settings.dns_fallback.error.as_deref())
+    (s.settings.dns_fallback.on, s.settings.general_error.as_deref())
 }
 
 fn set_dns(shell: &Shell, on: bool) -> Snapshot {
@@ -36,6 +36,41 @@ fn the_dns_fallback_is_written_at_once_and_keeps_what_the_cli_changed() {
     assert_eq!(stored(&shell), json!({"dns_fallback": false, "auto_reconnect": false, "helper_install_declined": true}));
     assert_eq!(dns(&set_dns(&shell, true)), (true, None));
     assert_eq!(stored(&shell)["dns_fallback"], true);
+}
+
+fn auto_reconnect(s: &Snapshot) -> bool {
+    s.settings.auto_reconnect.on
+}
+
+#[test]
+fn the_auto_reconnect_switch_is_written_at_once_and_follows_the_cli() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    let s = shell.next();
+    let row = &s.settings.auto_reconnect;
+    assert_eq!((row.label.as_str(), row.on), ("Reconnect automatically", true));
+    assert_eq!(
+        row.help,
+        "When the tunnel drops or the session expires, VPN Connect brings it back if it can do so without you. \
+         If that needs the browser, a code or a phone approval, it stays disconnected. Applies from the next connection."
+    );
+
+    // A gravação parte do arquivo atual, sem desfazer o que a CLI mudou.
+    set_file(&shell, r#"{"dns_fallback": false}"#);
+    shell.facade.perform(Command::SetAutoReconnect { on: false });
+    let s = shell.until("the switch off", |s| !auto_reconnect(s));
+    assert_eq!(stored(&shell), json!({"auto_reconnect": false, "dns_fallback": false, "helper_install_declined": false}));
+    assert_eq!(dns(&s), (false, None));
+
+    // É o valor gravado que vai no `connect`.
+    shell.press("Connect");
+    helper.wait_for("connect");
+    let sent = helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap();
+    assert_eq!(sent["auto_reconnect"], false);
+
+    // O que a CLI grava aparece quando a janela volta a ficar ativa.
+    set_file(&shell, r#"{"auto_reconnect": true}"#);
+    shell.facade.reload();
+    shell.until("the switch on", auto_reconnect);
 }
 
 #[test]
