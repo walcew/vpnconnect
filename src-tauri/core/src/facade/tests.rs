@@ -570,6 +570,19 @@ fn the_panel_shows_what_the_session_of_the_selected_profile_is_doing() {
     assert!(live.starts_with(&format!("{} · ", header(&s).subtitle)), "{live}");
 }
 
+/// A Sessão continua: o começo e a duração ficam, e a recusa vai abaixo deles.
+#[test]
+fn a_refused_disconnect_keeps_the_duration_of_the_session() {
+    let (shell, _helper) = with_refusing_helper(&[browser("alpha")], "alpha");
+    shell.until_title("Connected");
+    shell.press("Disconnect");
+    let s = shell.until("the refusal", |s| s.menu.state == "Couldn’t disconnect alpha");
+    let h = header(&s);
+    assert_eq!((h.title.as_str(), h.error.as_deref()), ("Connected", Some("Couldn’t disconnect: Not now")));
+    let live = time_text(h.subtitle_time.expect("no duration"));
+    assert!(live.starts_with(&format!("{} · ", h.subtitle)), "{live}");
+}
+
 #[test]
 fn the_time_of_the_session_counts_its_duration_and_never_goes_below_zero() {
     let now = chrono::Utc::now().timestamp();
@@ -1774,13 +1787,14 @@ fn a_session_the_helper_keeps_after_a_failed_disconnect_stays_on_screen_with_the
     shell.press("Disconnect");
     shell.until_title("Disconnecting…");
     let s = shell.until_title("Connected");
-    assert_eq!((header(&s).subtitle.as_str(), face(&s).2), ("Couldn’t disconnect: Not now", vec!["Disconnect"]));
+    let refused = Some("Couldn’t disconnect: Not now");
+    assert_eq!((header(&s).error.as_deref(), face(&s).2), (refused, vec!["Disconnect"]));
 
     // O estado repetido de um canal que reabre não apaga o motivo; a lista mudada mostra a releitura dele.
     write(&shell.dir, &[browser("alpha"), browser("mike")]);
     helper.drop_connections();
     let s = shell.next();
-    assert_eq!((s.profiles.len(), header(&s).subtitle.as_str()), (2, "Couldn’t disconnect: Not now"));
+    assert_eq!((s.profiles.len(), header(&s).error.as_deref()), (2, refused));
 }
 
 /// O `disconnected` de uma Sessão que o Helper perdeu, com o `cause` dele.

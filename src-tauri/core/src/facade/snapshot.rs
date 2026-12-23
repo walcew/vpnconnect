@@ -139,6 +139,8 @@ pub struct PanelHeader {
     pub subtitle: String,
     /// O subtítulo envelhece: ver [`TimeText`].
     pub subtitle_time: Option<TimeText>,
+    /// Por que o Disconnect da Sessão no ar não saiu: vai sob o subtítulo, que segue com a duração.
+    pub error: Option<String>,
     pub buttons: Vec<PanelButton>,
 }
 
@@ -499,7 +501,7 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
         Some(warning) => format!("{reason}\n{warning}"),
         None => reason,
     };
-    let mut subtitle_time = None;
+    let (mut subtitle_time, mut error) = (None, None);
     let status = session.status_of(&p.id);
     let buttons = header_buttons(p, status.as_ref(), blocked);
     let (tone, title, mut subtitle) = match status {
@@ -547,14 +549,19 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
         }
     };
     if let Some(e) = session.disconnect_error().filter(|e| e.asked_on == p.id) {
-        subtitle_time = None;
-        subtitle = if e.owner == p.id {
+        let refusal = if e.owner == p.id {
             format!("Couldn’t disconnect: {}", e.reason)
         } else {
             with_warning(format!("Couldn’t disconnect {}: {}", name_of(&e.owner).unwrap_or("the other Profile"), e.reason))
         };
+        // Com o começo e a duração no subtítulo (a Sessão deste Profile no ar), a recusa vai abaixo deles.
+        if subtitle_time.is_some() {
+            error = Some(refusal);
+        } else {
+            subtitle = refusal;
+        }
     }
-    PanelHeader { tone, title: title.into(), subtitle, subtitle_time, buttons }
+    PanelHeader { tone, title: title.into(), subtitle, subtitle_time, error, buttons }
 }
 
 /// A ação da Sessão que um Profile oferece, no painel e nos menus: conectar, desconectar, desistir do login

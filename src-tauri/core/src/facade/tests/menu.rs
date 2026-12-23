@@ -2,6 +2,7 @@
 
 use super::settings::{missing, open_on, outdated, until_helper, Mac};
 use super::*;
+use crate::models::FULL_TUNNEL_NOTICE;
 
 /// A linha de estado, o tom do ícone, os Profiles marcados e se o Disconnect vale.
 fn menu(s: &Snapshot) -> (&str, MenuIcon, Vec<&str>, bool) {
@@ -136,13 +137,36 @@ fn the_menu_keeps_how_the_last_session_ended_without_a_mark() {
 #[test]
 fn the_menu_says_the_ip_only_while_the_session_is_up() {
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
-    assert_eq!(shell.until_title("Connected").menu.detail.as_deref(), Some("IP address: 10.0.0.2"));
+    assert_eq!(shell.until_title("Connected").menu.details, ["IP address: 10.0.0.2"]);
     helper.emit(resuming("alpha"));
-    assert_eq!(shell.until_title("Reconnecting…").menu.detail, None);
+    assert_eq!(shell.until_title("Reconnecting…").menu.details, [""; 0]);
     helper.emit(connected("alpha"));
     shell.until_title("Connected");
     helper.emit(idle());
-    assert_eq!(shell.until_title("Not connected").menu.detail, None);
+    assert_eq!(shell.until_title("Not connected").menu.details, [""; 0]);
+}
+
+/// Com a Sessão no ar, uma recusa ou uma troca à espera não escondem o IP nem o full tunnel.
+#[test]
+fn the_menu_keeps_the_ip_and_the_full_tunnel_while_the_session_is_up() {
+    let mut full = connected("alpha");
+    full["full_tunnel"] = json!(true);
+    let (shell, _helper) = with_otp_profile(full.clone());
+    assert_eq!(shell.until_title("Connected").menu.details, ["IP address: 10.0.0.2"]);
+    click(&shell, "mike");
+    let s = shell.until("the request", |s| s.request.is_some());
+    assert_eq!(s.menu.details, ["IP address: 10.0.0.2", FULL_TUNNEL_NOTICE]);
+
+    let dir = home(&[browser("alpha")]);
+    let _helper = FakeHelper::start(&dir.join("helper.sock"), full, |r| match r["cmd"].as_str() {
+        Some("disconnect") => vec![refusal("Not now")],
+        _ => vec![current_state()],
+    });
+    let shell = Shell::open_in(dir);
+    shell.until_title("Connected");
+    shell.press("Disconnect");
+    let s = shell.until("the refusal", |s| s.menu.state == "Couldn’t disconnect alpha");
+    assert_eq!(s.menu.details, ["Not now", "IP address: 10.0.0.2", FULL_TUNNEL_NOTICE]);
 }
 
 #[test]
@@ -150,7 +174,7 @@ fn the_menu_says_why_a_connection_failed_on_one_short_line() {
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connecting("alpha"));
     shell.until_title("Connecting…");
     helper.emit(failed("Wrong password"));
-    assert_eq!(shell.until_title("Couldn’t connect").menu.detail.as_deref(), Some("Wrong password"));
+    assert_eq!(shell.until_title("Couldn’t connect").menu.details, ["Wrong password"]);
 
     // Longo e em várias linhas, o motivo do gateway vai encurtado; o painel o guarda inteiro.
     let long = "The gateway refused the sign-in:\r\n\taccount locked after too many attempts.\nContact the help desk at extension 4711.";
@@ -158,7 +182,7 @@ fn the_menu_says_why_a_connection_failed_on_one_short_line() {
     shell.until_title("Connecting…");
     helper.emit(failed(long));
     let s = shell.until_title("Couldn’t connect");
-    assert_eq!(s.menu.detail.as_deref(), Some("The gateway refused the sign-in: account… at extension 4711."));
+    assert_eq!(s.menu.details, ["The gateway refused the sign-in: account… at extension 4711."]);
     assert_eq!(header(&s).subtitle, long);
 }
 
@@ -168,25 +192,25 @@ fn the_menu_carries_the_reason_the_panel_shows_for_how_a_session_ended() {
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
     shell.until_title("Connected");
     helper.emit(json!({"state": "disconnected", "reason": "Tunnel dropped: write timed out", "cause": "tunnel-dropped"}));
-    assert_eq!(shell.until_title("Not connected").menu.detail.as_deref(), Some("Write timed out"));
+    assert_eq!(shell.until_title("Not connected").menu.details, ["Write timed out"]);
 
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
     shell.until_title("Connected");
     helper.emit(resuming("alpha"));
     shell.until_title("Reconnecting…");
     helper.emit(json!({"state": "disconnected", "reason": "Could not reconnect: no route", "cause": "tunnel-dropped"}));
-    assert_eq!(shell.until_title("Not connected").menu.detail.as_deref(), Some("Could not reconnect: no route"));
+    assert_eq!(shell.until_title("Not connected").menu.details, ["Could not reconnect: no route"]);
 
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
     shell.until_title("Connected");
     helper.emit(json!({"state": "disconnected", "reason": "Something else"}));
-    assert_eq!(shell.until_title("Not connected").menu.detail.as_deref(), Some("Something else"));
+    assert_eq!(shell.until_title("Not connected").menu.details, ["Something else"]);
 
     let (shell, _helper) = with_refusing_helper(&[browser("alpha"), browser("mike")], "alpha");
     shell.until_title("Connected");
     click(&shell, "mike");
     let s = shell.until("the refusal", |s| s.menu.state == "Couldn’t disconnect alpha");
-    assert!(s.menu.detail.as_deref().is_some_and(|d| d.starts_with("Not now")), "{:?}", s.menu.detail);
+    assert_eq!(s.menu.details, ["Not now", "IP address: 10.0.0.2"]);
 }
 
 #[test]
@@ -335,7 +359,7 @@ fn without_a_usable_helper_the_profiles_are_off_and_the_line_says_why() {
     let (shell, mac) = open_on(home(&[browser("alpha")]), missing());
     let s = shell.shown.borrow().clone().unwrap();
     assert_eq!((menu(&s), s.menu.profiles[0].enabled), (("The Helper isn’t installed", MenuIcon::Off, vec![], false), false));
-    assert_eq!(s.menu.detail, None);
+    assert_eq!(s.menu.details, [""; 0]);
     shell.facade.perform(Command::InstallHelper);
     assert_eq!(shell.next().menu.state, "Installing the Helper…");
     mac.answer(Ok(()), super::settings::running());

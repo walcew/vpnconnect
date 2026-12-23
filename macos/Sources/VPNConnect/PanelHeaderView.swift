@@ -42,6 +42,12 @@ struct PanelHeaderView: View {
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
+            if let error = header.error {
+                Text(error)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         // O `idealWidth` é a largura mínima para os botões ficarem ao lado.

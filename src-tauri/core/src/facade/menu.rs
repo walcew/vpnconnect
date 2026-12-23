@@ -6,7 +6,7 @@ use super::log_buffer::plain;
 use super::session::{Session, Status};
 use super::settings::Settings;
 use super::snapshot::{button, Command, PanelButton, NO_PROFILES, UNREADABLE};
-use crate::models::{AuthType, VpnProfile};
+use crate::models::{AuthType, VpnProfile, FULL_TUNNEL_NOTICE};
 
 /// Os textos dos menus do app que não esperam um snapshot: menu que nasce vazio não é criado.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -56,8 +56,9 @@ pub struct Menu {
     /// O ícone lido pelo leitor de tela.
     pub spoken_label: String,
     pub state: String,
-    /// Sob a linha de estado: o IP da Sessão no ar, ou o motivo que o painel mostra, encurtado.
-    pub detail: Option<String>,
+    /// Sob a linha de estado, um item cada: o motivo que o painel mostra, encurtado, o IP da Sessão no ar e,
+    /// se a linha não o diz, o full tunnel.
+    pub details: Vec<String>,
     pub profiles_title: String,
     pub profiles: Vec<MenuProfile>,
     /// Por que a lista está vazia.
@@ -94,10 +95,22 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
     let holder = session.holder();
     // Sem Sessão a mostrar, vale mais dizer por que os Profiles estão desligados.
     let blocked = settings.notice(None).map(|notice| notice.title).filter(|_| holder.is_none());
-    let (state, detail, says_full_tunnel) = blocked.map_or_else(|| state_line(list, session), |title| (title, None, false));
+    let (state, reason, says_full_tunnel) = blocked.map_or_else(|| state_line(list, session), |title| (title, None, false));
     let leaving = matches!(session.live(), Some((_, Status::Disconnecting))) && session.waiting().is_none();
-    let full_tunnel = matches!(session.live(), Some((_, Status::Connected(up))) if up.full_tunnel);
-    // A linha nem sempre é a da Sessão: numa troca, ou num Disconnect recusado, o rótulo diz à parte.
+    // Da Sessão no ar, e não da linha: numa recusa ou numa troca à espera, a linha fala de outra coisa.
+    let up = match session.live() {
+        Some((_, Status::Connected(up))) => Some(up),
+        _ => None,
+    };
+    let full_tunnel = up.as_ref().is_some_and(|up| up.full_tunnel);
+    let mut details: Vec<String> = reason.into_iter().collect();
+    if let Some(up) = up {
+        details.push(format!("IP address: {}", up.ip));
+        if up.full_tunnel && !says_full_tunnel {
+            details.push(FULL_TUNNEL_NOTICE.into());
+        }
+    }
+    // Sem o full tunnel na linha, o rótulo do leitor de tela o diz à parte.
     let spoken_label = if full_tunnel && !says_full_tunnel {
         format!("VPN Connect, full tunnel, {state}")
     } else {
@@ -114,7 +127,7 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
         },
         spoken_label,
         state,
-        detail,
+        details,
         profiles_title: "Profiles".into(),
         profiles: list
             .iter()
@@ -153,7 +166,7 @@ fn brief(reason: &str) -> String {
     cut(&words.join(" "), 60, 40, 19)
 }
 
-/// A linha de estado, o que vai sob ela (o IP ou o motivo) e se a linha já diz o full tunnel.
+/// A linha de estado, o motivo que o painel mostra e se a linha já diz o full tunnel.
 fn state_line(list: &[VpnProfile], session: &Session) -> (String, Option<String>, bool) {
     let name = |id: &str| list.iter().find(|p| p.id == id).map_or("another Profile".into(), |p| fitted(&p.name));
     if let Some(e) = session.disconnect_error() {
@@ -161,8 +174,7 @@ fn state_line(list: &[VpnProfile], session: &Session) -> (String, Option<String>
     }
     let Some((id, status)) = session.current().or(session.last()).and_then(|id| Some((id, session.status_of(id)?))) else { return ("Not connected".into(), None, false) };
     let name = name(id);
-    let detail = match &status {
-        Status::Connected(up) => Some(format!("IP address: {}", up.ip)),
+    let reason = match &status {
         Status::Failed(reason) | Status::Ended(reason) => Some(brief(reason)),
         Status::Dropped(_, why) | Status::Expired(_, why) => why.map(brief),
         _ => None,
@@ -182,5 +194,5 @@ fn state_line(list: &[VpnProfile], session: &Session) -> (String, Option<String>
         Status::Expired(at, _) => format!("The session with {name} expired · {at}"),
         Status::Ended(_) => format!("The session with {name} ended"),
     };
-    (line, detail, says_full_tunnel)
+    (line, reason, says_full_tunnel)
 }
