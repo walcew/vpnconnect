@@ -165,7 +165,7 @@ pub enum HelperCmd {
     Status,
     /// Install the Helper, or update it to this app's version
     #[command(long_about = "Install the Helper, or update it to this app's version, from the app bundle. \
-        Prints the status after the install. Refused with SESSION_ACTIVE while a session is up or signing in, \
+        A Helper other than the one the app was built with is refused, and the installed one stays. Prints the status after the install. Refused with SESSION_ACTIVE while a session is up or signing in, \
         because replacing the Helper ends it: run `vpnconnect disconnect` first. A Helper that does not answer \
         does not block it.")]
     Install,

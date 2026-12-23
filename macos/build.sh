@@ -27,7 +27,15 @@ export CARGO_TARGET_DIR
 built="$CARGO_TARGET_DIR/$target/$config"
 
 cargo build --locked --manifest-path "$manifest" --profile "$profile" --target "$target" -p vpnconnect-helper
-cargo rustc --locked --manifest-path "$manifest" --profile "$profile" --target "$target" -p vpnconnect-core --lib --crate-type staticlib
+# O core leva o hash do Helper já assinado, que o instalador confere: a assinatura muda o arquivo, então ela
+# vem antes, e o app recebe esta mesma cópia.
+helper=.build/helper/vpnconnect-helper
+mkdir -p .build/helper
+cp "$built/vpnconnect-helper" "$helper"
+codesign --force --sign - "$helper"
+helper_sha256="$(shasum -a 256 < "$helper")"
+VPNCONNECT_HELPER_SHA256="${helper_sha256%% *}" \
+  cargo rustc --locked --manifest-path "$manifest" --profile "$profile" --target "$target" -p vpnconnect-core --lib --crate-type staticlib
 lib="$built/libvpnconnect_core.a"
 
 # Os bindings saem dos metadados da própria biblioteca e não são versionados.
@@ -53,13 +61,12 @@ app="$out/VPN Connect.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/VPNConnect" "$app/Contents/MacOS/vpnconnect"
-cp "$built/vpnconnect-helper" icon.icns "$app/Contents/Resources/"
+cp "$helper" icon.icns "$app/Contents/Resources/"
 version="$(cargo pkgid --manifest-path "$manifest" -p vpnconnect-core)"
 version="${version##*[#@]}"
 cp Info.plist "$app/Contents/"
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -insert CFBundleVersion -string "$version" "$app/Contents/Info.plist"
-codesign --force --sign - "$app/Contents/Resources/vpnconnect-helper"
 codesign --force --sign - "$app"
 echo "$(pwd)/$app"
 [ "$config" = release ] || exit 0
