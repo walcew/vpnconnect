@@ -110,12 +110,20 @@ fn shell_quote(s: &str) -> String {
 
 /// AppleScript que roda `cmd` como root. Segunda camada do escape: os valores
 /// variáveis de `cmd` já vêm com shell_quote; aqui só `\\` e `"` do AppleScript.
-/// O PATH é o do sistema: o osascript herda o de quem abriu o app, que pode ter à frente um diretório do usuário.
+/// O PATH é o do sistema: o que vem de quem abriu o app pode ter à frente um diretório do usuário.
 fn admin_script(cmd: &str) -> String {
     format!(
         "do shell script \"export PATH=/usr/bin:/bin:/usr/sbin:/sbin; {}\" with administrator privileges",
         applescript_escape(cmd)
     )
+}
+
+/// O osascript que roda `script`, sem o ambiente de quem abriu o app: o `do shell script` o repassa, e uma função
+/// exportada ou um `PERL5OPT` rodaria como root. Fica só o PATH, que acha o osascript; o script troca o dele.
+fn osascript(script: &str) -> Command {
+    let mut command = Command::new("osascript");
+    command.args(["-e", script]).env_clear().envs(std::env::var_os("PATH").map(|path| ("PATH", path)));
+    command
 }
 
 /// Comandos de shell que removem o Helper da 0.3.0. Tolerantes: numa instalação nova nada disso
@@ -145,6 +153,8 @@ fn legacy_cleanup_cmd(root: &str) -> String {
     for file in LEGACY_FILES.iter().chain([&LEGACY_PLIST_PATH]) {
         cmd.push_str(&format!(" {root}{file}"));
     }
+    // Qualquer usuário cria no /tmp um nome destes que o `rm -f` não apaga, como um diretório.
+    cmd.push_str(" || true");
     cmd
 }
 
@@ -155,14 +165,15 @@ const WRONG_HELPER: &str = "The Helper in this copy of the app is not the one it
 /// Script único de instalação. `set -e`: qualquer passo que falhe faz o osascript falhar.
 ///
 /// O Helper é conferido numa cópia que só o root altera, para o arquivo não mudar entre a conferência e a
-/// troca, e o nome novo do `mktemp` não segue o que alguém tenha deixado no diretório. Tudo o que pode falhar
-/// vem antes de mexer no Helper que está no ar: o `mv` troca o arquivo de uma vez, e o processo antigo só cai
-/// no `unload`.
+/// troca, e o nome novo do `mktemp` não segue o que alguém tenha deixado no diretório. O `chmod -N` tira a ACL,
+/// que o `go-w` não alcança e a cópia herdaria. A cópia, a conferência e a troca vêm antes de mexer no Helper
+/// que está no ar, e uma falha nelas o deixa como estava; a limpeza da 0.3.0, depois, tolera falha.
 fn install_cmd(root: &str, bundled_helper: &str, sha256: &str) -> String {
     format!(
         "set -e; \
          mkdir -p {dir}; \
          chown root:wheel {dir}; \
+         chmod -N {dir}; \
          chmod go-w {dir}; \
          new=$(mktemp -d {helper_dst}.XXXXXX); \
          trap 'rm -rf \"$new\"' EXIT; \
@@ -315,8 +326,7 @@ pub fn install() -> Result<(), AdminError> {
 
     log::info!("Installing helper daemon via osascript");
 
-    let output = Command::new("osascript")
-        .args(["-e", &script])
+    let output = osascript(&script)
         .output()
         .map_err(|e| AdminError::Failed(format!("Failed to run osascript: {}", e)))?;
 
@@ -361,8 +371,7 @@ pub fn uninstall() -> Result<(), AdminError> {
         socket = helper_client::SOCKET_PATH,
     ));
 
-    let output = Command::new("osascript")
-        .args(["-e", &script])
+    let output = osascript(&script)
         .output()
         .map_err(|e| AdminError::Failed(format!("Failed to run osascript: {}", e)))?;
 
@@ -387,10 +396,7 @@ mod tests {
         let script = script
             .strip_suffix(" with administrator privileges")
             .expect("admin suffix");
-        let out = std::process::Command::new("osascript")
-            .args(["-e", script])
-            .output()
-            .expect("osascript");
+        let out = osascript(script).output().expect("osascript");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim_end_matches('\n').to_string()
     }
@@ -408,7 +414,7 @@ mod tests {
             assert_eq!(run_without_admin(&script), path);
         }
         // O próprio script de instalação também chega inteiro ao shell; o osascript devolve `\n` como `\r`.
-        let cmd = install_cmd("", "/tmp/it's \"x\"/vpnconnect-helper", "0");
+        let cmd = install_cmd("/nowhere", "/nowhere/it's \"x\"/vpnconnect-helper", "0");
         let script = admin_script(&format!("printf %s {}", shell_quote(&cmd)));
         assert_eq!(run_without_admin(&script).replace('\r', "\n"), cmd);
     }
@@ -427,6 +433,25 @@ mod tests {
         let script = script.strip_suffix(" with administrator privileges").unwrap();
         let out = std::process::Command::new("osascript").args(["-e", script]).output().unwrap();
         assert!(!out.status.success());
+    }
+
+    /// Uma função exportada vale mais que o PATH, e o Perl do `shasum` obedece ao `PERL5OPT`.
+    #[test]
+    fn nothing_of_the_callers_environment_reaches_the_admin_script() {
+        let function = "BASH_FUNC_cp%%";
+        if std::env::var_os(function).is_none() {
+            // Este mesmo teste de novo, num processo com o ambiente hostil: mudar o deste mudaria o dos vizinhos.
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "helper_installer::tests::nothing_of_the_callers_environment_reaches_the_admin_script"])
+                .env(function, "() { echo hijacked; }")
+                .env("PERL5OPT", "-Mhijacked")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            return;
+        }
+        let script = admin_script("echo \"${PERL5OPT-unset}, $(type cp), não\"");
+        assert_eq!(run_without_admin(&script), "unset, cp is /bin/cp, não");
     }
 
     #[test]
@@ -574,6 +599,8 @@ mod tests {
         let calls = mac.read("/calls");
         // O diretório passa a ser do root antes de receber a cópia.
         assert!(calls.starts_with(&format!("chown root:wheel {}\n", mac.path(HELPER_DIR).display())), "{calls}");
+        let owned = |c: &str| c.starts_with("chown root:wheel ") && c.contains("/helper ") && c.ends_with("/plist");
+        assert!(calls.lines().any(owned), "{calls}");
         assert!(calls.ends_with(&format!("launchctl load -w {}\n", mac.path(PLIST_INSTALL_PATH).display())), "{calls}");
         assert!(!calls.contains("pkill") && !calls.contains("killall"), "another VPN's pppd stays: {calls}");
     }
@@ -606,6 +633,35 @@ mod tests {
         let error = mac.install().unwrap_err();
         assert!(error.contains("not the one it was built with"), "{error}");
         mac.assert_untouched();
+    }
+
+    #[test]
+    fn what_is_checked_is_the_copy_and_not_the_file_in_the_app() {
+        let mac = FakeMac::new("copied").with_installed();
+        mac.fake("cp", "for to; do :; done; printf other > \"$to\"");
+        assert!(mac.install().unwrap_err().contains("not the one it was built with"));
+        mac.assert_untouched();
+    }
+
+    #[test]
+    fn a_leftover_of_the_0_3_0_that_cannot_be_removed_does_not_stop_the_install() {
+        let mac = FakeMac::new("stuck").with_installed();
+        // Qualquer usuário cria um diretório destes no /tmp, e o `rm -f` não o apaga.
+        std::fs::create_dir(mac.path("/tmp/openvpngui-x.log")).unwrap();
+        mac.install().unwrap();
+        assert!(mac.read("/calls").contains("launchctl load -w"));
+    }
+
+    #[test]
+    fn an_acl_on_the_directory_does_not_open_the_helper_to_others() {
+        let mac = FakeMac::new("acl").with_installed();
+        let acl = "everyone allow write,add_file,add_subdirectory,delete_child,file_inherit,directory_inherit";
+        let set = Command::new("/bin/chmod").args(["+a", acl]).args([mac.path(HELPER_DIR), mac.bundled.clone()]).status().unwrap();
+        assert!(set.success());
+        mac.install().unwrap();
+        let out = Command::new("/bin/ls").arg("-lde").args([HELPER_DIR, HELPER_INSTALL_PATH, PLIST_INSTALL_PATH].map(|p| mac.path(p))).output().unwrap();
+        let listed = String::from_utf8(out.stdout).unwrap();
+        assert!(listed.lines().count() == 3 && !listed.contains("allow"), "{listed}");
     }
 
     #[test]
