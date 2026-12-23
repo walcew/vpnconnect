@@ -36,6 +36,8 @@ struct ProfileSheet: View {
         @Published var draft: ProfileDraft
         @Published var password = ""
         @Published var advanced: Bool
+        /// Por que o digest do campo não entrou.
+        @Published var certificateError: String?
         /// O último campo com o foco, que se perde enquanto a sheet espera o Keychain.
         var lastFocused: Field?
 
@@ -45,7 +47,10 @@ struct ProfileSheet: View {
         }
     }
 
-    private enum Field { case name, host, port, username, password, loginOption, dnsDomains, networks }
+    private enum Field { case name, host, port, username, password, loginOption, dnsDomains, networks, certificate }
+
+    /// O campo de um certificado novo, com o botão e o motivo.
+    private static let certificateEntry = "certificateEntry"
 
     /// Cabe a forma de login mais comprida ao lado do rótulo mais comprido.
     private static let width: CGFloat = 510
@@ -81,6 +86,13 @@ struct ProfileSheet: View {
                     // O Tab leva o foco a um campo fora da vista sem rolar até ele.
                     scroll.scrollTo(field)
                 }
+                // O campo cresce com o texto colado, desce a cada certificado, e o motivo nasce abaixo dele.
+                .onChange(of: typed.draft.certificate) { _ in
+                    typed.certificateError = nil
+                    scroll.scrollTo(Self.certificateEntry)
+                }
+                .onChange(of: typed.draft.addedCerts) { _ in scroll.scrollTo(Self.certificateEntry) }
+                .onChange(of: typed.certificateError) { _ in scroll.scrollTo(Self.certificateEntry) }
             }
             // Durante um Save ou uma exclusão, os campos não mudam.
             .disabled(editor.busy)
@@ -109,7 +121,9 @@ struct ProfileSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(!editor.canCancel)
                 Button(editor.save) { onSave(typed.draft, typed.password) }
-                    .keyboardShortcut(.defaultAction)
+                    // No campo do certificado, o Return é do Add. No macOS 27 o campo de várias linhas já o
+                    // segura; isto garante o mesmo nos anteriores.
+                    .keyboardShortcut(focused == .certificate ? nil : .defaultAction)
                     .disabled(editor.busy)
             }
             .padding(.horizontal, 20)
@@ -192,13 +206,13 @@ struct ProfileSheet: View {
     }
 
     private func certificates(_ form: ProfileForm) -> some View {
-        let kept = editor.certificates.filter { !typed.draft.removedCerts.contains($0.digest) }
+        let listed = draftCertificates(draft: typed.draft, saved: editor.certificates)
         return LabeledContent(form.certificatesLabel) {
             VStack(alignment: .leading, spacing: 6) {
-                if kept.isEmpty {
+                if listed.isEmpty {
                     Text(form.noCertificates).foregroundStyle(.secondary)
                 }
-                ForEach(kept, id: \.digest) { cert in
+                ForEach(listed, id: \.digest) { cert in
                     HStack(spacing: 8) {
                         Text(cert.short)
                             .font(.callout.monospaced())
@@ -206,7 +220,7 @@ struct ProfileSheet: View {
                             .help(cert.fingerprint)
                         Spacer(minLength: 0)
                         Button {
-                            typed.draft.removedCerts.append(cert.digest)
+                            typed.draft = removeCertificate(draft: typed.draft, saved: editor.certificates, digest: cert.digest)
                         } label: {
                             Image(systemName: "minus.circle")
                         }
@@ -215,8 +229,33 @@ struct ProfileSheet: View {
                         .accessibilityLabel("\(form.removeCertificate) \(cert.short)")
                     }
                 }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        // Quatro linhas, como a impressão digital é mostrada: o digest inteiro fica à vista.
+                        text(form.certificate, $typed.draft.certificate, .certificate, lines: 4)
+                            .labelsHidden()
+                            .font(.callout.monospaced())
+                            .onSubmit(addTyped)
+                        Button(form.addCertificate, action: addTyped)
+                            .disabled(typed.draft.certificate.isEmpty)
+                            .accessibilityLabel("\(form.addCertificate) \(form.certificate.label)")
+                    }
+                    if let error = typed.certificateError {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .id(Self.certificateEntry)
             }
         }
+    }
+
+    private func addTyped() {
+        let add = addCertificate(draft: typed.draft)
+        typed.draft = add.draft
+        typed.certificateError = add.error
+        announce(add.error)
     }
 
     /// Com mais de uma linha, um valor comprido quebra em vez de sumir pela borda.
