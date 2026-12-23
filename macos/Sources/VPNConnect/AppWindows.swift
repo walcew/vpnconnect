@@ -9,6 +9,9 @@ enum AppWindows {
     /// A principal, para a frente. Só na thread principal, como tudo aqui.
     static func showMain() { show(MainView.id) }
 
+    /// O app à frente, sem mexer nas janelas.
+    static func activate() { present {} }
+
     static func show(_ id: String) {
         present {
             open?(id: id)

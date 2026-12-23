@@ -11,6 +11,8 @@ struct ProfileSheet: View {
     let onAskDelete: () -> Void
     let onCancelDelete: () -> Void
     let onDelete: () -> Void
+    /// Como ler o que está digitado, para a pergunta do Quit; `nil` quando a sheet sai.
+    let onTyped: ((() -> (draft: ProfileDraft, password: String))?) -> Void
     @StateObject private var typed: Typed
     @FocusState private var focused: Field?
 
@@ -20,7 +22,8 @@ struct ProfileSheet: View {
         onCancel: @escaping () -> Void,
         onAskDelete: @escaping () -> Void,
         onCancelDelete: @escaping () -> Void,
-        onDelete: @escaping () -> Void
+        onDelete: @escaping () -> Void,
+        onTyped: @escaping ((() -> (draft: ProfileDraft, password: String))?) -> Void
     ) {
         self.editor = editor
         self.onSave = onSave
@@ -28,6 +31,7 @@ struct ProfileSheet: View {
         self.onAskDelete = onAskDelete
         self.onCancelDelete = onCancelDelete
         self.onDelete = onDelete
+        self.onTyped = onTyped
         _typed = StateObject(wrappedValue: Typed(editor))
     }
 
@@ -134,7 +138,11 @@ struct ProfileSheet: View {
         // Fora do Rust, a sheet não se fecha: só o Cancel a fecha sem gravar.
         .interactiveDismissDisabled()
         .background(ConfirmationAlert(confirmation: editor.deleteConfirmation, onCancel: onCancelDelete, onConfirm: onDelete))
-        .onAppear { focused = editor.focusNetworks ? .networks : .name }
+        .onAppear {
+            focused = editor.focusNetworks ? .networks : .name
+            onTyped { [typed] in (typed.draft, typed.password) }
+        }
+        .onDisappear { onTyped(nil) }
         // O valor vem do parâmetro: aqui, `editor` ainda é o de antes.
         .onChange(of: editor.error) { error in
             guard let error else { return }

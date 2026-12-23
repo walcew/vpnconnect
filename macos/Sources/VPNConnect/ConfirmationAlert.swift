@@ -2,6 +2,27 @@ import AppKit
 import SwiftUI
 import VPNConnectCore
 
+extension NSAlert {
+    /// O primeiro botão é o `cancel`, com o Return e o Esc; o segundo, o que apaga.
+    convenience init(_ confirmation: Confirmation) {
+        self.init()
+        messageText = confirmation.title
+        informativeText = confirmation.message
+        let cancel = addButton(withTitle: confirmation.cancel)
+        addButton(withTitle: confirmation.confirm).hasDestructiveAction = true
+        // Um botão só tem um atalho, e o Cancel precisa do Return e do Esc: o Esc vai num invisível.
+        cancel.keyEquivalent = "\r"
+        let escape = NSButton(frame: .zero)
+        escape.keyEquivalent = "\u{1b}"
+        escape.target = cancel
+        escape.action = #selector(NSButton.performClick(_:))
+        escape.refusesFirstResponder = true
+        escape.isTransparent = true
+        escape.cell?.setAccessibilityElement(false)
+        accessoryView = escape
+    }
+}
+
 /// O alerta do sistema sobre a janela desta view, enquanto o Rust tiver algo a confirmar. É o `NSAlert`
 /// porque o `.alert` do SwiftUI, com um botão destrutivo, não dá ao Cancel o Return e o Esc juntos.
 struct ConfirmationAlert: NSViewRepresentable {
@@ -59,24 +80,12 @@ struct ConfirmationAlert: NSViewRepresentable {
             return
         }
         guard !coordinator.answered, let window = view.window else { return }
-        let alert = NSAlert()
-        alert.messageText = confirmation.title
-        alert.informativeText = confirmation.message
-        let cancel = alert.addButton(withTitle: confirmation.cancel)
-        alert.addButton(withTitle: confirmation.confirm).hasDestructiveAction = true
-        // Um botão só tem um atalho, e o Cancel precisa do Return e do Esc: o Esc vai num invisível.
-        cancel.keyEquivalent = "\r"
-        let escape = NSButton(frame: .zero)
-        escape.keyEquivalent = "\u{1b}"
-        escape.target = cancel
-        escape.action = #selector(NSButton.performClick(_:))
-        escape.refusesFirstResponder = true
-        escape.isTransparent = true
-        escape.cell?.setAccessibilityElement(false)
-        alert.accessoryView = escape
+        let alert = NSAlert(confirmation)
         coordinator.alert = alert
         alert.beginSheetModal(for: window) { response in
-            guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
+            // Fechado por `dismiss`, `alert` já é `nil`. Senão foi a pessoa, ou o AppKit num Quit, que o desfaz
+            // sem botão nenhum: vale o `cancel`, para o Rust não ficar com uma confirmação que sumiu.
+            guard coordinator.alert != nil else { return }
             coordinator.alert = nil
             coordinator.answered = true
             response == .alertSecondButtonReturn ? onConfirm() : onCancel()

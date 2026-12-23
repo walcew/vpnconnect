@@ -15,6 +15,8 @@ final class AppModel: ObservableObject {
     let throughput = ThroughputModel()
     let log = LogModel()
     let sidebar = SidebarModel()
+    /// O que está digitado na sheet de Profile, enquanto ela está no ar.
+    var typedProfile: (() -> (draft: ProfileDraft, password: String))?
     private var facade: Facade?
 
     init() {
