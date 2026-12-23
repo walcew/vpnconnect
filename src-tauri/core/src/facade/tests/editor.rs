@@ -16,6 +16,8 @@ fn blank() -> ProfileDraft {
         dns_domains: "".into(),
         networks: "".into(),
         removed_certs: vec![],
+        added_certs: vec![],
+        certificate: "".into(),
         auto_trust: false,
     }
 }
@@ -361,6 +363,114 @@ fn a_removed_certificate_leaves_the_file_only_on_save() {
     shell.facade.close_editor(editor.id);
     assert_eq!(shell.next().editor, None);
     assert_eq!(shell.saved(), [alpha]);
+}
+
+const NOT_A_DIGEST: &str = "The digest must be a sha256: 64 hex characters (':' separators allowed)";
+
+/// O rascunho com `certificate` no campo.
+fn typing(draft: ProfileDraft, certificate: &str) -> ProfileDraft {
+    ProfileDraft { certificate: certificate.into(), ..draft }
+}
+
+fn added(draft: ProfileDraft, certificate: &str) -> ProfileDraft {
+    let add = add_certificate(typing(draft, certificate));
+    assert_eq!(add.error, None);
+    add.draft
+}
+
+fn listed(draft: &ProfileDraft, saved: &[TrustedCertificate]) -> Vec<String> {
+    draft_certificates(draft.clone(), saved.to_vec()).into_iter().map(|c| c.digest).collect()
+}
+
+#[test]
+fn a_typed_digest_joins_the_sheet_in_any_spelling_and_only_once() {
+    let colons = ["9F"; 32].join(":");
+    let wrapped = [["9F"; 8].join(":").as_str(); 4].join(":\n");
+    for typed in [digest("9f"), format!("  {}  ", digest("9F")), colons, wrapped] {
+        let draft = added(blank(), &typed);
+        assert_eq!((draft.certificate.as_str(), &draft.added_certs), ("", &vec![digest("9f")]), "{typed:?}");
+    }
+    let once = added(blank(), &digest("9f"));
+    assert_eq!(added(once.clone(), &digest("9F")), once);
+    let shown = draft_certificates(once, vec![]);
+    assert_eq!((shown[0].digest.clone(), shown[0].short.as_str()), (digest("9f"), "9F:9F:9F:9F:9F:9F:9F:9F … 9F:9F:9F:9F"));
+}
+
+#[test]
+fn a_digest_that_is_not_a_sha256_stays_in_the_field_with_the_reason() {
+    for bad in ["abc", &"z".repeat(64), &"a".repeat(63), &"a".repeat(65)] {
+        let draft = typing(blank(), bad);
+        let add = add_certificate(draft.clone());
+        assert_eq!((add.error.as_deref(), add.draft), (Some(NOT_A_DIGEST), draft));
+    }
+    // Um campo vazio não é um erro.
+    for empty in ["", "  "] {
+        assert_eq!(add_certificate(typing(blank(), empty)).error, None);
+    }
+}
+
+#[test]
+fn an_added_certificate_reaches_the_file_on_save_when_creating_and_when_editing() {
+    let shell = Shell::open(&[]);
+    shell.next();
+    let editor = shell.create();
+    let draft = added(acme(), &digest("AA"));
+    assert_eq!(shell.saved(), []);
+    assert_eq!(shell.save(&editor, draft).editor, None);
+    let created = shell.saved().remove(0);
+    assert_eq!(created.trusted_certs, [digest("aa")]);
+
+    let editor = shell.edit(&created.id);
+    let draft = added(added(editor.draft.clone(), &digest("bb")), &digest("cc"));
+    // A CLI confia em um deles e em outro com a sheet aberta.
+    let by_cli = VpnProfile { trusted_certs: vec![digest("aa"), digest("dd"), digest("cc")], ..created };
+    write(&shell.dir, std::slice::from_ref(&by_cli));
+    assert_eq!(shell.save(&editor, draft).editor, None);
+    let trusted_certs = vec![digest("aa"), digest("dd"), digest("cc"), digest("bb")];
+    assert_eq!(shell.saved(), [VpnProfile { trusted_certs, ..by_cli }]);
+}
+
+#[test]
+fn a_certificate_can_be_removed_from_the_sheet_before_saving() {
+    let alpha = VpnProfile { trusted_certs: vec![digest("9f")], ..profile("alpha") };
+    let shell = Shell::open(&[alpha.clone()]);
+    shell.next();
+    let editor = shell.edit("alpha");
+    let saved = editor.certificates.clone();
+    let remove = |draft, byte: &str| remove_certificate(draft, saved.clone(), digest(byte));
+
+    // Um salvo, tirado e digitado de novo, volta ao seu lugar.
+    let draft = added(remove(editor.draft.clone(), "9f"), &digest("9f"));
+    assert_eq!(listed(&draft, &saved), [digest("9f")]);
+    // Um adicionado sai sem deixar rastro: a CLI confia nele com a sheet aberta, e o Save o mantém.
+    let draft = remove(added(draft, &digest("aa")), "aa");
+    assert_eq!(listed(&draft, &saved), [digest("9f")]);
+    let by_cli = VpnProfile { trusted_certs: vec![digest("9f"), digest("aa")], ..alpha };
+    write(&shell.dir, std::slice::from_ref(&by_cli));
+    assert_eq!(shell.save(&editor, draft).editor, None);
+    assert_eq!(shell.saved(), [by_cli]);
+
+    // Um salvo, digitado e depois tirado, sai do arquivo.
+    let editor = shell.edit("alpha");
+    let saved = editor.certificates.clone();
+    let draft = remove_certificate(added(editor.draft.clone(), &digest("9f")), saved.clone(), digest("9f"));
+    assert_eq!(listed(&draft, &saved), [digest("aa")]);
+    assert_eq!(shell.save(&editor, draft).editor, None);
+    assert_eq!(shell.saved()[0].trusted_certs, [digest("aa")]);
+}
+
+#[test]
+fn what_was_left_in_the_certificate_field_is_saved_or_stops_the_save() {
+    let shell = Shell::open(&[]);
+    shell.next();
+    let editor = shell.create();
+    let s = shell.save(&editor, typing(acme(), "abc"));
+    assert_eq!((error(&s), shell.saved()), (NOT_A_DIGEST, vec![]));
+
+    // Tirado e digitado de novo sem Add também vale.
+    let draft = ProfileDraft { removed_certs: vec![digest("aa")], ..typing(acme(), &digest("AA")) };
+    assert_eq!(shell.save(&editor, draft).editor, None);
+    assert_eq!(shell.saved()[0].trusted_certs, [digest("aa")]);
 }
 
 #[test]

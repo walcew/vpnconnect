@@ -2,7 +2,7 @@
 //! o arquivo.
 
 use crate::models::{AuthType, Engine, VpnProfile};
-use crate::profile_store::ProfileStore;
+use crate::profile_store::{normalize_cert_digest, ProfileStore};
 
 use super::snapshot::{browser_label, engine_label, fingerprint};
 
@@ -24,6 +24,10 @@ pub struct ProfileDraft {
     pub networks: String,
     /// Os digests confiados que a pessoa tirou.
     pub removed_certs: Vec<String>,
+    /// Os digests que a pessoa adicionou, já normalizados.
+    pub added_certs: Vec<String>,
+    /// O que está no campo de um certificado novo.
+    pub certificate: String,
     pub auto_trust: bool,
 }
 
@@ -41,6 +45,8 @@ impl ProfileDraft {
             dns_domains: p.dns_match_domains.join(", "),
             networks: p.tunnel_routes.join(", "),
             removed_certs: Vec::new(),
+            added_certs: Vec::new(),
+            certificate: String::new(),
             auto_trust: p.ignore_cert_errors,
         }
     }
@@ -61,6 +67,52 @@ pub fn change_engine(draft: ProfileDraft, engine: Engine) -> ProfileDraft {
         auth_type: engine.default_auth_type(),
         ..draft
     }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AddedCertificate {
+    pub draft: ProfileDraft,
+    /// Por que o que está no campo não entrou.
+    pub error: Option<String>,
+}
+
+/// Passa o que está no campo para os certificados do rascunho. Nada vai ao arquivo antes do Save.
+#[uniffi::export]
+pub fn add_certificate(mut draft: ProfileDraft) -> AddedCertificate {
+    if draft.certificate.trim().is_empty() {
+        return AddedCertificate { draft, error: None };
+    }
+    match normalize_cert_digest(&draft.certificate) {
+        Err(error) => AddedCertificate { draft, error: Some(error) },
+        Ok(digest) => {
+            draft.certificate.clear();
+            draft.removed_certs.retain(|d| *d != digest);
+            if !draft.added_certs.contains(&digest) {
+                draft.added_certs.push(digest);
+            }
+            AddedCertificate { draft, error: None }
+        }
+    }
+}
+
+/// Os certificados que a sheet lista: os confiados no Profile (`saved`) e os adicionados, menos os
+/// tirados.
+#[uniffi::export]
+pub fn draft_certificates(draft: ProfileDraft, saved: Vec<TrustedCertificate>) -> Vec<TrustedCertificate> {
+    let new = draft.added_certs.iter().filter(|d| saved.iter().all(|c| c.digest != **d));
+    let new: Vec<_> = new.map(|d| TrustedCertificate::of(d)).collect();
+    saved.into_iter().filter(|c| !draft.removed_certs.contains(&c.digest)).chain(new).collect()
+}
+
+/// Tira um certificado da lista. Só um já confiado no Profile (`saved`) entra no que o Save apaga: um
+/// apenas adicionado pode ser confiado pela CLI com a sheet aberta, e continua lá.
+#[uniffi::export]
+pub fn remove_certificate(mut draft: ProfileDraft, saved: Vec<TrustedCertificate>, digest: String) -> ProfileDraft {
+    draft.added_certs.retain(|d| *d != digest);
+    if saved.iter().any(|c| c.digest == digest) {
+        draft.removed_certs.push(digest);
+    }
+    draft
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -110,6 +162,9 @@ pub struct ProfileForm {
     pub certificates_label: String,
     pub no_certificates: String,
     pub remove_certificate: String,
+    /// O campo de um certificado novo.
+    pub certificate: FormField,
+    pub add_certificate: String,
     pub auto_trust: FormField,
 }
 
@@ -176,6 +231,8 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
         certificates_label: "Certificates".into(),
         no_certificates: "No trusted certificates".into(),
         remove_certificate: "Remove".into(),
+        certificate: field("SHA-256 digest", "SHA-256 digest (64 hex characters)", None),
+        add_certificate: "Add".into(),
         auto_trust: field(
             "Auto-trust",
             "",
@@ -364,6 +421,14 @@ impl Editor {
             p.auth_type = draft.auth_type.clone();
         }
         p.trusted_certs.retain(|digest| !draft.removed_certs.contains(digest));
+        // O que ficou no campo sem Add também vale, como o que está nos outros campos.
+        let left = Some(&draft.certificate).filter(|c| !c.trim().is_empty());
+        for input in draft.added_certs.iter().chain(left) {
+            let digest = normalize_cert_digest(input)?;
+            if !p.trusted_certs.contains(&digest) {
+                p.trusted_certs.push(digest);
+            }
+        }
         // Um nome repetido de antes não impede de mudar o resto.
         if p.name != old_name && store.name_taken(&p)? {
             return Err(format!("Another Profile is already named “{}”.", p.name));
