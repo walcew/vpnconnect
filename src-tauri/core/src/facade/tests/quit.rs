@@ -4,6 +4,146 @@ use super::editor::{acme, asked_to_delete, asked_to_save, asking_to_delete, dele
 use super::settings::{missing, open_on};
 use super::*;
 
+/// A pergunta antes de sair, com o que está digitado na sheet.
+fn asked(editor: &ProfileEditor, draft: &ProfileDraft, password: &str) -> Option<Confirmation> {
+    quit_confirmation(editor.clone(), draft.clone(), password.into())
+}
+
+#[test]
+fn quitting_with_a_change_in_the_sheet_asks_first() {
+    let shell = Shell::open(&[profile("alpha")]);
+    shell.next();
+    let editor = shell.edit("alpha");
+    assert_eq!(asked(&editor, &editor.draft, ""), None);
+    let renamed = ProfileDraft { name: "Acme".into(), ..editor.draft.clone() };
+    let question = Confirmation {
+        title: "Quit without saving this Profile?".into(),
+        message: "Your changes to it are lost. You can’t undo this.".into(),
+        cancel: "Keep Editing".into(),
+        confirm: "Discard and Quit".into(),
+    };
+    assert_eq!(asked(&editor, &renamed, ""), Some(question));
+    shell.facade.close_editor(editor.id);
+    shell.until("the sheet to close", |s| s.editor.is_none());
+
+    // Na criação, a sheet como abriu não tem nada a perder.
+    let editor = shell.create();
+    assert_eq!(asked(&editor, &editor.draft, ""), None);
+    assert!(asked(&editor, &acme(), "").is_some());
+}
+
+#[test]
+fn quitting_does_not_ask_about_text_that_the_save_would_write_the_same() {
+    let alpha = VpnProfile {
+        realm: Some("staff".into()),
+        dns_match_domains: vec!["corp.example".into(), "lab.example".into()],
+        tunnel_routes: vec!["10.0.0.0/8".into(), "192.0.2.7/32".into()],
+        ..profile("alpha")
+    };
+    let shell = Shell::open(&[alpha]);
+    shell.next();
+    let editor = shell.edit("alpha");
+    let spaced = ProfileDraft {
+        name: " alpha ".into(),
+        host: "alpha.example ".into(),
+        // Sem porta, vale a do Engine, que é a salva.
+        port: "  ".into(),
+        username: "   ".into(),
+        login_option: " staff".into(),
+        dns_domains: "*.Corp.example\nlab.example, ".into(),
+        networks: "10.1.2.3/8 192.0.2.7".into(),
+        certificate: " \n".into(),
+        ..editor.draft.clone()
+    };
+    assert_eq!(asked(&editor, &spaced, ""), None);
+    // O que o Save recusaria é uma alteração: há texto a perder.
+    let refused = [
+        ProfileDraft { name: "  ".into(), ..editor.draft.clone() },
+        ProfileDraft { port: "https".into(), ..editor.draft.clone() },
+        ProfileDraft { dns_domains: "corp_bad".into(), ..editor.draft.clone() },
+        ProfileDraft { networks: "lan".into(), ..editor.draft.clone() },
+    ];
+    for draft in refused {
+        assert!(asked(&editor, &draft, "").is_some(), "{draft:?}");
+    }
+}
+
+#[test]
+fn quitting_does_not_ask_about_what_the_engine_never_saves() {
+    let shell = Shell::open(&[]);
+    shell.next();
+    let editor = shell.create();
+    let blank = ProfileDraft { name: " ".into(), host: "  ".into(), ..editor.draft.clone() };
+    assert_eq!(asked(&editor, &blank, ""), None);
+    // No Check Point pelo navegador o usuário não é salvo.
+    let checkpoint = change_engine(editor.draft.clone(), Engine::Checkpoint);
+    assert!(asked(&editor, &checkpoint, "").is_some());
+    shell.facade.close_editor(editor.id);
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    let cp = VpnProfile { engine: Engine::Checkpoint, port: 443, ..browser("alpha") };
+    write(&shell.dir, &[cp]);
+    let editor = shell.edit("alpha");
+    let hidden = ProfileDraft { username: "j.doe".into(), otp_required: true, ..editor.draft.clone() };
+    assert_eq!(asked(&editor, &hidden, ""), None);
+}
+
+#[test]
+fn quitting_asks_about_the_trusted_certificates_only_when_they_change() {
+    let alpha = VpnProfile { trusted_certs: vec!["9f".repeat(32), "aa".repeat(32)], ..profile("alpha") };
+    let shell = Shell::open(&[alpha]);
+    shell.next();
+    let editor = shell.edit("alpha");
+    let saved = editor.certificates.clone();
+    let removed = remove_certificate(editor.draft.clone(), saved, "9f".repeat(32));
+    assert!(asked(&editor, &removed, "").is_some());
+    // Tirado e digitado de novo, com ou sem o Add: o Save grava os mesmos.
+    let typed = ProfileDraft { certificate: "9F".repeat(32), ..removed.clone() };
+    assert_eq!(asked(&editor, &typed, ""), None);
+    assert_eq!(asked(&editor, &add_certificate(typed).draft, ""), None);
+    for certificate in ["bb".repeat(32), "abc".into()] {
+        let draft = ProfileDraft { certificate, ..editor.draft.clone() };
+        assert!(asked(&editor, &draft, "").is_some(), "{draft:?}");
+        assert!(asked(&editor, &add_certificate(draft).draft, "").is_some());
+    }
+}
+
+#[test]
+fn quitting_asks_about_a_typed_password_that_the_save_would_keep() {
+    let dir = home(&[profile("alpha"), browser("mike")]);
+    let shell = Shell::open_in(dir);
+    shell.next();
+    for id in ["alpha", "mike"] {
+        let editor = shell.edit(id);
+        // Os espaços de uma senha vão com ela; a digitada antes de trocar para o navegador não.
+        let by_password = ProfileDraft { auth_type: AuthType::Password, ..editor.draft.clone() };
+        assert!(asked(&editor, &by_password, " ").is_some(), "{id}");
+        let by_browser = ProfileDraft { auth_type: AuthType::Saml, ..editor.draft.clone() };
+        assert_eq!(asked(&editor, &by_browser, "s3cret") == None, id == "mike", "{id}");
+        shell.facade.close_editor(editor.id);
+        shell.until("the sheet to close", |s| s.editor.is_none());
+    }
+    let editor = shell.create();
+    assert!(asked(&editor, &editor.draft, "s3cret").is_some());
+}
+
+#[test]
+fn quitting_does_not_ask_while_the_quit_waits_for_the_sheet_anyway() {
+    let dir = home(&[]);
+    let (keychain, answer, asked_keychain) = slow_writes(&dir);
+    let shell = Shell::open_with_keychain(dir, keychain);
+    shell.next();
+    let editor = shell.create();
+    shell.facade.save_profile(editor.id, acme(), "s3cret".into());
+    asked_to_save(&asked_keychain);
+    let saving = shell.until("the save", |s| s.editor.as_ref().is_some_and(|e| e.busy)).editor.unwrap();
+    assert_eq!(asked(&saving, &acme(), "s3cret"), None);
+    answer.send(true).unwrap();
+
+    let (shell, editor, _answer, _asked) = deleting_alpha();
+    let deleting = shell.reached("the deletion", |s| s.editor.as_ref().is_some_and(|e| e.busy)).editor.unwrap();
+    assert_eq!(asked(&deleting, &ProfileDraft { name: "Acme".into(), ..editor.draft }, ""), None);
+}
+
 const DEADLINE: Duration = Duration::from_secs(10);
 
 impl Shell {

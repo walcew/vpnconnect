@@ -2,7 +2,7 @@
 //! o arquivo.
 
 use crate::models::{AuthType, Engine, VpnProfile};
-use crate::profile_store::{normalize_cert_digest, ProfileStore};
+use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, ProfileStore};
 
 use super::snapshot::{browser_label, engine_label, fingerprint};
 
@@ -316,6 +316,53 @@ impl TrustedCertificate {
     }
 }
 
+/// A pergunta antes de sair com a sheet aberta, ou `None` se não há o que perder: o Save não gravaria
+/// nada de novo. `editor` é o da sheet agora; `draft` e `password`, o que está digitado nela.
+#[uniffi::export]
+pub fn quit_confirmation(editor: ProfileEditor, draft: ProfileDraft, password: String) -> Option<Confirmation> {
+    // Um Save ou uma exclusão em curso: o Quit já espera o fim, com o que a pessoa decidiu.
+    if editor.busy {
+        return None;
+    }
+    let saved: Vec<String> = editor.certificates.iter().map(|c| c.digest.clone()).collect();
+    let changed = match (written(&editor.draft, &saved), written(&draft, &saved)) {
+        (Ok(before), Ok(after)) => before != after,
+        _ => draft != editor.draft,
+    };
+    // A senha vai como foi digitada, e só vale no login por senha.
+    let password = !password.is_empty() && draft.auth_type == AuthType::Password;
+    (changed || password).then(|| Confirmation {
+        title: "Quit without saving this Profile?".into(),
+        message: "Your changes to it are lost. You can’t undo this.".into(),
+        cancel: "Keep Editing".into(),
+        confirm: "Discard and Quit".into(),
+    })
+}
+
+/// O que o Save gravaria destes campos sobre os certificados de `saved`, com a mesma normalização dele.
+/// Erra no que ele recusaria.
+fn written(draft: &ProfileDraft, saved: &[String]) -> Result<VpnProfile, String> {
+    let mut p = VpnProfile {
+        engine: draft.engine,
+        name: draft.name.trim().into(),
+        host: draft.host.trim().into(),
+        port: port(&draft.port, draft.engine)?,
+        auth_type: draft.auth_type.clone(),
+        username: optional(&draft.username),
+        otp_required: draft.otp_required,
+        realm: optional(&draft.login_option),
+        dns_match_domains: normalize_dns_domains(&items(&draft.dns_domains))?,
+        tunnel_routes: normalize_tunnel_routes(&items(&draft.networks))?,
+        trusted_certs: trusted(saved.to_vec(), draft)?,
+        ignore_cert_errors: draft.auto_trust,
+        ..VpnProfile::default()
+    };
+    // Um tirado e digitado de novo volta em outra posição, e continua o mesmo conjunto.
+    p.trusted_certs.sort();
+    p.normalize_for_engine();
+    Ok(p)
+}
+
 /// A sheet do lado do Rust: o que ela mostrou ao abrir e o que está fazendo.
 pub(super) struct Editor {
     pub id: u64,
@@ -380,7 +427,6 @@ impl Editor {
     pub fn merge(&self, draft: &ProfileDraft, with_password: bool, store: &ProfileStore) -> Result<VpnProfile, String> {
         let base = &self.base;
         let changed = |new: &str, old: &str| self.is_new || new != old;
-        let optional = |text: &str| Some(text.trim().to_string()).filter(|t| !t.is_empty());
         let mut p = if self.is_new {
             VpnProfile { id: self.profile_id.clone(), engine: draft.engine, ..VpnProfile::default() }
         } else {
@@ -395,10 +441,7 @@ impl Editor {
             p.host = optional(&draft.host).ok_or("Enter the gateway address.")?;
         }
         if changed(&draft.port, &base.port) {
-            p.port = match draft.port.trim() {
-                "" => p.engine.default_port(),
-                port => port.parse().ok().filter(|p| *p != 0).ok_or("Enter a port from 1 to 65535.")?,
-            };
+            p.port = port(&draft.port, p.engine)?;
         }
         if restores || changed(&draft.username, &base.username) {
             p.username = optional(&draft.username);
@@ -421,15 +464,7 @@ impl Editor {
         if restores || draft.auth_type != base.auth_type {
             p.auth_type = draft.auth_type.clone();
         }
-        p.trusted_certs.retain(|digest| !draft.removed_certs.contains(digest));
-        // O que ficou no campo sem Add também vale, como o que está nos outros campos.
-        let left = Some(&draft.certificate).filter(|c| !c.trim().is_empty());
-        for input in draft.added_certs.iter().chain(left) {
-            let digest = normalize_cert_digest(input)?;
-            if !p.trusted_certs.contains(&digest) {
-                p.trusted_certs.push(digest);
-            }
-        }
+        p.trusted_certs = trusted(std::mem::take(&mut p.trusted_certs), draft)?;
         // Um nome repetido de antes não impede de mudar o resto.
         if p.name != old_name && store.name_taken(&p)? {
             return Err(format!("Another Profile is already named “{}”.", p.name));
@@ -484,6 +519,32 @@ pub(super) fn cut(text: &str, limit: usize, head: usize, tail: usize) -> String 
     }
     let (head, tail) = (&chars[..head], &chars[chars.len() - tail..]);
     head.iter().chain(&['…']).chain(tail).collect()
+}
+
+/// Os digests que o Profile terá, partindo dos de `certs`.
+fn trusted(mut certs: Vec<String>, draft: &ProfileDraft) -> Result<Vec<String>, String> {
+    certs.retain(|digest| !draft.removed_certs.contains(digest));
+    // O que ficou no campo sem Add também vale, como o que está nos outros campos.
+    let left = Some(&draft.certificate).filter(|c| !c.trim().is_empty());
+    for input in draft.added_certs.iter().chain(left) {
+        let digest = normalize_cert_digest(input)?;
+        if !certs.contains(&digest) {
+            certs.push(digest);
+        }
+    }
+    Ok(certs)
+}
+
+fn optional(text: &str) -> Option<String> {
+    Some(text.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// Sem porta, vale a do Engine.
+fn port(text: &str, engine: Engine) -> Result<u16, String> {
+    match text.trim() {
+        "" => Ok(engine.default_port()),
+        port => port.parse().ok().filter(|p| *p != 0).ok_or_else(|| "Enter a port from 1 to 65535.".into()),
+    }
 }
 
 fn items(text: &str) -> Vec<String> {
