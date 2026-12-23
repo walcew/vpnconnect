@@ -24,6 +24,9 @@ struct MenuBarMenu: View {
     var body: some View {
         if let menu = model.snapshot?.menu {
             Text(menu.state)
+            if let detail = menu.detail {
+                Text(detail)
+            }
             // A seção já vem entre divisórias.
             Section(menu.profilesTitle) {
                 ForEach(menu.profiles, id: \.id) { profile in

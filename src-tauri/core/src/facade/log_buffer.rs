@@ -55,7 +55,7 @@ pub struct LogPage {
 
 /// O texto vem do gateway: fica numa linha só, sem controle nem marca de direção, e com tamanho
 /// limitado.
-fn plain(line: &str) -> String {
+pub(super) fn plain(line: &str) -> String {
     // Os separadores de linha e de parágrafo e as marcas de direção, que `is_control` não cobre.
     let hidden = |c: char| {
         c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

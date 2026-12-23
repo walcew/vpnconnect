@@ -2,6 +2,7 @@
 //! do app.
 
 use super::editor::{cut, Editor};
+use super::log_buffer::plain;
 use super::session::{Session, Status};
 use super::settings::Settings;
 use super::snapshot::{button, tone, Command, PanelButton, Tone, NO_PROFILES, UNREADABLE};
@@ -38,6 +39,8 @@ pub struct Menu {
     /// O ícone lido pelo leitor de tela.
     pub spoken_label: String,
     pub state: String,
+    /// Sob a linha de estado: o IP da Sessão no ar, ou o motivo que o painel mostra, encurtado.
+    pub detail: Option<String>,
     pub profiles_title: String,
     pub profiles: Vec<MenuProfile>,
     /// Por que a lista está vazia.
@@ -63,7 +66,7 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
     let holder = session.holder();
     // Sem Sessão a mostrar, vale mais dizer por que os Profiles estão desligados.
     let blocked = settings.notice(None).map(|notice| notice.title).filter(|_| holder.is_none());
-    let state = blocked.unwrap_or_else(|| state_line(list, session));
+    let (state, detail) = blocked.map_or_else(|| state_line(list, session), |title| (title, None));
     let leaving = matches!(session.live(), Some((_, Status::Disconnecting))) && session.waiting().is_none();
     // Vale o que está no ar, mesmo com uma troca à espera: é por onde o tráfego sai agora.
     let full_tunnel = matches!(session.live(), Some((_, Status::Connected(up))) if up.full_tunnel);
@@ -78,6 +81,7 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
         tone: if session.waiting().is_some() { Tone::Busy } else { session.live().map_or(Tone::Off, |(_, status)| tone(&status)) },
         spoken_label,
         state,
+        detail,
         profiles_title: "Profiles".into(),
         profiles: list
             .iter()
@@ -106,14 +110,27 @@ fn fitted(name: &str) -> String {
     cut(name, 40, 26, 13)
 }
 
-fn state_line(list: &[VpnProfile], session: &Session) -> String {
+/// O motivo do gateway é longo e de várias linhas: no menu vai numa só, com o começo e o fim.
+fn brief(reason: &str) -> String {
+    let words: Vec<_> = plain(reason).split_whitespace().map(str::to_string).collect();
+    cut(&words.join(" "), 60, 40, 19)
+}
+
+/// A linha de estado e, sob ela, o IP ou o motivo.
+fn state_line(list: &[VpnProfile], session: &Session) -> (String, Option<String>) {
     let name = |id: &str| list.iter().find(|p| p.id == id).map_or("another Profile".into(), |p| fitted(&p.name));
     if let Some(e) = session.disconnect_error() {
-        return format!("Couldn’t disconnect {}", name(&e.owner));
+        return (format!("Couldn’t disconnect {}", name(&e.owner)), Some(brief(&e.reason)));
     }
-    let Some((id, status)) = session.current().or(session.last()).and_then(|id| Some((id, session.status_of(id)?))) else { return "Not connected".into() };
+    let Some((id, status)) = session.current().or(session.last()).and_then(|id| Some((id, session.status_of(id)?))) else { return ("Not connected".into(), None) };
     let name = name(id);
-    match status {
+    let detail = match &status {
+        Status::Connected(up) => Some(format!("IP address: {}", up.ip)),
+        Status::Failed(reason) | Status::Ended(reason) => Some(brief(reason)),
+        Status::Dropped(_, why) | Status::Expired(_, why) => why.map(brief),
+        _ => None,
+    };
+    let line = match status {
         Status::Waiting | Status::Connecting => format!("Connecting to {name}…"),
         Status::WaitingSignIn(_) => format!("Waiting for sign-in to {name}…"),
         Status::WaitingApproval => "Waiting for approval on your phone…".into(),
@@ -126,5 +143,6 @@ fn state_line(list: &[VpnProfile], session: &Session) -> String {
         Status::Dropped(at, _) => format!("The tunnel to {name} dropped · {at}"),
         Status::Expired(at, _) => format!("The session with {name} expired · {at}"),
         Status::Ended(_) => format!("The session with {name} ended"),
-    }
+    };
+    (line, detail)
 }
