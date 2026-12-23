@@ -9,4 +9,6 @@ if wantsCli() {
     runCli()
 }
 Notifications.shared.start()
+// Quem cria a aplicação escolhe a classe dela.
+_ = Application.shared
 VPNConnectApp.main()

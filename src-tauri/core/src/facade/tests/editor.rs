@@ -20,17 +20,17 @@ fn blank() -> ProfileDraft {
     }
 }
 
-fn acme() -> ProfileDraft {
+pub(super) fn acme() -> ProfileDraft {
     ProfileDraft { name: "Acme".into(), host: "vpn.acme.example".into(), ..blank() }
 }
 
 impl Shell {
-    fn create(&self) -> ProfileEditor {
+    pub(super) fn create(&self) -> ProfileEditor {
         self.facade.perform(Command::NewProfile);
         self.until("the sheet", |s| s.editor.is_some()).editor.unwrap()
     }
 
-    fn edit(&self, id: &str) -> ProfileEditor {
+    pub(super) fn edit(&self, id: &str) -> ProfileEditor {
         self.facade.perform(Command::EditProfile { profile_id: id.into(), focus_networks: false });
         self.until("the sheet", |s| s.editor.is_some()).editor.unwrap()
     }
@@ -41,11 +41,11 @@ impl Shell {
         self.next()
     }
 
-    fn saved(&self) -> Vec<VpnProfile> {
+    pub(super) fn saved(&self) -> Vec<VpnProfile> {
         ProfileStore::with_path(self.dir.join("profiles.json")).get_all().unwrap()
     }
 
-    fn password(&self, id: &str) -> Option<String> {
+    pub(super) fn password(&self, id: &str) -> Option<String> {
         std::fs::read_to_string(self.dir.join(format!("vpn-{id}"))).ok()
     }
 
@@ -60,7 +60,7 @@ fn error(s: &Snapshot) -> &str {
 }
 
 /// As senhas em arquivos de `dir`, com a gravação à espera de um envio no canal: `false` a recusa.
-fn slow_writes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<String>) {
+pub(super) fn slow_writes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<String>) {
     let (answer, answers) = mpsc::channel::<bool>();
     let (asks, asked) = mpsc::channel();
     let files = file_keychain(dir);
@@ -72,7 +72,7 @@ fn slow_writes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<String>) {
     (Keychain { set: Box::new(write), ..files }, answer, asked)
 }
 
-fn asked_to_save(asked: &Receiver<String>) -> String {
+pub(super) fn asked_to_save(asked: &Receiver<String>) -> String {
     asked.recv_timeout(Duration::from_secs(5)).expect("the password was not sent to the Keychain")
 }
 
@@ -647,7 +647,7 @@ fn what_opens_a_sheet_is_disabled_while_a_sheet_or_a_request_is_open() {
 }
 
 /// Abre a sheet do Profile e a confirmação da exclusão.
-fn asking_to_delete(shell: &Shell, id: &str) -> ProfileEditor {
+pub(super) fn asking_to_delete(shell: &Shell, id: &str) -> ProfileEditor {
     let editor = shell.edit(id);
     shell.facade.ask_delete_profile(editor.id);
     shell.until("the confirmation", |s| s.editor.as_ref().is_some_and(|e| e.delete_confirmation.is_some()));
@@ -735,7 +735,7 @@ fn sheet(s: &Snapshot) -> &ProfileEditor {
 }
 
 /// As senhas em arquivos de `dir`, com a exclusão à espera de um envio no canal: `false` a recusa.
-fn slow_deletes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<String>) {
+pub(super) fn slow_deletes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<String>) {
     let (answer, answers) = mpsc::channel::<bool>();
     let (asks, asked) = mpsc::channel();
     let files = file_keychain(dir);
@@ -747,12 +747,12 @@ fn slow_deletes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<String>) {
     (Keychain { delete: Box::new(delete), ..files }, answer, asked)
 }
 
-fn asked_to_delete(asked: &Receiver<String>) -> String {
+pub(super) fn asked_to_delete(asked: &Receiver<String>) -> String {
     asked.recv_timeout(Duration::from_secs(5)).expect("the password deletion did not reach the Keychain")
 }
 
 /// A fachada sem Helper, com `alpha` e a senha dele, e o Keychain que apaga quando o teste manda.
-fn deleting_alpha() -> (Shell, ProfileEditor, Sender<bool>, Receiver<String>) {
+pub(super) fn deleting_alpha() -> (Shell, ProfileEditor, Sender<bool>, Receiver<String>) {
     let dir = home(&[profile("alpha"), profile("mike")]);
     std::fs::write(dir.join("vpn-alpha"), "old").unwrap();
     let (keychain, answer, asked) = slow_deletes(&dir);

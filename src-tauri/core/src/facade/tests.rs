@@ -1,6 +1,7 @@
 mod editor;
 mod log_buffer;
 mod menu;
+mod quit;
 mod settings;
 
 use std::cell::RefCell;
@@ -24,6 +25,7 @@ struct Observed {
     windows: Sender<()>,
     notices: Sender<(String, String)>,
     logs: Sender<()>,
+    quits: Sender<()>,
 }
 
 impl FacadeObserver for Observed {
@@ -50,6 +52,10 @@ impl FacadeObserver for Observed {
     fn on_log_changed(&self) {
         let _ = self.logs.send(());
     }
+
+    fn on_ready_to_quit(&self) {
+        let _ = self.quits.send(());
+    }
 }
 
 /// A fachada sobre um diretório próprio: Profiles, settings, Keychain em arquivo e socket do Helper.
@@ -63,6 +69,8 @@ struct Shell {
     notices: Receiver<(String, String)>,
     /// Os avisos de que o log mudou.
     logs: Receiver<()>,
+    /// Os avisos de que o app já pode sair.
+    quits: Receiver<()>,
     /// Os prazos pedidos ao relógio, que só vencem quando o teste manda.
     timers: Receiver<(Duration, Expire)>,
     /// A hora e o fuso do Mac, que o teste escolhe.
@@ -111,6 +119,7 @@ impl Shell {
         let (raises, windows) = mpsc::channel();
         let (notifies, notices) = mpsc::channel();
         let (logged, logs) = mpsc::channel();
+        let (leave, quits) = mpsc::channel();
         let now = Arc::new(Mutex::new(local("14:32")));
         let clock = now.clone();
         let home = Home {
@@ -125,8 +134,8 @@ impl Shell {
             }),
             clock: Box::new(move || *clock.lock().unwrap()),
         };
-        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens, windows: raises, notices: notifies, logs: logged }));
-        Self { dir, facade, snapshots, throughput, urls, windows, notices, logs, timers, now, shown: RefCell::default() }
+        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens, windows: raises, notices: notifies, logs: logged, quits: leave }));
+        Self { dir, facade, snapshots, throughput, urls, windows, notices, logs, quits, timers, now, shown: RefCell::default() }
     }
 
     fn set_time(&self, time: &str) {

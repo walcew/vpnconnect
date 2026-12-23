@@ -56,6 +56,8 @@ pub trait FacadeObserver: Send {
     fn on_notify(&self, title: String, body: String);
     /// O log mudou: ler com [`Facade::log_since`]. Até essa leitura não chega outro aviso.
     fn on_log_changed(&self);
+    /// O [`Facade::quit`] terminou: o app pode sair. Uma vez só.
+    fn on_ready_to_quit(&self);
 }
 
 /// O que muda o estado: as ações da casca e o que o Helper conta.
@@ -111,6 +113,13 @@ enum Action {
     HelperChecked { done: Option<Result<(), String>>, status: HelperStatus },
     /// Venceu o prazo para conferir de novo um Helper que não respondeu.
     RecheckHelper,
+    Quit,
+    /// O Helper encerrou o que havia no ar, ou não conseguiu.
+    SessionEnded,
+    /// Terminou uma gravação ou exclusão de senha: o Quit pode estar à espera dela.
+    KeychainIdle,
+    /// Venceu o prazo do Quit.
+    QuitDue,
 }
 
 /// Onde a fachada lê os dados do usuário e com que Helper fala. Os testes trocam tudo por um
@@ -139,6 +148,18 @@ type Clock = Box<dyn Fn() -> DateTime<FixedOffset> + Send>;
 const PUSH_HINT_AFTER: Duration = Duration::from_secs(5);
 /// Uma checagem que venceu o prazo é repetida depois disto.
 const RECHECK_AFTER: Duration = Duration::from_secs(5);
+
+/// Quanto o Quit espera. O Helper encerra uma Sessão em cerca de 3 s, com o gateway mudo; mais que
+/// isto só seguraria a pessoa, ou o logout do sistema.
+const QUIT_AFTER: Duration = Duration::from_secs(10);
+
+/// O Quit pedido: o que falta para o app sair.
+#[derive(Default)]
+struct Quit {
+    session_ended: bool,
+    overdue: bool,
+    answered: bool,
+}
 
 /// Um login em `Connecting` que pode receber um push do FortiToken: passado o prazo, o painel manda olhar o
 /// telefone.
@@ -262,6 +283,13 @@ impl Facade {
         let _ = self.actions.send(Action::Reload);
     }
 
+    /// Encerra a Sessão ou o login, venha de onde vier, e termina o que está gravando ou apagando; então
+    /// chama [`FacadeObserver::on_ready_to_quit`], com ou sem sucesso, dentro de um prazo. Daqui em diante
+    /// nenhuma outra ação vale. `false` se a fachada parou e ninguém vai responder: o app sai já.
+    pub fn quit(&self) -> bool {
+        self.actions.send(Action::Quit).is_ok()
+    }
+
     /// As linhas do log de `after` em diante; `0` traz todas as guardadas.
     pub fn log_since(&self, after: u64) -> LogPage {
         locked(&self.log).since(after)
@@ -310,7 +338,13 @@ impl Facade {
                 );
                 let sample = matches!(action, Action::HelperTotals(..));
                 let log = matches!(action, Action::HelperLog(_) | Action::ClearLog);
-                state.apply(action);
+                // Um clique durante a espera não começa nada novo.
+                if !(from_shell && state.quit.is_some()) {
+                    state.apply(action);
+                }
+                if state.take_ready_to_quit() {
+                    observer.on_ready_to_quit();
+                }
                 if std::mem::take(&mut state.log_changed) {
                     observer.on_log_changed();
                 }
@@ -379,6 +413,7 @@ struct State {
     /// O canal de eventos está aberto. Sem Helper, o aviso de que ele sumiu se repete a cada tentativa.
     channel_open: bool,
     editor: Option<Editor>,
+    quit: Option<Quit>,
     /// O id da última sheet aberta.
     last_editor: u64,
     /// O id do último prazo pedido.
@@ -399,6 +434,7 @@ impl State {
             push_hint: None,
             channel_open: false,
             editor: None,
+            quit: None,
             last_editor: 0,
             last_timer: 0,
             settings: Settings::new(home.settings.clone()),
@@ -565,6 +601,18 @@ impl State {
                 }
             }
             Action::RecheckHelper => self.helper.check_helper(),
+            Action::Quit => self.begin_quit(),
+            Action::SessionEnded => {
+                if let Some(quit) = &mut self.quit {
+                    quit.session_ended = true;
+                }
+            }
+            Action::KeychainIdle => {}
+            Action::QuitDue => {
+                if let Some(quit) = &mut self.quit {
+                    quit.overdue = true;
+                }
+            }
             Action::Expiring(expires_at) => {
                 // shortcut: o fuso é o de agora; uma mudança de horário nos minutos do aviso erraria a hora.
                 let notice = expiring_notice(&expires_at, (self.clock)().offset());
@@ -595,6 +643,30 @@ impl State {
                 }
             }
         }
+    }
+
+    fn begin_quit(&mut self) {
+        if self.quit.is_some() {
+            return;
+        }
+        self.quit = Some(Quit::default());
+        let actions = self.actions.clone();
+        let due = move || {
+            let _ = actions.send(Action::QuitDue);
+        };
+        (self.after)(QUIT_AFTER, Box::new(due));
+        // Desiste do que ainda não saiu, e a janela mostra o fim.
+        self.disconnect();
+        // Pergunta ao Helper, porque a CLI pode ter conectado sem o evento ter chegado.
+        self.helper.end_session();
+    }
+
+    /// Uma vez, quando não falta mais nada para sair. A instalação do Helper não conta: quem a faz é o
+    /// sistema, que segue sem o app.
+    fn take_ready_to_quit(&mut self) -> bool {
+        let writing = self.editor.as_ref().is_some_and(Editor::busy) || self.helper.writing();
+        let Some(quit) = &mut self.quit else { return false };
+        (quit.overdue || quit.session_ended && !writing) && !std::mem::replace(&mut quit.answered, true)
     }
 
     /// A queda ou a expiração que um `cause` declara. O Helper não manda a hora: vale a em que a fachada

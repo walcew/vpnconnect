@@ -2,7 +2,7 @@
 //! Helper.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Instant;
@@ -51,6 +51,8 @@ enum HelperRequest {
     Status,
     /// Se este Profile tem a Sessão, para a exclusão dele.
     HasSession(String),
+    /// Encerra a Sessão ou o login que houver, de quem for.
+    EndSession,
 }
 
 /// O que vai para a thread do Keychain, que faz um por vez e na ordem.
@@ -78,6 +80,19 @@ impl SavedPassword {
     }
 }
 
+/// Uma gravação ou exclusão em curso: ao fim dela, por onde for, desconta-a e avisa a fachada.
+struct Writing<'a> {
+    left: &'a AtomicUsize,
+    done: &'a Sender<Action>,
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.left.fetch_sub(1, SeqCst);
+        let _ = self.done.send(Action::KeychainIdle);
+    }
+}
+
 /// Os pedidos ao Helper, feitos um por vez e na ordem por uma thread própria: um Cancel nunca
 /// chega ao Helper antes do `connect` que ele cancela. As senhas são lidas em outra, porque o Keychain
 /// pode esperar pelo usuário e não pode segurar essa fila.
@@ -93,6 +108,8 @@ pub(super) struct Requests {
     /// decide: o Cancel ou a thread do Keychain, que então entrega a senha gravada (desistido, ela a
     /// desfaz) ou apaga a senha.
     cancellable: Arc<AtomicU64>,
+    /// Quantas gravações e exclusões de senha ainda não terminaram.
+    writes: Arc<AtomicUsize>,
     /// O id do pedido (`connect` ou `disconnect`) que ainda pode ser desistido, ou 0. Quem o troca por 0
     /// primeiro decide: a thread dos pedidos, que então o manda, ou a desistência.
     unsent: Arc<AtomicU64>,
@@ -132,10 +149,13 @@ impl Requests {
         let (keychain_queue, jobs) = mpsc::channel();
         let cancellable = Arc::new(AtomicU64::new(0));
         let wanted = cancellable.clone();
+        let writes = Arc::new(AtomicUsize::new(0));
+        let writing = writes.clone();
         let done = answers.clone();
         let socket = requester.socket.clone();
         std::thread::spawn(move || {
             for job in jobs {
+                let _writing = (!matches!(job, KeychainJob::Prepare(..))).then(|| Writing { left: &writing, done: &done });
                 let action = match job {
                     // As mesmas checagens da CLI e da GUI em Tauri. O OTP a fachada pede depois.
                     KeychainJob::Prepare(id, profile) => {
@@ -205,11 +225,17 @@ impl Requests {
                         let (state, cert_digest, cause) = requester.status();
                         Action::Status { id, state, cert_digest, cause }
                     }
+                    HelperRequest::EndSession => {
+                        if let Err(e) = helper_client::end_session(&requester.socket, None) {
+                            log::error!("Couldn’t end the session before quitting: {e}");
+                        }
+                        Action::SessionEnded
+                    }
                 };
                 let _ = answers.send(answer);
             }
         });
-        Self { queue, keychain: keychain_queue, installer: installer_queue, check_queued, cancellable, unsent }
+        Self { queue, keychain: keychain_queue, installer: installer_queue, check_queued, cancellable, writes, unsent }
     }
 
     pub fn check_helper(&self) {
@@ -230,7 +256,7 @@ impl Requests {
     /// Grava a senha digitada na sheet `id`.
     pub fn save_password(&self, id: u64, profile_id: String, password: String, is_new: bool) {
         self.cancellable.store(id, SeqCst);
-        let _ = self.keychain.send(KeychainJob::Save { id, profile_id, password, is_new });
+        self.write(KeychainJob::Save { id, profile_id, password, is_new });
     }
 
     /// O primeiro passo da exclusão da sheet `id`, que o Cancel ainda desfaz.
@@ -240,7 +266,7 @@ impl Requests {
     }
 
     pub fn delete_password(&self, id: u64, profile_id: String) {
-        let _ = self.keychain.send(KeychainJob::Delete { id, profile_id });
+        self.write(KeychainJob::Delete { id, profile_id });
     }
 
     /// Desiste do Save ou da exclusão da sheet `id`: o Keychain fica como estava. `false` se já não dá.
@@ -249,7 +275,22 @@ impl Requests {
     }
 
     pub fn undo_password(&self, saved: SavedPassword) {
-        let _ = self.keychain.send(KeychainJob::Undo(saved));
+        self.write(KeychainJob::Undo(saved));
+    }
+
+    fn write(&self, job: KeychainJob) {
+        self.writes.fetch_add(1, SeqCst);
+        let _ = self.keychain.send(job);
+    }
+
+    /// Há senha sendo gravada ou apagada; cada uma avisa no fim, por [`Action::KeychainIdle`].
+    pub fn writing(&self) -> bool {
+        self.writes.load(SeqCst) > 0
+    }
+
+    /// Encerra o que houver no ar, depois do que já está na fila; ninguém desiste deste pedido.
+    pub fn end_session(&self) {
+        self.push(0, HelperRequest::EndSession);
     }
 
     pub fn connect(&self, id: u64, profile: VpnProfile, creds: Credentials, otp: Option<String>) {

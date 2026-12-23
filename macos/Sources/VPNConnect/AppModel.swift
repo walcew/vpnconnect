@@ -32,6 +32,8 @@ final class AppModel: ObservableObject {
     func cancelDeleteProfile(_ id: UInt64) { facade?.cancelDeleteProfile(id: id) }
     func deleteProfile(_ id: UInt64) { facade?.deleteProfile(id: id) }
     func reload() { facade?.reload() }
+    /// `false` se não há quem responda.
+    func quit() -> Bool { facade?.quit() ?? false }
 
     /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a principal. `Sendable` sem
     /// checagem porque `model` só é lido na principal.
@@ -55,6 +57,12 @@ final class AppModel: ObservableObject {
         /// Antes do snapshot com o pedido: a sheet precisa da janela à vista.
         func onShowWindow() {
             DispatchQueue.main.async { showMainWindow() }
+        }
+
+        /// Fora da fila principal: se o Quit veio de um bloco dela, ela só volta a andar depois dele.
+        func onReadyToQuit() {
+            RunLoop.main.perform(inModes: [.common, .modalPanel]) { NSApp.reply(toApplicationShouldTerminate: true) }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
 
         func onNotify(title: String, body: String) {

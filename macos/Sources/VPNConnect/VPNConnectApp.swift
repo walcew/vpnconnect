@@ -2,7 +2,8 @@ import SwiftUI
 import VPNConnectCore
 
 struct VPNConnectApp: App {
-    @StateObject private var model = AppModel()
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+    private var model: AppModel { delegate.model }
 
     var body: some Scene {
         Window("VPN Connect", id: "main") {
