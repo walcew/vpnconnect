@@ -6,7 +6,7 @@ use super::log_buffer::plain;
 use super::session::{Session, Status};
 use super::settings::Settings;
 use super::snapshot::{button, tone, Command, PanelButton, Tone, NO_PROFILES, UNREADABLE};
-use crate::models::VpnProfile;
+use crate::models::{AuthType, VpnProfile};
 
 /// Os textos dos menus do app que não esperam um snapshot: menu que nasce vazio não é criado.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -87,7 +87,11 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
             .iter()
             .map(|p| MenuProfile {
                 id: p.id.clone(),
-                label: fitted(&p.name),
+                // Os mesmos nomes curtos do menu da GUI anterior.
+                label: format!("{} ({})", fitted(&p.name), match p.auth_type {
+                    AuthType::Saml => "SAML",
+                    AuthType::Password => "Pass",
+                }),
                 checked: holder == Some(&p.id),
                 enabled: !settings.blocks_connect() && !editor.is_some_and(|e| e.deletes(&p.id)),
                 command: Command::Connect { profile_id: p.id.clone() },

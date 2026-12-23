@@ -5,15 +5,15 @@ use super::*;
 
 /// A linha de estado, o tom do ícone, os Profiles marcados e se o Disconnect vale.
 fn menu(s: &Snapshot) -> (&str, Tone, Vec<&str>, bool) {
-    let marked = s.menu.profiles.iter().filter(|p| p.checked).map(|p| p.label.as_str()).collect();
+    let marked = s.menu.profiles.iter().filter(|p| p.checked).map(|p| p.id.as_str()).collect();
     (s.menu.state.as_str(), s.menu.tone, marked, s.menu.disconnect.enabled)
 }
 
 /// O comando do item deste Profile, como a casca o devolve ao clicar.
-fn click(shell: &Shell, label: &str) {
+fn click(shell: &Shell, id: &str) {
     let shown = shell.shown.borrow().clone().expect("nothing shown yet");
-    let item = shown.menu.profiles.iter().find(|p| p.label == label && p.enabled);
-    shell.facade.perform(item.unwrap_or_else(|| panic!("no enabled {label}")).command.clone());
+    let item = shown.menu.profiles.iter().find(|p| p.id == id && p.enabled);
+    shell.facade.perform(item.unwrap_or_else(|| panic!("no enabled {id}")).command.clone());
 }
 
 #[test]
@@ -23,9 +23,22 @@ fn the_menu_without_a_session_lists_the_profiles_and_the_actions() {
     assert_eq!(menu(&s), ("Not connected", Tone::Off, vec![], false));
     assert_eq!(s.menu.spoken_label, "VPN Connect, Not connected");
     let items: Vec<_> = s.menu.profiles.iter().map(|p| (p.label.as_str(), p.enabled)).collect();
-    assert_eq!((s.menu.profiles_title.as_str(), items, &s.menu.empty), ("Profiles", vec![("alpha", true), ("mike", true)], &None));
+    assert_eq!((s.menu.profiles_title.as_str(), items, &s.menu.empty), ("Profiles", vec![("alpha (SAML)", true), ("mike (SAML)", true)], &None));
     assert_eq!((s.menu.disconnect.label.as_str(), s.menu.disconnect.command.clone()), ("Disconnect", Command::Disconnect));
     assert_eq!([&s.menu.open, &s.menu.settings, &s.menu.quit], ["Open VPN Connect", "Settings…", "Quit VPN Connect"]);
+}
+
+/// Como na GUI anterior: navegador é SAML nos dois Engines, e a senha, com ou sem OTP, é Pass.
+#[test]
+fn the_menu_says_how_each_profile_signs_in() {
+    let shell = Shell::open(&[
+        browser("alpha"),
+        profile("mike"),
+        VpnProfile { otp_required: true, ..profile("romeo") },
+        VpnProfile { engine: Engine::Checkpoint, ..browser("zulu") },
+    ]);
+    let labels: Vec<_> = shell.next().menu.profiles.into_iter().map(|p| p.label).collect();
+    assert_eq!(labels, ["alpha (SAML)", "mike (Pass)", "romeo (Pass)", "zulu (SAML)"]);
 }
 
 #[test]
@@ -331,7 +344,7 @@ fn a_long_name_is_cut_in_the_middle_to_fit_the_menu() {
     let long = VpnProfile { name: "Northwind Traders International, customer support access, São Paulo".into(), ..browser("alpha") };
     let (shell, _helper) = Shell::with_helper(&[long], connected("alpha"));
     let s = shell.until_title("Connected");
-    assert_eq!(s.menu.profiles[0].label, "Northwind Traders Internat…ss, São Paulo");
+    assert_eq!(s.menu.profiles[0].label, "Northwind Traders Internat…ss, São Paulo (SAML)");
     assert_eq!(s.menu.state, "Connected to Northwind Traders Internat…ss, São Paulo");
 }
 
