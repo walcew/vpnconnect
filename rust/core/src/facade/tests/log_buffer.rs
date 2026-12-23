@@ -28,20 +28,24 @@ fn read(shell: &Shell, after: u64) -> (u64, u64, Vec<String>) {
 fn the_log_keeps_the_lines_of_the_helper_in_order_with_the_time_they_arrived() {
     let (shell, helper) = watching();
     assert_eq!(read(&shell, 0), (0, 0, vec![]));
-    assert!(shell.facade.log_since(0).empty);
+    let page = shell.facade.log_since(0);
+    assert_eq!((page.empty, page.count.as_str()), (true, ""));
 
     say(&helper, "connecting to alpha.example:443");
     shell.log_changed();
     assert_eq!(read(&shell, 0), (0, 1, vec!["14:32:00  connecting to alpha.example:443".into()]));
+    assert_eq!(shell.facade.log_since(0).count, "1 line");
     shell.set_time("14:33");
     say(&helper, "waiting for push approval");
     shell.log_changed();
     // Quem já leu recebe só o que falta.
     assert_eq!(read(&shell, 1), (0, 2, vec!["14:33:00  waiting for push approval".into()]));
-    // Vazio é o log, não a página.
+    // Vazio é o log, não a página, e a contagem também é a dele.
     let page = shell.facade.log_since(2);
-    assert_eq!((page.empty, page.lines.len()), (false, 0));
-    assert_eq!(shell.facade.log_text(), "14:32:00  connecting to alpha.example:443\n14:33:00  waiting for push approval");
+    assert_eq!((page.empty, page.lines.len(), page.count.as_str()), (false, 0, "2 lines"));
+    // Copiado, o log leva também a data e o fuso.
+    let [first, second] = ["14:32", "14:33"].map(|time| local(time).to_rfc3339());
+    assert_eq!(shell.facade.log_text(), format!("[{first}] connecting to alpha.example:443\n[{second}] waiting for push approval"));
 
     let texts = log_texts();
     assert_eq!(
@@ -79,6 +83,7 @@ fn past_the_limit_the_oldest_lines_leave_and_the_numbers_go_on() {
     let page = shell.facade.log_since(0);
     assert_eq!((page.first, page.next, page.lines.len()), (10, sent as u64, MAX_LINES));
     assert_eq!((page.lines[0].text.as_str(), page.lines[MAX_LINES - 1].text.clone()), ("line 10", format!("line {}", sent - 1)));
+    assert_eq!(page.count, format!("{MAX_LINES} lines"));
     // Quem leu antes de o limite levar linhas sabe pelo `first` quantas apagar.
     let tail = shell.facade.log_since(page.next - 2);
     assert_eq!((tail.first, tail.lines.len()), (10, 2));
@@ -129,8 +134,9 @@ fn connecting_a_profile_with_old_extra_args_says_in_the_log_they_are_ignored() {
     let old = VpnProfile { extra_args: vec!["--old".into()], ..browser("alpha") };
     let (shell, helper) = Shell::with_helper(&[old, browser("mike")], idle());
     shell.next();
-    let ignored = "Ignoring extra_args of profile 'alpha': extra options no longer apply since 0.4.0";
-    let notices = || shell.facade.log_since(0).lines.iter().filter(|l| l.text == ignored).count();
+    // A cor do aviso não é o único sinal dele.
+    let ignored = "Warning: Ignoring extra_args of profile 'alpha': extra options no longer apply since 0.4.0";
+    let notices = || shell.facade.log_since(0).lines.iter().filter(|l| l.warning && l.text == ignored).count();
 
     shell.connect("alpha");
     // O segundo clique, com o pedido em curso, não é outra conexão.
@@ -138,6 +144,10 @@ fn connecting_a_profile_with_old_extra_args_says_in_the_log_they_are_ignored() {
     helper.wait_for("connect");
     shell.log_changed();
     assert_eq!(notices(), 1);
+    // O que o Helper conta não é aviso.
+    say(&helper, "Warning: from the gateway");
+    shell.log_changed();
+    assert_eq!(shell.facade.log_since(0).lines.iter().filter(|l| l.warning).count(), 1);
 
     helper.emit(connected("alpha"));
     shell.until_title("Connected");

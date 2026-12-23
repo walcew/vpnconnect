@@ -8,6 +8,7 @@ final class LogModel: ObservableObject {
     /// rolagem: quem quer parar para ler o desmarca.
     @Published var follow = true
     @Published private(set) var isEmpty = true
+    @Published private(set) var count = ""
     var facade: Facade?
     /// Fechar a janela não libera o texto. Fora da tela não se lê, e o Rust não manda outro aviso: quem
     /// volta a ler é a janela, ao reaparecer.
@@ -19,6 +20,7 @@ final class LogModel: ObservableObject {
         let page = facade.logSince(after: text.next)
         text.show(page)
         if page.empty != isEmpty { isEmpty = page.empty }
+        if page.count != count { count = page.count }
     }
 
     func copy() {
@@ -44,6 +46,7 @@ struct LogView: View {
                     Text(texts.empty).foregroundStyle(.secondary)
                 }
             }
+            .navigationSubtitle(model.count)
             .toolbar {
                 Toggle(texts.follow, isOn: $model.follow).toggleStyle(.checkbox).padding(.horizontal, 6)
                 Button(texts.copy, action: model.copy).disabled(model.isEmpty)
@@ -73,6 +76,18 @@ private struct LogTextArea: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         (scroll.documentView as? LogText)?.follow = follow
+    }
+}
+
+private extension NSColor {
+    /// O laranja do sistema não se lê sobre o branco: puxado para a cor do texto, escurece no claro e clareia
+    /// no escuro.
+    static let warningText = NSColor(name: nil) { appearance in
+        var color = NSColor.systemOrange
+        appearance.performAsCurrentDrawingAppearance {
+            color = NSColor.systemOrange.blended(withFraction: 0.45, of: .labelColor) ?? .systemOrange
+        }
+        return color
     }
 }
 
@@ -119,7 +134,7 @@ final class LogText: NSTextView {
         for line in page.lines {
             let start = added.length
             added.append(NSAttributedString(string: line.stamp, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
-            added.append(NSAttributedString(string: line.text + "\n", attributes: [.font: font, .foregroundColor: NSColor.labelColor]))
+            added.append(NSAttributedString(string: line.text + "\n", attributes: [.font: font, .foregroundColor: line.warning ? .warningText : NSColor.labelColor]))
             lengths.append(added.length - start)
         }
         // Duas edições à parte: juntas, o trecho editado seria o texto inteiro e a seleção se perderia.

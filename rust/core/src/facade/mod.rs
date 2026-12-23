@@ -981,7 +981,7 @@ impl State {
             Some(Step::Connect(id, profile, creds, otp)) => {
                 // Aqui, e não no clique: uma vez por `connect` que vai ao Helper, também depois de uma troca.
                 if let Some(notice) = preconnect::extra_args_notice(&profile) {
-                    self.log_changed |= locked(&self.log).push((self.clock)(), &notice);
+                    self.log_changed |= locked(&self.log).warn((self.clock)(), &notice);
                 }
                 self.helper.connect(id, profile, creds, otp)
             }
