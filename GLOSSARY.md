@@ -9,7 +9,7 @@ A configuração salva de um gateway VPN: Engine, host, porta, método de autent
 _Avoid_: Connection, account, server
 
 **Helper**:
-O daemon privilegiado que roda como root. É o dono da sessão: hospeda o Engine, cria o túnel, aplica rotas e DNS e desfaz tudo quando a sessão termina. A GUI e a CLI `vpnconnect` são clientes iguais do socket dele.
+O processo privilegiado que o sistema mantém no ar: no macOS, um daemon que roda como root; no Windows, um serviço que roda como LocalSystem. É o dono da sessão: hospeda o Engine, cria o túnel, aplica rotas e DNS e desfaz tudo quando a sessão termina. A GUI e a CLI `vpnconnect` são clientes iguais do canal local dele.
 _Avoid_: Daemon, service, agent
 
 **Sessão**:
@@ -49,5 +49,5 @@ Segundo fator em que o gateway envia uma notificação ao celular do usuário, q
 _Avoid_: Push token, push OTP
 
 **CLI**:
-O modo de linha de comando do executável do app, o comando `vpnconnect`. Faz pelo terminal o que a GUI faz e é cliente do Helper, igual a ela.
+O comando `vpnconnect`, a linha de comando do cliente. Faz pelo terminal o que a GUI faz e é cliente do Helper, igual a ela.
 _Avoid_: Binário da CLI, app de terminal
