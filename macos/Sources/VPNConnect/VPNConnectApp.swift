@@ -7,16 +7,15 @@ struct VPNConnectApp: App {
 
     var body: some Scene {
         Window("VPN Connect", id: MainView.id) {
-            MainView(model: model)
+            MainView(model: model, sidebar: model.sidebar)
                 .frame(minWidth: 720, minHeight: 430)
         }
         .defaultSize(width: 900, height: 640)
         .windowResizability(.contentMinSize)
         .commands {
-            SidebarCommands()
             // O Find do menu Edit, que a janela de Log atende.
             TextEditingCommands()
-            AppMenus(model: model)
+            AppMenus(model: model, sidebar: model.sidebar)
         }
 
         // Uma janela só, ao lado da principal.

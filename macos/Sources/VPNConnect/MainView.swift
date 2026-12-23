@@ -5,12 +5,13 @@ struct MainView: View {
     static let id = "main"
 
     @ObservedObject var model: AppModel
+    @ObservedObject var sidebar: SidebarModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $sidebar.visibility) {
             if let snapshot = model.snapshot {
-                Sidebar(snapshot: snapshot, onSelect: model.select, onConnect: { model.perform(.connect(profileId: $0)) }, onPerform: model.perform)
+                Sidebar(snapshot: snapshot, hidden: sidebar.isHidden, onSelect: model.select, onConnect: { model.perform(.connect(profileId: $0)) }, onPerform: model.perform)
                     .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 360)
             }
         } detail: {

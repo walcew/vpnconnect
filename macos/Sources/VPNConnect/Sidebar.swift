@@ -1,8 +1,21 @@
 import SwiftUI
 import VPNConnectCore
 
+/// Se a barra lateral está à vista: estado visual, que fica na casca. O botão da toolbar e o arrasto da
+/// divisória também o escrevem.
+final class SidebarModel: ObservableObject {
+    @Published var visibility = NavigationSplitViewVisibility.all
+    var isHidden: Bool { visibility == .detailOnly }
+
+    func toggle() {
+        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(still ? nil : .default) { visibility = isHidden ? .all : .detailOnly }
+    }
+}
+
 struct Sidebar: View {
     let snapshot: Snapshot
+    let hidden: Bool
     let onSelect: (String) -> Void
     /// Duplo clique ou Return numa linha.
     let onConnect: (String) -> Void
@@ -48,9 +61,13 @@ struct Sidebar: View {
         }
         // A tecla Delete e o Edit > Delete, só com o foco na lista.
         .onDeleteCommand(perform: deleteSelected)
-        // As setas percorrem os Profiles assim que a janela abre.
+        // As setas percorrem os Profiles assim que a janela abre, e de novo quando a barra volta.
         .focused($focused)
         .onAppear { focused = true }
+        .onChange(of: hidden) { hidden in
+            // Na volta seguinte do run loop, com a lista já de volta à janela.
+            DispatchQueue.main.async { focused = !hidden }
+        }
     }
 
     private func row(_ id: String?) -> ProfileRow? {

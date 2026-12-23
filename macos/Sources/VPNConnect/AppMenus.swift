@@ -4,6 +4,7 @@ import VPNConnectCore
 /// Os comandos da janela nos menus do app. Rótulo, comando e disponibilidade vêm do Rust; o atalho é da casca.
 struct AppMenus: Commands {
     @ObservedObject var model: AppModel
+    @ObservedObject var sidebar: SidebarModel
     /// Fora do snapshot: estes itens já existem antes do primeiro.
     private let texts = appMenuTexts()
     /// Só com a janela principal recebendo o teclado há um Profile selecionado à vista para se agir nele.
@@ -31,6 +32,13 @@ struct AppMenus: Commands {
         // primeiro snapshot, que faz o menu File existir: menu que nasce vazio não é criado.
         CommandGroup(replacing: .saveItem) {
             Button(texts.closeWindow) { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w")
+        }
+        // No lugar do `SidebarCommands`, cujo item não troca de Show para Hide. Antes do grupo, e não no
+        // lugar dele, que levaria o Enter Full Screen junto.
+        CommandGroup(before: .sidebar) {
+            Button(sidebar.isHidden ? texts.showSidebar : texts.hideSidebar, action: sidebar.toggle)
+                .keyboardShortcut("s", modifiers: [.command, .control])
+                .disabled(isMainWindow == nil)
         }
         // O app não tem livro de ajuda: o item padrão só abriria um aviso de que ele falta.
         CommandGroup(replacing: .help) {

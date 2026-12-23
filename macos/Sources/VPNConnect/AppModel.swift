@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
     /// Fora do `@Published` de cima: uma amostra de banda só redesenha quem a mostra.
     let throughput = ThroughputModel()
     let log = LogModel()
+    let sidebar = SidebarModel()
     private var facade: Facade?
 
     init() {
