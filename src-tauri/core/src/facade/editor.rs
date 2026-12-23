@@ -32,6 +32,11 @@ pub struct ProfileDraft {
 }
 
 impl ProfileDraft {
+    /// A senha digitada só vale no login por senha: a de antes de trocar para o navegador não.
+    pub(super) fn keeps_password(&self, password: &str) -> bool {
+        !password.is_empty() && self.auth_type == AuthType::Password
+    }
+
     fn of(p: &VpnProfile) -> Self {
         Self {
             engine: p.engine,
@@ -329,9 +334,7 @@ pub fn quit_confirmation(editor: ProfileEditor, draft: ProfileDraft, password: S
         (Ok(before), Ok(after)) => before != after,
         _ => draft != editor.draft,
     };
-    // A senha vai como foi digitada, e só vale no login por senha.
-    let password = !password.is_empty() && draft.auth_type == AuthType::Password;
-    (changed || password).then(|| Confirmation {
+    (changed || draft.keeps_password(&password)).then(|| Confirmation {
         title: "Quit without saving this Profile?".into(),
         message: "Your changes to it are lost. You can’t undo this.".into(),
         cancel: "Keep Editing".into(),
@@ -340,21 +343,40 @@ pub fn quit_confirmation(editor: ProfileEditor, draft: ProfileDraft, password: S
 }
 
 /// O que o Save gravaria destes campos sobre os certificados de `saved`, com a mesma normalização dele.
-/// Erra no que ele recusaria.
+/// Dá erro em porta, domínio, rede ou digest que ele recusaria. Nome e host vazios passam, e contam como
+/// alteração se antes havia texto.
 fn written(draft: &ProfileDraft, saved: &[String]) -> Result<VpnProfile, String> {
+    // Sem `..`: um campo novo no rascunho tem que entrar aqui, ou o Quit o descartaria sem perguntar.
+    // Os três dos certificados entram pelo `trusted`.
+    let ProfileDraft {
+        engine,
+        name,
+        host,
+        port: typed_port,
+        auth_type,
+        username,
+        otp_required,
+        login_option,
+        dns_domains,
+        networks,
+        removed_certs: _,
+        added_certs: _,
+        certificate: _,
+        auto_trust,
+    } = draft;
     let mut p = VpnProfile {
-        engine: draft.engine,
-        name: draft.name.trim().into(),
-        host: draft.host.trim().into(),
-        port: port(&draft.port, draft.engine)?,
-        auth_type: draft.auth_type.clone(),
-        username: optional(&draft.username),
-        otp_required: draft.otp_required,
-        realm: optional(&draft.login_option),
-        dns_match_domains: normalize_dns_domains(&items(&draft.dns_domains))?,
-        tunnel_routes: normalize_tunnel_routes(&items(&draft.networks))?,
+        engine: *engine,
+        name: name.trim().into(),
+        host: host.trim().into(),
+        port: port(typed_port, *engine)?,
+        auth_type: auth_type.clone(),
+        username: optional(username),
+        otp_required: *otp_required,
+        realm: optional(login_option),
+        dns_match_domains: normalize_dns_domains(&items(dns_domains))?,
+        tunnel_routes: normalize_tunnel_routes(&items(networks))?,
         trusted_certs: trusted(saved.to_vec(), draft)?,
-        ignore_cert_errors: draft.auto_trust,
+        ignore_cert_errors: *auto_trust,
         ..VpnProfile::default()
     };
     // Um tirado e digitado de novo volta em outra posição, e continua o mesmo conjunto.

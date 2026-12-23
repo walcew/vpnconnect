@@ -23,6 +23,8 @@ fn quitting_with_a_change_in_the_sheet_asks_first() {
         confirm: "Discard and Quit".into(),
     };
     assert_eq!(asked(&editor, &renamed, ""), Some(question));
+    let trusting = ProfileDraft { auto_trust: !editor.draft.auto_trust, ..editor.draft.clone() };
+    assert!(asked(&editor, &trusting, "").is_some());
     shell.facade.close_editor(editor.id);
     shell.until("the sheet to close", |s| s.editor.is_none());
 

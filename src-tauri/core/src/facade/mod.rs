@@ -22,7 +22,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::helper_client::{Cause, Credentials, Totals};
 use crate::helper_installer::{HelperStatus, Installer};
-use crate::models::{encode_invalid, is_web_url, AuthType, ConnectionState, VpnProfile};
+use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices, STILL_UP_NOTICE};
 use crate::profile_store::{DeleteProfileError, ProfileStore};
 use crate::settings_store::SettingsStore;
@@ -840,8 +840,7 @@ impl State {
     fn save(&mut self, id: u64, draft: ProfileDraft, password: String) {
         let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Idle)) else { return };
         editor.error = None;
-        // A digitada antes de trocar para o navegador não vale.
-        let with_password = !password.is_empty() && draft.auth_type == AuthType::Password;
+        let with_password = draft.keeps_password(&password);
         let checked = self.store.as_ref().map_err(Clone::clone).and_then(|store| editor.merge(&draft, with_password, store));
         match checked {
             Err(reason) => editor.refuse(reason),
