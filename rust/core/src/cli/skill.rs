@@ -9,6 +9,8 @@ use serde_json::json;
 
 use super::{CliError, Out};
 
+mod system;
+
 /// A skill da versão instalada da CLI.
 const SKILL: &str = include_str!("skill/SKILL.md");
 const NAME: &str = "vpnconnect";
@@ -19,10 +21,7 @@ pub fn print(out: &Out) {
 }
 
 pub fn install(out: &Out) -> Result<(), CliError> {
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| CliError::cli("HOME is not set"))?;
+    let home = system::home().map_err(CliError::cli)?;
     let canonical = home.join(".agents").join("skills").join(NAME);
     let mut installed = vec![("universal", canonical.clone())];
     write_skill(&canonical).map_err(|e| io_error(&canonical, e))?;
@@ -72,7 +71,7 @@ fn link(canonical: &Path, dest: &Path) -> std::io::Result<()> {
     if dest.exists() {
         return write_skill(dest);
     }
-    std::os::unix::fs::symlink(canonical, dest)
+    system::link(canonical, dest)
 }
 
 fn write_skill(dir: &Path) -> std::io::Result<()> {
