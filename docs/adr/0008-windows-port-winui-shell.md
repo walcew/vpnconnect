@@ -8,9 +8,11 @@ O [ADR 0006](0006-native-swiftui-shell.md) deixou o toolkit do Windows para o AD
 - **A ponte continua sendo o UniFFI**, com o `uniffi-bindgen-cs` gerando os bindings C# no build. A casca do Windows desenha o mesmo snapshot e devolve as mesmas ações.
 - **No Windows a CLI é um executável próprio**, `vpnconnect.exe`, ao lado do `VPN Connect.exe` da janela. O [ADR 0003](0003-cli-as-app-executable-mode.md) vale só para o macOS: o motivo dele é o Keychain liberar a senha pelo binário que a gravou, e o Windows Credential Manager não tem essa regra.
 - **O Helper é um serviço do Windows que roda como LocalSystem**, registrado por um MSI por máquina, com um pedido de elevação só. O MSI chama `vpnconnect-helper.exe install`, o mesmo caminho que `helper install` e `helper uninstall` usam pela CLI e pela GUI. O binário fica em `Program Files`, onde só um administrador escreve, e por isso dispensa a conferência de SHA-256 que o macOS faz.
-- **O canal do Helper é um named pipe**, `\\.\pipe\vpnconnect-helper`. Podem usá-lo o SYSTEM, um administrador elevado e o usuário de um logon interativo ativo, no console ou por Área de Trabalho Remota.
+- **O canal do Helper é um named pipe**, `\\.\pipe\vpnconnect-helper`. Podem usá-lo o SYSTEM, um administrador elevado e o Usuário presente: o de um logon interativo ativo, no console ou por Área de Trabalho Remota.
 - **O túnel usa o Wintun**, com a DLL oficial assinada distribuída sem alteração no MSI. As rotas vão pela IP Helper API, o split DNS pela NRPT e o DNS global pelo adaptador do túnel. Nada lê a saída de `route` ou `netsh`, que muda com o idioma do sistema.
 - **As senhas ficam no Windows Credential Manager**, um item por Profile. Os Profiles ficam em `%APPDATA%\VPN Connect` e o estado do Helper em `%ProgramData%\VPN Connect`.
+- **O editor de Profile e Settings são páginas da janela**, o editor com a lista de Profiles travada. O WinUI aceita um diálogo por vez, e o gateway pode pedir um código ou a confiança num certificado com o editor aberto. O diálogo fica para os pedidos de login e as confirmações, com o pedido de login na frente.
+- **Os textos que citam o sistema são escolhidos no `core`**, por sistema: no Windows, "this PC", "Windows Credential Manager", "the notification area" e "administrator permission".
 - **A distribuição é um MSI por arquitetura** na mesma release do GitHub, com a mesma versão e a mesma tag do macOS. Assinatura Authenticode, winget, Store e atualização automática ficam de fora por enquanto.
 
 ## Considered Options
@@ -24,7 +26,6 @@ O [ADR 0006](0006-native-swiftui-shell.md) deixou o toolkit do Windows para o AD
 
 - Cada tela passa a ser desenhada duas vezes, em SwiftUI e em WinUI. O comportamento continua escrito e testado uma vez, no Rust.
 - O port implementa para o Windows o que o ADR 0006 listou: a trait `Os` e a observação da rede, o canal do Helper e a regra de quem pode usá-lo, a instalação do Helper, a leitura do DNS e o cofre de senhas. Os sinais do processo, a abertura do navegador e a instalação da skill da CLI também ganham uma versão por sistema.
-- Os textos comuns que citam o Mac, o Keychain, a barra de menus e a senha de administrador passam a variar com o sistema, ainda escritos e testados no Rust.
 - O CI ganha um job no Windows, em x64, que roda `cargo test --workspace`. O ARM64 é validado numa VM. Não há máquina x64 física de teste.
 - Sem assinatura Authenticode, o Windows avisa que o instalador é de um fornecedor desconhecido.
 - O `uniffi-bindgen-cs` acompanha uma versão exata do UniFFI: subir o UniFFI passa a depender dele.

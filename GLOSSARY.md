@@ -12,6 +12,10 @@ _Avoid_: Connection, account, server
 O processo privilegiado que o sistema mantém no ar: no macOS, um daemon que roda como root; no Windows, um serviço que roda como LocalSystem. É o dono da sessão: hospeda o Engine, cria o túnel, aplica rotas e DNS e desfaz tudo quando a sessão termina. A GUI e a CLI `vpnconnect` são clientes iguais do canal local dele.
 _Avoid_: Daemon, service, agent
 
+**Usuário presente**:
+Quem está usando a máquina agora: no macOS, o usuário do console; no Windows, o de um logon interativo ativo, no console ou por Área de Trabalho Remota. É quem o Helper atende, além do root ou do administrador.
+_Avoid_: Sessão do Windows, sessão de logon (Sessão é a conexão da VPN), usuário logado
+
 **Sessão**:
 A conexão viva de um Profile com o seu gateway, do login até o Disconnect, ou até uma expiração ou queda do túnel que a Reconexão automática não recupera. Existe no máximo uma por vez, e o Helper é o dono dela. Na GUI e na CLI, _session_.
 _Avoid_: Conexão, connection, túnel (o túnel é só a parte de rede da sessão)
