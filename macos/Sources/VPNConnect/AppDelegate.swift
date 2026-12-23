@@ -3,9 +3,17 @@ import AppKit
 /// Um segundo `terminate`, com o primeiro à espera da resposta, sairia na hora, sem perguntar.
 final class Application: NSApplication {
     fileprivate var isQuitting = false
+    private var mayLeave = false
 
     override func terminate(_ sender: Any?) {
-        if !isQuitting { super.terminate(sender) }
+        if !isQuitting || mayLeave { super.terminate(sender) }
+    }
+
+    /// A resposta ao `.terminateLater`. No Quit por evento (Dock, logout), o AppKit ainda chama `terminate`
+    /// depois dela para sair.
+    func leave() {
+        mayLeave = true
+        reply(toApplicationShouldTerminate: true)
     }
 }
 
