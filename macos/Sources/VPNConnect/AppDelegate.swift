@@ -49,7 +49,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             application?.isQuitting = false
             return .terminateCancel
         }
-        guard model.quit() else { return .terminateNow }
+        guard model.quit() else {
+            // Fachada parada. No Quit por evento o AppKit ainda chama `terminate` para sair.
+            application?.isQuitting = false
+            return .terminateNow
+        }
         Notifications.shared.isQuitting = true
         return .terminateLater
     }
