@@ -12,13 +12,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 
 use tokio_rustls::rustls::RootCertStore;
 
 use crate::engine::Tuning;
-use crate::server::{bind, serve, Authorizer};
+use crate::server::{serve, system, Authorizer};
 use crate::session::{Reconnect, Session};
 use crate::tls::CertTrust;
 use fake_os::FakeOs;
@@ -30,8 +29,8 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 pub static SAML_PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub struct Client {
-    lines: Lines<BufReader<OwnedReadHalf>>,
-    writer: OwnedWriteHalf,
+    lines: Lines<BufReader<Box<dyn AsyncRead + Send + Unpin>>>,
+    writer: Box<dyn AsyncWrite + Send + Unpin>,
 }
 
 impl Client {
@@ -108,15 +107,15 @@ pub async fn start_session(authorizer: Authorizer, session: Session) -> (PathBuf
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let listener = bind(&path).unwrap();
+    let listener = system::bind(&path).unwrap();
     let session = Arc::new(session);
     tokio::spawn(serve(listener, session.clone(), authorizer));
     (path, session)
 }
 
 pub async fn connect(path: &PathBuf) -> Client {
-    let (r, writer) = tokio::net::UnixStream::connect(path).await.unwrap().into_split();
-    Client { lines: BufReader::new(r).lines(), writer }
+    let (r, writer) = tokio::io::split(system::connect(path).await.unwrap());
+    Client { lines: BufReader::new(Box::new(r) as _).lines(), writer: Box::new(writer) }
 }
 
 /// Cliente já com o evento inicial de estado lido.

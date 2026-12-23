@@ -1,12 +1,11 @@
-use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::future::Future;
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::engine::Credentials;
@@ -14,58 +13,48 @@ use crate::net::{self, SystemOs};
 use crate::protocol::{Frame, FrameKind, Request, Response, PROTOCOL_VERSION};
 use crate::session::{Event, Session};
 
-pub const SOCKET_PATH: &str = "/var/run/vpnconnect-helper.sock";
+pub mod system;
 
-/// Decide se o uid do peer (obtido via getpeereid) pode usar o socket.
-pub type Authorizer = Arc<dyn Fn(u32) -> bool + Send + Sync>;
+use system::Peer;
 
-/// Só root e o usuário do console. O dono de /dev/console é o usuário logado na
-/// sessão gráfica (root no login window); é lido a cada checagem porque muda
-/// com a troca rápida de usuário.
-pub fn console_authorizer() -> Authorizer {
-    policy_authorizer(|| fs::metadata("/dev/console").ok().map(|m| m.uid()))
+/// Decide se quem conectou pode usar o canal.
+pub type Authorizer = Arc<dyn Fn(&Peer) -> bool + Send + Sync>;
+
+/// Onde o Helper escuta, no canal que o sistema tem. A implementação real é a de `system::bind`.
+pub trait Listener: Send + 'static {
+    type Connection: Connection;
+    /// Espera o próximo cliente.
+    fn accept(&mut self) -> impl Future<Output = io::Result<Self::Connection>> + Send;
 }
 
-/// A regra de `is_authorized` com a origem do uid do console injetável.
-pub fn policy_authorizer(console_uid: impl Fn() -> Option<u32> + Send + Sync + 'static) -> Authorizer {
-    Arc::new(move |uid| is_authorized(uid, console_uid()))
-}
-
-fn is_authorized(uid: u32, console_uid: Option<u32>) -> bool {
-    uid == 0 || Some(uid) == console_uid
-}
-
-/// Cria o socket (removendo um arquivo velho) com permissão 0666: o app sem
-/// privilégio precisa conectar, e quem decide o acesso é o `Authorizer`.
-pub fn bind(path: &Path) -> std::io::Result<UnixListener> {
-    if path.exists() {
-        fs::remove_file(path)?;
-    }
-    let listener = UnixListener::bind(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o666))?;
-    Ok(listener)
+/// A conexão de um cliente.
+pub trait Connection: AsyncRead + AsyncWrite + Send + 'static {
+    /// Quem está do outro lado, segundo o sistema.
+    fn peer(&self) -> io::Result<Peer>;
 }
 
 /// Atende até `shutdown` voltar; aí encerra a sessão ativa antes de sair, para não deixar
 /// DNS e rotas aplicados com o Helper parado.
-pub async fn run(shutdown: impl std::future::Future<Output = ()>) -> Result<(), Box<dyn std::error::Error>> {
-    let listener = bind(Path::new(SOCKET_PATH))?;
-    log::info!("Listening on {}", SOCKET_PATH);
+pub async fn run(shutdown: impl Future<Output = ()>) -> Result<(), Box<dyn std::error::Error>> {
+    let address = Path::new(system::SOCKET_PATH);
+    let listener = system::bind(address)?;
+    log::info!("Listening on {}", address.display());
     let session = Arc::new(Session::new(Arc::new(SystemOs::default())));
     let watched = session.clone();
     tokio::spawn(async move { net::watch::run(|| watched.network_changed()).await });
     tokio::select! {
-        _ = serve(listener, session.clone(), console_authorizer()) => {}
+        _ = serve(listener, session.clone(), system::authorizer()) => {}
         _ = shutdown => session.shutdown().await,
     }
+    system::unbind(address);
     Ok(())
 }
 
 /// Cada conexão roda numa task própria, para um cliente lento não travar o accept.
-pub async fn serve(listener: UnixListener, session: Arc<Session>, authorizer: Authorizer) {
+pub async fn serve(mut listener: impl Listener, session: Arc<Session>, authorizer: Authorizer) {
     loop {
         match listener.accept().await {
-            Ok((stream, _addr)) => {
+            Ok(stream) => {
                 let session = session.clone();
                 let authorizer = authorizer.clone();
                 tokio::spawn(async move {
@@ -81,23 +70,21 @@ pub async fn serve(listener: UnixListener, session: Arc<Session>, authorizer: Au
     }
 }
 
-type Writer = tokio::net::unix::OwnedWriteHalf;
-
-async fn refuse(writer: &mut Writer, uid: u32) -> Result<(), Box<dyn std::error::Error>> {
-    log::warn!("Refused uid {}", uid);
+async fn refuse(writer: &mut (impl AsyncWrite + Unpin), peer: &Peer) -> Result<(), Box<dyn std::error::Error>> {
+    log::warn!("Refused {}", peer);
     write_line(writer, &Response::error("Unauthorized".to_string())).await
 }
 
 async fn handle_connection(
-    stream: UnixStream,
+    stream: impl Connection,
     session: Arc<Session>,
     authorizer: Authorizer,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let uid = stream.peer_cred()?.uid();
-    let (reader, mut writer) = stream.into_split();
+    let peer = stream.peer()?;
+    let (reader, mut writer) = tokio::io::split(stream);
 
-    if !authorizer(uid) {
-        return refuse(&mut writer, uid).await;
+    if !authorizer(&peer) {
+        return refuse(&mut writer, &peer).await;
     }
 
     let mut lines = BufReader::new(reader).lines();
@@ -129,8 +116,8 @@ async fn handle_connection(
                 event = events.recv() => {
                     match event {
                         Ok(e) => {
-                            if !authorizer(uid) {
-                                return refuse(&mut writer, uid).await;
+                            if !authorizer(&peer) {
+                                return refuse(&mut writer, &peer).await;
                             }
                             write_frame(&mut writer, FrameKind::Event, &e).await?
                         }
@@ -141,8 +128,8 @@ async fn handle_connection(
                 }
             },
         };
-        if !authorizer(uid) {
-            return refuse(&mut writer, uid).await;
+        if !authorizer(&peer) {
+            return refuse(&mut writer, &peer).await;
         }
         let response = handle_request(&session, parsed);
         write_frame(&mut writer, FrameKind::Response, &response).await?;
@@ -177,7 +164,7 @@ fn handle_request(session: &Arc<Session>, parsed: serde_json::Result<Value>) -> 
 }
 
 async fn write_line<T: Serialize>(
-    writer: &mut Writer,
+    writer: &mut (impl AsyncWrite + Unpin),
     value: &T,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let json = serde_json::to_string(value)?;
@@ -189,7 +176,7 @@ async fn write_line<T: Serialize>(
 }
 
 async fn write_frame<T: Serialize>(
-    writer: &mut Writer,
+    writer: &mut (impl AsyncWrite + Unpin),
     kind: FrameKind,
     body: &T,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -311,24 +298,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authorizer_receives_the_peer_uid() {
-        use std::os::unix::fs::MetadataExt;
-        let seen = Arc::new(std::sync::Mutex::new(None));
-        let s = seen.clone();
-        let (path, _s) = start(Arc::new(move |uid| {
-            *s.lock().unwrap() = Some(uid);
-            true
-        }))
-        .await;
-        let mut c = connect(&path).await;
-        c.send(json!({"v": 2, "cmd": "status"})).await;
-        c.recv().await.unwrap();
-        // O arquivo do socket é deste processo, que também é o peer.
-        let my_uid = std::fs::metadata(&path).unwrap().uid();
-        assert_eq!(*seen.lock().unwrap(), Some(my_uid));
-    }
-
-    #[tokio::test]
     async fn request_is_refused_when_authorization_is_revoked_mid_connection() {
         use std::sync::atomic::AtomicBool;
         let allowed = Arc::new(AtomicBool::new(true));
@@ -367,33 +336,5 @@ mod tests {
             json!({"ok": false, "error": "Unauthorized"})
         );
         assert!(c.recv().await.is_none());
-    }
-
-    #[tokio::test]
-    async fn real_policy_through_the_socket_follows_the_console_user() {
-        use std::os::unix::fs::MetadataExt;
-        let probe = std::env::temp_dir().join(format!("ovg-uid-{}", std::process::id()));
-        std::fs::write(&probe, "").unwrap();
-        let my_uid = std::fs::metadata(&probe).unwrap().uid();
-        std::fs::remove_file(&probe).unwrap();
-        if my_uid == 0 {
-            return; // root é sempre aceito, então a regra não é exercitada
-        }
-        for (console, accepted) in [(my_uid + 1, false), (my_uid, true)] {
-            let (path, _s) = start(policy_authorizer(move || Some(console))).await;
-            let mut c = connect(&path).await;
-            c.send(json!({"v": 2, "cmd": "status"})).await;
-            // Aceito: o primeiro quadro é o evento de estado, sem `ok`.
-            assert_eq!(c.recv().await.unwrap()["ok"] != false, accepted);
-        }
-    }
-
-    #[test]
-    fn policy_accepts_only_root_and_the_console_user() {
-        assert!(is_authorized(0, Some(501)));
-        assert!(is_authorized(0, None));
-        assert!(is_authorized(501, Some(501)));
-        assert!(!is_authorized(502, Some(501)));
-        assert!(!is_authorized(501, None));
     }
 }
