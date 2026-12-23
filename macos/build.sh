@@ -4,7 +4,8 @@
 #
 # Uso: macos/build.sh <debug|release> [aarch64|x86_64]
 # Sem a arquitetura, vale a desta máquina; a outra pede o alvo do rustup (rustup target add).
-# Saída: macos/.build/app/<debug|release>/VPN Connect.app e, no release, o DMG e o .app.tar.gz ao lado.
+# Saída: macos/.build/app/<debug|release>/VPN Connect.app e, no release, o DMG e o .app.tar.gz ao lado. O
+# app é sempre o do último build, de qualquer arquitetura; o DMG e o .app.tar.gz têm a deles no nome.
 set -eu
 usage() { echo "usage: $0 <debug|release> [aarch64|x86_64]" >&2; exit 2; }
 case "${1:-}" in

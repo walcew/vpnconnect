@@ -2,7 +2,7 @@
 
 **Status:** aceito em 2026-12-22 e em vigor desde a 1.0.0, a primeira versão com a casca SwiftUI no lugar da GUI em Tauri e React.
 
-A janela desenha os próprios controles em HTML sobre uma webview. Foco, teclado, acessibilidade, menus e materiais do macOS precisam ser imitados um a um. Decidimos que **cada sistema tem a sua casca nativa** sobre o mesmo Rust. A primeira, e a única por enquanto, é a do macOS: **SwiftUI**, com AppKit onde o SwiftUI não chega, no **macOS 13 ou mais novo**. O mesmo cliente deve chegar depois ao Windows e ao Linux, e as fronteiras já são desenhadas para isso.
+A janela desenhava os próprios controles em HTML sobre uma webview. Foco, teclado, acessibilidade, menus e materiais do macOS precisavam ser imitados um a um. Decidimos que **cada sistema tem a sua casca nativa** sobre o mesmo Rust. A primeira, e a única por enquanto, é a do macOS: **SwiftUI**, com AppKit onde o SwiftUI não chega, no **macOS 13 ou mais novo**. O mesmo cliente deve chegar depois ao Windows e ao Linux, e as fronteiras já são desenhadas para isso.
 
 - **A casca não decide.** Ela desenha o snapshot do estado e devolve ações. Estado, validação e textos ficam no Rust, onde os testes alcançam.
 - **A ponte é o UniFFI**, que gera os bindings Swift a partir do Rust. Os bindings são gerados no build e não são versionados.
