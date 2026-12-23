@@ -26,6 +26,11 @@ Set-ItemProperty HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization NoLoc
 # Sem GPU de verdade o DWM desliga os efeitos e o Mica vira cor sólida; este valor os força.
 New-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\Dwm -Name ForceEffectMode -PropertyType DWord -Value 2 -Force
 
+# A senha não vence: com o prazo padrão, de 42 dias, o login automático pararia na tela de troca.
+Set-LocalUser vpn -PasswordNeverExpires $true
+# A cópia que o Windows guarda do autounattend.xml leva a senha em texto puro, e qualquer usuário a lê.
+Remove-Item C:\Windows\Panther\unattend-original.xml -Force
+
 # A chave fica por último: é o primeiro ssh aceito que diz ao vm.sh que o setup acabou.
 # Administrador usa o arquivo de chaves global, com a ACL que o sshd exige.
 Copy-Item "$cfg\authorized_keys" C:\ProgramData\ssh\administrators_authorized_keys
