@@ -1,5 +1,6 @@
 //! Os comandos dos menus do app e o menu de contexto das linhas.
 
+use super::editor::{asked_to_delete, slow_deletes};
 use super::*;
 
 /// Rótulo e se vale, na ordem do menu File, e depois o Show Log.
@@ -172,4 +173,22 @@ fn a_delete_asked_again_from_that_sheet_keeps_it_on_cancel() {
     shell.until("the confirmation", |s| s.editor.as_ref().is_some_and(|e| e.delete_confirmation.is_some()));
     shell.facade.cancel_delete_profile(editor.id);
     assert_eq!(shell.next().editor.map(|e| e.id), Some(editor.id));
+}
+
+#[test]
+fn a_keychain_that_refuses_a_delete_from_a_menu_says_why_and_keeps_the_profile() {
+    let dir = home(&[profile("alpha")]);
+    std::fs::write(dir.join("vpn-alpha"), "old").unwrap();
+    let (keychain, answer, asked) = slow_deletes(&dir);
+    let shell = Shell::open_with_keychain(dir, keychain);
+    shell.next();
+    let editor = delete(&shell, "alpha").editor.unwrap();
+    shell.facade.delete_profile(editor.id);
+    assert_eq!(asked_to_delete(&asked), "alpha");
+    answer.send(false).unwrap();
+    let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
+    let sheet = s.editor.unwrap();
+    let reason = sheet.error.map(|e| e.reason);
+    assert_eq!((reason.as_deref(), sheet.busy, sheet.delete_confirmation), (Some("Failed to delete password from Keychain: denied"), false, None));
+    assert_eq!((shell.saved().len(), shell.password("alpha").as_deref()), (1, Some("old")));
 }
