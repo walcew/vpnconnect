@@ -8,8 +8,7 @@ struct MenuBarIcon: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        // Em full tunnel o globo, como na GUI anterior: nota-se com o menu fechado.
-        Image(systemName: model.snapshot?.menu.fullTunnel == true ? "globe" : (model.snapshot?.menu.tone ?? .off).menuBarSymbol)
+        Image(systemName: (model.snapshot?.menu.icon ?? .off).symbol)
             .accessibilityLabel(model.snapshot?.menu.spokenLabel ?? "VPN Connect")
             .onAppear { AppWindows.open = openWindow }
             // Sem janela para voltar a ficar ativa, é ao abrir o menu que se relê o que a CLI gravou.

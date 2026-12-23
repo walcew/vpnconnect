@@ -191,7 +191,7 @@ fn quit_ends_the_session_or_the_login_and_waits_for_the_helper_to_say_so() {
     let states = [connected("alpha"), connecting("alpha"), waiting_saml("alpha", "https://idp.example"), resuming("alpha"), connected("gone")];
     for state in states {
         let (shell, helper) = Shell::with_helper(&[browser("alpha")], state);
-        shell.until("the session", |s| s.menu.tone != Tone::Off);
+        shell.until("the session", |s| s.menu.icon != MenuIcon::Off);
         shell.quit();
         helper.wait_for("disconnect");
         let s = shell.reached("the end to begin", |s| s.menu.state.starts_with("Disconnecting from"));
@@ -227,7 +227,7 @@ fn quit_gives_up_on_a_login_that_waits_for_its_one_time_password() {
     shell.connect("alpha");
     shell.next();
     let s = shell.next();
-    assert_eq!(s.menu.tone, Tone::Off);
+    assert_eq!(s.menu.icon, MenuIcon::Off);
     assert!(sent(&helper).is_empty(), "{:?}", sent(&helper));
 }
 
@@ -427,7 +427,7 @@ fn a_mute_helper_is_announced_only_with_a_session_known() {
         let shell = Shell::open_in(dir);
         shell.next();
         if state != idle() {
-            shell.reached("the session", |s| s.menu.tone == Tone::Connected);
+            shell.reached("the session", |s| s.menu.icon == MenuIcon::Connected);
         }
         shell.quit();
         shell.expire_quit();
@@ -452,7 +452,7 @@ fn session_opened_while_quit_waits() -> (Shell, FakeHelper, Sender<bool>) {
     wait_for_requests(&helper, "status", before + 1);
     shell.stays();
     helper.emit(connected("alpha"));
-    shell.until("the other session", |s| s.menu.tone == Tone::Connected);
+    shell.until("the other session", |s| s.menu.icon == MenuIcon::Connected);
     (shell, helper, answer)
 }
 

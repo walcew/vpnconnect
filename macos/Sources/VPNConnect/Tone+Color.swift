@@ -20,13 +20,16 @@ extension Tone {
         case .failed: "exclamationmark"
         }
     }
+}
 
+extension MenuIcon {
     /// Formas diferentes, porque o ícone na barra de menus não tem cor.
-    var menuBarSymbol: String {
+    var symbol: String {
         switch self {
-        case .off, .failed: "shield"
+        case .off: "shield"
         case .busy: "shield.lefthalf.filled"
         case .connected: "checkmark.shield.fill"
+        case .fullTunnel: "globe"
         }
     }
 }

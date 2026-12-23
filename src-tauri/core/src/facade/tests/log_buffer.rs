@@ -161,6 +161,6 @@ fn a_profile_without_extra_args_or_a_session_from_elsewhere_adds_nothing_to_the_
     shell.connect("mike");
     helper.wait_for("connect");
     helper.emit(connected("alpha"));
-    shell.until("the other session", |s| s.menu.tone == Tone::Connected);
+    shell.until("the other session", |s| s.menu.icon == MenuIcon::Connected);
     assert!(shell.facade.log_since(0).empty);
 }

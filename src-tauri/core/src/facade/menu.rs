@@ -5,7 +5,7 @@ use super::editor::{cut, Editor};
 use super::log_buffer::plain;
 use super::session::{Session, Status};
 use super::settings::Settings;
-use super::snapshot::{button, tone, Command, PanelButton, Tone, NO_PROFILES, UNREADABLE};
+use super::snapshot::{button, Command, PanelButton, NO_PROFILES, UNREADABLE};
 use crate::models::{AuthType, VpnProfile};
 
 /// Os textos dos menus do app que não esperam um snapshot: menu que nasce vazio não é criado.
@@ -52,10 +52,7 @@ pub fn app_menu_texts() -> AppMenuTexts {
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Menu {
-    /// O do ícone: sem Sessão, em andamento ou conectado. Nunca [`Tone::Failed`]: uma falha é não ter Sessão.
-    pub tone: Tone,
-    /// A Sessão no ar está em full tunnel: a casca dá ao ícone uma forma própria.
-    pub full_tunnel: bool,
+    pub icon: MenuIcon,
     /// O ícone lido pelo leitor de tela.
     pub spoken_label: String,
     pub state: String,
@@ -69,6 +66,17 @@ pub struct Menu {
     pub open: String,
     pub settings: String,
     pub quit: String,
+}
+
+/// O que o ícone na barra de menus mostra; a casca dá uma forma a cada um. Uma falha é não ter Sessão.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum MenuIcon {
+    Off,
+    /// Em andamento, ou à espera de alguém.
+    Busy,
+    Connected,
+    /// Todo o tráfego passa pela VPN: forma própria, para se notar com o menu fechado.
+    FullTunnel,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -88,7 +96,6 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
     let blocked = settings.notice(None).map(|notice| notice.title).filter(|_| holder.is_none());
     let (state, detail) = blocked.map_or_else(|| state_line(list, session), |title| (title, None));
     let leaving = matches!(session.live(), Some((_, Status::Disconnecting))) && session.waiting().is_none();
-    // Vale o que está no ar, mesmo com uma troca à espera: é por onde o tráfego sai agora.
     let full_tunnel = matches!(session.live(), Some((_, Status::Connected(up))) if up.full_tunnel);
     // A linha nem sempre é a da Sessão: numa troca, ou num Disconnect recusado, o rótulo diz à parte.
     let spoken_label = if full_tunnel && !state.ends_with("(full tunnel)") {
@@ -97,8 +104,14 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
         format!("VPN Connect, {state}")
     };
     Menu {
-        full_tunnel,
-        tone: if session.waiting().is_some() { Tone::Busy } else { session.live().map_or(Tone::Off, |(_, status)| tone(&status)) },
+        // O full tunnel no ar vem antes da troca à espera: é por onde o tráfego sai agora.
+        icon: match session.live() {
+            Some((_, Status::Connected(up))) if up.full_tunnel => MenuIcon::FullTunnel,
+            _ if session.waiting().is_some() => MenuIcon::Busy,
+            Some((_, Status::Connected(_))) => MenuIcon::Connected,
+            Some(_) => MenuIcon::Busy,
+            None => MenuIcon::Off,
+        },
         spoken_label,
         state,
         detail,

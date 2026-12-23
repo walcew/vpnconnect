@@ -4,9 +4,9 @@ use super::settings::{missing, open_on, outdated, until_helper, Mac};
 use super::*;
 
 /// A linha de estado, o tom do ícone, os Profiles marcados e se o Disconnect vale.
-fn menu(s: &Snapshot) -> (&str, Tone, Vec<&str>, bool) {
+fn menu(s: &Snapshot) -> (&str, MenuIcon, Vec<&str>, bool) {
     let marked = s.menu.profiles.iter().filter(|p| p.checked).map(|p| p.id.as_str()).collect();
-    (s.menu.state.as_str(), s.menu.tone, marked, s.menu.disconnect.enabled)
+    (s.menu.state.as_str(), s.menu.icon, marked, s.menu.disconnect.enabled)
 }
 
 /// O comando do item deste Profile, como a casca o devolve ao clicar.
@@ -20,7 +20,7 @@ fn click(shell: &Shell, id: &str) {
 fn the_menu_without_a_session_lists_the_profiles_and_the_actions() {
     let shell = Shell::open(&[browser("alpha"), browser("mike")]);
     let s = shell.next();
-    assert_eq!(menu(&s), ("Not connected", Tone::Off, vec![], false));
+    assert_eq!(menu(&s), ("Not connected", MenuIcon::Off, vec![], false));
     assert_eq!(s.menu.spoken_label, "VPN Connect, Not connected");
     let items: Vec<_> = s.menu.profiles.iter().map(|p| (p.label.as_str(), p.enabled)).collect();
     assert_eq!((s.menu.profiles_title.as_str(), items, &s.menu.empty), ("Profiles", vec![("alpha (SAML)", true), ("mike (SAML)", true)], &None));
@@ -45,14 +45,14 @@ fn the_menu_says_how_each_profile_signs_in() {
 fn the_menu_says_each_state_in_words_and_marks_the_owner() {
     let full = json!({"state": "connected", "profile_id": "alpha", "ip": "10.0.0.2", "since": "2026-03-04T08:00:00Z", "full_tunnel": true});
     let cases = [
-        (connecting("alpha"), "Connecting to alpha…", Tone::Busy),
-        (waiting_saml("alpha", "https://idp.example"), "Waiting for sign-in to alpha…", Tone::Busy),
-        (waiting_push("alpha"), "Waiting for approval on your phone…", Tone::Busy),
-        (waiting_otp("alpha", "Code"), "Waiting for a code for alpha…", Tone::Busy),
-        (connected("alpha"), "Connected to alpha", Tone::Connected),
-        (full, "Connected to alpha (full tunnel)", Tone::Connected),
-        (resuming("alpha"), "Reconnecting to alpha…", Tone::Busy),
-        (connected("gone"), "Connected to another Profile", Tone::Connected),
+        (connecting("alpha"), "Connecting to alpha…", MenuIcon::Busy),
+        (waiting_saml("alpha", "https://idp.example"), "Waiting for sign-in to alpha…", MenuIcon::Busy),
+        (waiting_push("alpha"), "Waiting for approval on your phone…", MenuIcon::Busy),
+        (waiting_otp("alpha", "Code"), "Waiting for a code for alpha…", MenuIcon::Busy),
+        (connected("alpha"), "Connected to alpha", MenuIcon::Connected),
+        (full, "Connected to alpha (full tunnel)", MenuIcon::FullTunnel),
+        (resuming("alpha"), "Reconnecting to alpha…", MenuIcon::Busy),
+        (connected("gone"), "Connected to another Profile", MenuIcon::Connected),
     ];
     let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], idle());
     shell.next();
@@ -70,22 +70,29 @@ fn the_menu_says_each_state_in_words_and_marks_the_owner() {
 fn the_icon_says_the_full_tunnel_while_the_traffic_goes_through_it() {
     let mut full = connected("alpha");
     full["full_tunnel"] = json!(true);
-    let icon = |s: &Snapshot| (s.menu.full_tunnel, s.menu.spoken_label.clone());
-    let (shell, helper) = with_otp_profile(full.clone());
+    let icon = |s: &Snapshot| (s.menu.icon, s.menu.spoken_label.clone());
+    let (shell, helper) = with_otp_profile(full);
     let s = shell.until_title("Connected");
-    assert_eq!(icon(&s), (true, "VPN Connect, Connected to alpha (full tunnel)".into()));
+    assert_eq!(icon(&s), (MenuIcon::FullTunnel, "VPN Connect, Connected to alpha (full tunnel)".into()));
     // Enquanto a troca espera o OTP, a Sessão segue no ar e o tráfego, na VPN.
     click(&shell, "mike");
     let s = shell.until("the request", |s| s.request.is_some());
-    assert_eq!(icon(&s), (true, "VPN Connect, full tunnel, Connecting to mike…".into()));
+    assert_eq!(icon(&s), (MenuIcon::FullTunnel, "VPN Connect, full tunnel, Connecting to mike…".into()));
     // Na Reconexão automática a rede está desfeita.
     helper.emit(resuming("alpha"));
-    let s = shell.until_title("Reconnecting…");
-    assert!(!s.menu.full_tunnel);
+    assert_eq!(shell.until_title("Reconnecting…").menu.icon, MenuIcon::Busy);
     helper.emit(connected("alpha"));
     let s = shell.until_title("Connected");
-    assert!(!s.menu.full_tunnel);
     assert!(!s.menu.spoken_label.contains("full tunnel"), "{}", s.menu.spoken_label);
+}
+
+/// Sem full tunnel, uma troca à espera é o que o ícone mostra.
+#[test]
+fn the_icon_is_busy_while_a_switch_waits_on_a_split_tunnel_session() {
+    let (shell, _helper) = with_otp_profile(connected("alpha"));
+    assert_eq!(shell.until_title("Connected").menu.icon, MenuIcon::Connected);
+    click(&shell, "mike");
+    assert_eq!(shell.until("the request", |s| s.request.is_some()).menu.icon, MenuIcon::Busy);
 }
 
 #[test]
@@ -95,17 +102,17 @@ fn the_menu_keeps_how_the_last_session_ended_without_a_mark() {
         shell.until_title("Connected");
         helper.emit(lost(cause));
         let s = shell.until_title("Not connected");
-        assert_eq!(menu(&s), (line, Tone::Off, vec![], false));
+        assert_eq!(menu(&s), (line, MenuIcon::Off, vec![], false));
     }
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connecting("alpha"));
     shell.until_title("Connecting…");
     helper.emit(failed("Wrong password"));
-    assert_eq!(menu(&shell.until_title("Couldn’t connect")), ("Couldn’t connect to alpha", Tone::Off, vec![], false));
+    assert_eq!(menu(&shell.until_title("Couldn’t connect")), ("Couldn’t connect to alpha", MenuIcon::Off, vec![], false));
 
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
     shell.until_title("Connected");
     helper.emit(json!({"state": "disconnected", "reason": "Something else"}));
-    assert_eq!(menu(&shell.until_title("Not connected")), ("The session with alpha ended", Tone::Off, vec![], false));
+    assert_eq!(menu(&shell.until_title("Not connected")), ("The session with alpha ended", MenuIcon::Off, vec![], false));
 }
 
 #[test]
@@ -171,7 +178,7 @@ fn a_click_in_the_menu_connects_switches_and_does_nothing_on_the_owner() {
     click(&shell, "alpha");
     helper.wait_for("connect");
     helper.emit(connected("alpha"));
-    shell.until("the session", |s| s.menu.tone == Tone::Connected);
+    shell.until("the session", |s| s.menu.icon == MenuIcon::Connected);
 
     // No dono, nada: a resposta é o mesmo snapshot, e os pedidos saem em ordem.
     let before = shell.shown.borrow().clone();
@@ -182,13 +189,13 @@ fn a_click_in_the_menu_connects_switches_and_does_nothing_on_the_owner() {
     helper.wait_for("disconnect");
     let s = shell.reached("the switch", |s| s.menu.state == "Connecting to mike…");
     // A Sessão ainda é do alpha.
-    assert_eq!((menu(&s).1, menu(&s).2), (Tone::Busy, vec!["alpha"]));
+    assert_eq!((menu(&s).1, menu(&s).2), (MenuIcon::Busy, vec!["alpha"]));
     helper.emit(idle());
     wait_for_requests(&helper, "connect", 2);
     assert_eq!((asked(&helper), connects(&helper)), (vec!["connect".into(), "disconnect".into(), "connect".to_string()], vec!["alpha".into(), "mike".to_string()]));
     helper.emit(connected("mike"));
-    let s = shell.until("the new session", |s| s.menu.tone == Tone::Connected);
-    assert_eq!(menu(&s), ("Connected to mike", Tone::Connected, vec!["mike"], true));
+    let s = shell.until("the new session", |s| s.menu.icon == MenuIcon::Connected);
+    assert_eq!(menu(&s), ("Connected to mike", MenuIcon::Connected, vec!["mike"], true));
 }
 
 #[test]
@@ -197,7 +204,7 @@ fn a_click_on_a_profile_with_otp_brings_the_window_and_disconnect_gives_up_on_it
     shell.until_title("Connected");
     click(&shell, "mike");
     let s = shell.until("the request", |s| s.request.is_some());
-    assert_eq!((shell.raised(), menu(&s)), (1, ("Connecting to mike…", Tone::Busy, vec!["alpha"], true)));
+    assert_eq!((shell.raised(), menu(&s)), (1, ("Connecting to mike…", MenuIcon::Busy, vec!["alpha"], true)));
     assert!(sent(&helper).is_empty(), "{:?}", sent(&helper));
 
     // A janela abre no Profile do pedido, e não no que estava selecionado.
@@ -207,7 +214,7 @@ fn a_click_on_a_profile_with_otp_brings_the_window_and_disconnect_gives_up_on_it
 
     shell.facade.perform(s.menu.disconnect.command);
     let s = shell.next();
-    assert_eq!((s.request.is_none(), menu(&s)), (true, ("Disconnecting from alpha…", Tone::Busy, vec!["alpha"], false)));
+    assert_eq!((s.request.is_none(), menu(&s)), (true, ("Disconnecting from alpha…", MenuIcon::Busy, vec!["alpha"], false)));
 }
 
 #[test]
@@ -217,11 +224,11 @@ fn disconnect_in_the_menu_during_a_switch_gives_up_on_the_target_without_asking_
     click(&shell, "mike");
     helper.wait_for("disconnect");
     let s = shell.reached("the switch", |s| status(s, "alpha") == Some(("Disconnecting…", Tone::Busy)));
-    assert_eq!(menu(&s), ("Connecting to mike…", Tone::Busy, vec!["alpha"], true));
+    assert_eq!(menu(&s), ("Connecting to mike…", MenuIcon::Busy, vec!["alpha"], true));
     shell.facade.perform(s.menu.disconnect.command);
-    assert_eq!(menu(&shell.next()), ("Disconnecting from alpha…", Tone::Busy, vec!["alpha"], false));
+    assert_eq!(menu(&shell.next()), ("Disconnecting from alpha…", MenuIcon::Busy, vec!["alpha"], false));
     helper.emit(idle());
-    shell.until("the end", |s| s.menu.tone == Tone::Off);
+    shell.until("the end", |s| s.menu.icon == MenuIcon::Off);
     // Os pedidos saem em ordem: um segundo disconnect viria antes deste connect.
     click(&shell, "mike");
     helper.wait_for("connect");
@@ -234,9 +241,9 @@ fn disconnect_in_the_menu_is_off_while_the_session_is_already_ending() {
     shell.until_title("Connected");
     shell.facade.perform(Command::Disconnect);
     let s = shell.until_title("Disconnecting…");
-    assert_eq!(menu(&s), ("Disconnecting from alpha…", Tone::Busy, vec!["alpha"], false));
+    assert_eq!(menu(&s), ("Disconnecting from alpha…", MenuIcon::Busy, vec!["alpha"], false));
     helper.emit(idle());
-    assert_eq!(menu(&shell.until_title("Not connected")), ("Not connected", Tone::Off, vec![], false));
+    assert_eq!(menu(&shell.until_title("Not connected")), ("Not connected", MenuIcon::Off, vec![], false));
 }
 
 #[test]
@@ -245,7 +252,7 @@ fn a_refused_disconnect_is_said_in_the_menu_and_the_session_stays_marked() {
     shell.until_title("Connected");
     click(&shell, "mike");
     let s = shell.until("the refusal", |s| s.menu.state == "Couldn’t disconnect alpha");
-    assert_eq!(menu(&s), ("Couldn’t disconnect alpha", Tone::Connected, vec!["alpha"], true));
+    assert_eq!(menu(&s), ("Couldn’t disconnect alpha", MenuIcon::Connected, vec!["alpha"], true));
     // A janela abre na Sessão que continua; o motivo está no painel de quem o pediu.
     select(&shell, "mike");
     shell.facade.window_opened();
@@ -264,8 +271,8 @@ fn a_refused_disconnect_is_forgotten_when_that_session_ends() {
         click(&shell, "mike");
         shell.until("the refusal", |s| s.menu.state == "Couldn’t disconnect alpha");
         helper.emit(end);
-        let s = shell.until("the end", |s| s.menu.tone == Tone::Off);
-        assert_eq!((menu(&s), header(&s).subtitle.as_str()), ((line, Tone::Off, vec![], false), "Ready to connect."));
+        let s = shell.until("the end", |s| s.menu.icon == MenuIcon::Off);
+        assert_eq!((menu(&s), header(&s).subtitle.as_str()), ((line, MenuIcon::Off, vec![], false), "Ready to connect."));
     }
 }
 
@@ -289,16 +296,16 @@ fn a_refusal_that_arrives_after_another_session_began_is_not_said() {
     shell.until("the switch given up", |s| s.menu.state == "Disconnecting from alpha…");
     release.send(()).unwrap();
     let s = shell.until("the other session", |s| s.menu.state != "Disconnecting from alpha…");
-    assert_eq!(menu(&s), ("Connected to zulu", Tone::Connected, vec!["zulu"], true));
+    assert_eq!(menu(&s), ("Connected to zulu", MenuIcon::Connected, vec!["zulu"], true));
 }
 
 #[test]
 fn a_failed_login_or_a_dropped_session_does_not_take_the_selection_when_the_window_opens() {
     for (state, end) in [(connecting("alpha"), failed("Wrong password")), (connected("alpha"), lost("expired"))] {
         let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], state);
-        shell.until("the session", |s| s.menu.tone != Tone::Off);
+        shell.until("the session", |s| s.menu.icon != MenuIcon::Off);
         helper.emit(end);
-        shell.until("the end", |s| s.menu.tone == Tone::Off);
+        shell.until("the end", |s| s.menu.icon == MenuIcon::Off);
         select(&shell, "mike");
         shell.facade.window_opened();
         assert_eq!(shell.next().selected_id.as_deref(), Some("mike"));
@@ -309,7 +316,7 @@ fn a_failed_login_or_a_dropped_session_does_not_take_the_selection_when_the_wind
 fn without_a_usable_helper_the_profiles_are_off_and_the_line_says_why() {
     let (shell, mac) = open_on(home(&[browser("alpha")]), missing());
     let s = shell.shown.borrow().clone().unwrap();
-    assert_eq!((menu(&s), s.menu.profiles[0].enabled), (("The Helper isn’t installed", Tone::Off, vec![], false), false));
+    assert_eq!((menu(&s), s.menu.profiles[0].enabled), (("The Helper isn’t installed", MenuIcon::Off, vec![], false), false));
     assert_eq!(s.menu.detail, None);
     shell.facade.perform(Command::InstallHelper);
     assert_eq!(shell.next().menu.state, "Installing the Helper…");
@@ -325,8 +332,8 @@ fn a_session_on_an_outdated_helper_is_what_the_line_says() {
     let (_mac, installer): (Mac, _) = Mac::new(outdated());
     let keychain = file_keychain(&dir);
     let shell = Shell::open_with(dir, keychain, installer);
-    let s = shell.until("both", |s| s.menu.tone == Tone::Connected && s.helper_notice.is_none() && !s.menu.profiles[0].enabled);
-    assert_eq!(menu(&s), ("Connected to alpha", Tone::Connected, vec!["alpha"], true));
+    let s = shell.until("both", |s| s.menu.icon == MenuIcon::Connected && s.helper_notice.is_none() && !s.menu.profiles[0].enabled);
+    assert_eq!(menu(&s), ("Connected to alpha", MenuIcon::Connected, vec!["alpha"], true));
 }
 
 #[test]
