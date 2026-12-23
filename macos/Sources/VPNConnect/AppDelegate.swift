@@ -61,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `false` se a pessoa preferiu voltar à sheet de Profile, com o que ainda não salvou. Sem resposta no
     /// logout, quem decide é o macOS.
     private func mayDiscardProfile() -> Bool {
-        guard let editor = model.snapshot?.editor, let typed = model.typedProfile?(),
+        guard let editor = model.snapshot?.editor, let typed = model.typedProfile,
               let question = quitConfirmation(editor: editor, draft: typed.draft, password: typed.password)
         else { return true }
         // O Quit pode vir do Dock ou da barra de menus, com o app escondido ou atrás de outro. A janela fica

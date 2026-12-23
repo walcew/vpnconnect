@@ -39,7 +39,7 @@ struct MainView: View {
                 onAskDelete: { model.askDeleteProfile(editor.id) },
                 onCancelDelete: { model.cancelDeleteProfile(editor.id) },
                 onDelete: { model.deleteProfile(editor.id) },
-                onTyped: { model.typedProfile = $0 }
+                onShow: { model.typedProfile = $0 }
             )
             .id(editor.id)
             // A janela mostra uma sheet por vez: com esta aberta, o pedido de um login vai sobre ela.

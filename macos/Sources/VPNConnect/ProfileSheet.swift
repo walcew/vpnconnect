@@ -11,8 +11,9 @@ struct ProfileSheet: View {
     let onAskDelete: () -> Void
     let onCancelDelete: () -> Void
     let onDelete: () -> Void
-    /// Como ler o que está digitado, para a pergunta do Quit; `nil` quando a sheet sai.
-    let onTyped: ((() -> (draft: ProfileDraft, password: String))?) -> Void
+    /// Entrega onde fica o que se digita, para a pergunta do Quit. Quem recebe o guarda por referência
+    /// fraca: nada se apaga na saída de uma sheet, que assim não apaga o da seguinte.
+    let onShow: (Typed) -> Void
     @StateObject private var typed: Typed
     @FocusState private var focused: Field?
 
@@ -23,7 +24,7 @@ struct ProfileSheet: View {
         onAskDelete: @escaping () -> Void,
         onCancelDelete: @escaping () -> Void,
         onDelete: @escaping () -> Void,
-        onTyped: @escaping ((() -> (draft: ProfileDraft, password: String))?) -> Void
+        onShow: @escaping (Typed) -> Void
     ) {
         self.editor = editor
         self.onSave = onSave
@@ -31,12 +32,12 @@ struct ProfileSheet: View {
         self.onAskDelete = onAskDelete
         self.onCancelDelete = onCancelDelete
         self.onDelete = onDelete
-        self.onTyped = onTyped
+        self.onShow = onShow
         _typed = StateObject(wrappedValue: Typed(editor))
     }
 
     /// O que a pessoa digita fica aqui até o Save, e some com a sheet.
-    private final class Typed: ObservableObject {
+    final class Typed: ObservableObject {
         @Published var draft: ProfileDraft
         @Published var password = ""
         @Published var advanced: Bool
@@ -45,7 +46,7 @@ struct ProfileSheet: View {
         /// Sobe a cada recusa: o motivo é sempre o mesmo, e a sheet precisa rolar até ele de novo.
         @Published var certificateRefusals = 0
         /// O último campo com o foco, que se perde enquanto a sheet espera o Keychain.
-        var lastFocused: Field?
+        fileprivate var lastFocused: Field?
 
         init(_ editor: ProfileEditor) {
             draft = editor.draft
@@ -53,7 +54,7 @@ struct ProfileSheet: View {
         }
     }
 
-    private enum Field { case name, host, port, username, password, loginOption, dnsDomains, networks, certificate }
+    fileprivate enum Field { case name, host, port, username, password, loginOption, dnsDomains, networks, certificate }
 
     /// O campo de um certificado novo, com o botão e o motivo.
     private static let certificateEntry = "certificateEntry"
@@ -140,9 +141,8 @@ struct ProfileSheet: View {
         .background(ConfirmationAlert(confirmation: editor.deleteConfirmation, onCancel: onCancelDelete, onConfirm: onDelete))
         .onAppear {
             focused = editor.focusNetworks ? .networks : .name
-            onTyped { [typed] in (typed.draft, typed.password) }
+            onShow(typed)
         }
-        .onDisappear { onTyped(nil) }
         // O valor vem do parâmetro: aqui, `editor` ainda é o de antes.
         .onChange(of: editor.error) { error in
             guard let error else { return }

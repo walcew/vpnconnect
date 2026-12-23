@@ -15,8 +15,8 @@ final class AppModel: ObservableObject {
     let throughput = ThroughputModel()
     let log = LogModel()
     let sidebar = SidebarModel()
-    /// O que está digitado na sheet de Profile, enquanto ela está no ar.
-    var typedProfile: (() -> (draft: ProfileDraft, password: String))?
+    /// O que está digitado na última sheet de Profile. Só vale com um editor no snapshot.
+    weak var typedProfile: ProfileSheet.Typed?
     private var facade: Facade?
 
     init() {
