@@ -1,6 +1,6 @@
 //! O menu da barra de menus: o estado numa linha, os Profiles e as ações gerais.
 
-use super::editor::{cut, Editor, Phase};
+use super::editor::{cut, Editor};
 use super::session::{Session, Status};
 use super::settings::Settings;
 use super::snapshot::{button, tone, Command, PanelButton, Tone, NO_PROFILES, UNREADABLE};
@@ -39,7 +39,6 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
     // Sem Sessão a mostrar, vale mais dizer por que os Profiles estão desligados.
     let blocked = settings.notice(None).map(|notice| notice.title).filter(|_| holder.is_none());
     let state = blocked.unwrap_or_else(|| state_line(list, session));
-    let deleting = editor.filter(|e| matches!(e.phase, Phase::Deleting { .. })).map(|e| e.profile_id.as_str());
     let leaving = matches!(session.live(), Some((_, Status::Disconnecting))) && session.waiting().is_none();
     Menu {
         tone: if session.waiting().is_some() { Tone::Busy } else { session.live().map_or(Tone::Off, |(_, status)| tone(&status)) },
@@ -52,7 +51,7 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
                 id: p.id.clone(),
                 label: fitted(&p.name),
                 checked: holder == Some(&p.id),
-                enabled: !settings.blocks_connect() && deleting != Some(&p.id),
+                enabled: !settings.blocks_connect() && !editor.is_some_and(|e| e.deletes(&p.id)),
                 command: Command::Connect { profile_id: p.id.clone() },
             })
             .collect(),

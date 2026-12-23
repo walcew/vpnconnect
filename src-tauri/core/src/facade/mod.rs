@@ -728,7 +728,7 @@ impl State {
             return;
         }
         // Um Profile que está sendo excluído não conecta.
-        if self.editor.as_ref().is_some_and(|e| matches!(e.phase, Phase::Deleting { .. }) && e.profile_id == profile_id) {
+        if self.editor.as_ref().is_some_and(|e| e.deletes(profile_id)) {
             return;
         }
         self.settled = true;

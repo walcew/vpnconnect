@@ -82,13 +82,13 @@ impl SavedPassword {
 
 /// Uma gravação ou exclusão em curso: ao fim dela, por onde for, desconta-a e avisa a fachada.
 struct Writing<'a> {
-    left: &'a AtomicUsize,
+    pending: &'a AtomicUsize,
     done: &'a Sender<Action>,
 }
 
 impl Drop for Writing<'_> {
     fn drop(&mut self) {
-        self.left.fetch_sub(1, SeqCst);
+        self.pending.fetch_sub(1, SeqCst);
         let _ = self.done.send(Action::KeychainIdle);
     }
 }
@@ -155,7 +155,7 @@ impl Requests {
         let socket = requester.socket.clone();
         std::thread::spawn(move || {
             for job in jobs {
-                let _writing = (!matches!(job, KeychainJob::Prepare(..))).then(|| Writing { left: &writing, done: &done });
+                let _writing = (!matches!(job, KeychainJob::Prepare(..))).then(|| Writing { pending: &writing, done: &done });
                 let action = match job {
                     // As mesmas checagens da CLI e da GUI em Tauri. O OTP a fachada pede depois.
                     KeychainJob::Prepare(id, profile) => {

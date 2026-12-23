@@ -294,6 +294,11 @@ impl Editor {
         Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), phase: Phase::Idle, error: None, refusals: 0 }
     }
 
+    /// A exclusão deste Profile foi confirmada e está em curso: ele já não conecta.
+    pub fn deletes(&self, profile_id: &str) -> bool {
+        matches!(self.phase, Phase::Deleting { .. }) && self.profile_id == profile_id
+    }
+
     pub fn busy(&self) -> bool {
         matches!(self.phase, Phase::Saving(_) | Phase::Deleting { .. })
     }
