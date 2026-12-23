@@ -46,7 +46,7 @@ qemu() {
     -drive if=pflash,format=raw,readonly=on,file="$share/edk2-aarch64-code.fd" \
     -drive if=pflash,format=raw,file="$DIR/$NAME-efivars.fd" \
     -device "${GPU:-virtio-gpu-pci,xres=1920,yres=1080}" -device qemu-xhci -device usb-kbd -device usb-tablet \
-    -drive if=none,id=hd,file="$DISK",discard=unmap -device nvme,drive=hd,serial=vpn0,bootindex=1 \
+    -drive if=none,id=hd,file="$DISK",discard=unmap -device nvme,drive=hd,serial=vpn0,bootindex=0 \
     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:$PORT-:22 -device virtio-net-pci,netdev=n0 \
     -display none -qmp unix:"$DIR/qmp.sock",server=on,wait=off \
     -daemonize -pidfile "$DIR/qemu.pid" "$@"
@@ -136,8 +136,9 @@ create() {
   share="$(brew --prefix qemu)/share/qemu"
   cp "$share/edk2-aarch64-vars.fd" "$DIR/$NAME-efivars.fd"
   qemu-img create -q -f qcow2 "$DISK" 64G
-  # O instalador não tem driver do virtio-gpu: instala no ramfb.
-  GPU=ramfb qemu -drive if=none,id=cd0,media=cdrom,readonly=on,file="$ISO" -device usb-storage,drive=cd0,bootindex=0 \
+  # O instalador não tem driver do virtio-gpu: instala no ramfb. A ISO vem depois do disco: vazio, o
+  # firmware o pula; com a ISO na frente, o reinício no meio da instalação pode travar nela.
+  GPU=ramfb qemu -drive if=none,id=cd0,media=cdrom,readonly=on,file="$ISO" -device usb-storage,drive=cd0,bootindex=1 \
     -drive if=none,id=cd1,media=cdrom,readonly=on,file="$DIR/config.iso" -device usb-storage,drive=cd1
   # "Press any key to boot from CD or DVD": sem tecla o UEFI pula a ISO. Espaço por 15 s numa
   # conexão só; depois o instalador já abriu e o espaço apertaria um botão dele. O -w do nc tem que
