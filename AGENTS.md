@@ -4,7 +4,7 @@ Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login
 
 ## Estrutura
 
-- `macos/`: a casca SwiftUI ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)), um pacote SwiftPM, e o `build.sh`, que monta o app. O ícone, `icon.icns`, é o desenho de `icon.svg`.
+- `macos/`: a casca SwiftUI ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)), um pacote SwiftPM, e o `build.sh`, que monta o app. O ícone, `icon.icns`, é o desenho de `icon.svg`. Para gerá-lo de novo, veja "Testes e build".
 - `rust/`: o workspace. `core` tem o estado e os textos da GUI, a CLI e a ponte UniFFI; `helper`, o Helper com os dois Engines; `fake-helper`, o Helper falso dos testes.
 - Regra nova vai para o `rust/core`, para servir à CLI e à casca.
 
@@ -49,6 +49,19 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 - App: `macos/build.sh debug` gera os bindings e monta `macos/.build/app/debug/VPN Connect.app`. O `release` monta também o DMG e o `.app.tar.gz`, com o mesmo script que a release usa. O segundo argumento é a arquitetura (`aarch64` ou `x86_64`).
 - Para abrir o app com Profiles fictícios, crie-os com a CLI do bundle de debug e rode o `Contents/MacOS/vpnconnect` dele com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ele abre os seus Profiles.
 - A versão do app, do Helper e da CLI sai do `rust/Cargo.toml`. A tag da release é `v` mais ela, e o workflow recusa outra.
+- Ícone: depois de mudar `macos/icon.svg`, gere o `icon.icns` só com ferramentas do sistema, a partir da raiz. Quem desenha é o Quick Look, porque o `sips` ignora a sombra do SVG.
+
+  ```sh
+  out=$(mktemp -d) && mkdir "$out/icon.iconset"
+  qlmanage -t -s 1024 -o "$out" macos/icon.svg
+  for n in 16 32 128 256 512; do
+    sips -z $n $n "$out/icon.svg.png" --out "$out/icon.iconset/icon_${n}x$n.png"
+    sips -z $((n * 2)) $((n * 2)) "$out/icon.svg.png" --out "$out/icon.iconset/icon_${n}x$n@2x.png"
+  done
+  iconutil -c icns "$out/icon.iconset" -o "$out/icon.icns" && echo "$out/icon.icns"
+  ```
+
+  Confira o resultado e copie-o para `macos/icon.icns`.
 
 ## Idioma
 
