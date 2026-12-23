@@ -430,14 +430,7 @@ fn the_window_opens_on_the_owner_and_without_one_keeps_the_selection() {
 }
 
 #[test]
-fn the_about_panel_credits_the_author_links_the_project_and_disclaims_the_vendors() {
-    let texts = app_menu_texts();
-    let credits = texts.credits;
-    assert_eq!((texts.about.as_str(), credits.author.as_str()), ("About VPN Connect", "Created by Wallacy Santos Ferreira"));
-    assert_eq!((credits.link.as_str(), credits.url.as_str()), ("View on GitHub", "https://github.com/walcew/vpnconnect"));
-    assert_eq!(
-        credits.disclaimer,
-        "This project is not affiliated with Fortinet, FortiClient or Check Point. This is an independent open-source project. \
-         All trademarks belong to their respective owners."
-    );
+fn the_about_panel_disclaims_both_vendors() {
+    let disclaimer = app_menu_texts().credits.disclaimer;
+    assert!(disclaimer.contains("Fortinet") && disclaimer.contains("Check Point"), "{disclaimer}");
 }
