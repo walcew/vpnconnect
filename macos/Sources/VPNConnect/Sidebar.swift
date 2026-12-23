@@ -76,8 +76,8 @@ struct Sidebar: View {
 
     /// Sem o que excluir, a tecla fica com o sistema, que avisa com o som de sempre.
     private var deleteSelected: (() -> Void)? {
-        guard let delete = row(snapshot.selectedId)?.menu.delete, delete.enabled else { return nil }
-        return { onPerform(delete.command) }
+        let delete = snapshot.commands.delete
+        return delete.enabled ? { onPerform(delete.command) } : nil
     }
 }
 
