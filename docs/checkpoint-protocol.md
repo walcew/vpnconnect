@@ -1,6 +1,6 @@
 # Protocolo Check Point (túnel SSL) no Engine
 
-O que o Engine Check Point do Helper (`src-tauri/helper/src/checkpoint/`) implementa hoje: canal de controle, login pelo provedor de identidade (IdP) no navegador ou por senha (com o OTP que o gateway pedir, ver o [ADR 0005](adr/0005-checkpoint-password-login.md)), túnel SSL com quadros de controle e de dados, e signout. Escrito a partir do entendimento do comportamento público de clientes de terceiros (snx-rs, AGPL-3.0, e cpyvpn, GPLv3), lidos só como referência de protocolo, como manda o [ADR 0004](adr/0004-engine-trait-and-checkpoint-engine.md). Nenhum código deles foi copiado, traduzido ou linkado.
+O que o Engine Check Point do Helper (`rust/helper/src/checkpoint/`) implementa hoje: canal de controle, login pelo provedor de identidade (IdP) no navegador ou por senha (com o OTP que o gateway pedir, ver o [ADR 0005](adr/0005-checkpoint-password-login.md)), túnel SSL com quadros de controle e de dados, e signout. Escrito a partir do entendimento do comportamento público de clientes de terceiros (snx-rs, AGPL-3.0, e cpyvpn, GPLv3), lidos só como referência de protocolo, como manda o [ADR 0004](adr/0004-engine-trait-and-checkpoint-engine.md). Nenhum código deles foi copiado, traduzido ou linkado.
 
 Marcas: **ref** = como os clientes de referência fazem, ainda sem prova contra o gateway de validação; **obs** = visto no gateway de validação; **inf** = inferência nossa.
 

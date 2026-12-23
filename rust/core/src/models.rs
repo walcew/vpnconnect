@@ -149,7 +149,7 @@ pub enum ConnectionState {
         dns_servers: Vec<String>,
         /// Domains that use this DNS; empty = the VPN's DNS is the global resolver.
         dns_domains: Vec<String>,
-        /// Todo o tráfego da máquina passa pela VPN; a janela, a tray e a notificação avisam.
+        /// Todo o tráfego da máquina passa pela VPN; a janela, a barra de menus e a notificação avisam.
         full_tunnel: bool,
     },
     Disconnecting,
@@ -179,7 +179,7 @@ pub fn encode_invalid(url: &str) -> String {
     out
 }
 
-/// O aviso de full tunnel na tray e na notificação.
+/// O aviso de full tunnel na barra de menus e na notificação.
 pub const FULL_TUNNEL_NOTICE: &str = "Full tunnel: all traffic goes through the VPN";
 
 impl ConnectionState {
