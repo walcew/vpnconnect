@@ -95,6 +95,24 @@ fn the_icon_is_busy_while_a_switch_waits_on_a_split_tunnel_session() {
     assert_eq!(shell.until("the request", |s| s.request.is_some()).menu.icon, MenuIcon::Busy);
 }
 
+/// O rótulo sai do estado, e não da linha: um nome que termina como ela não o confunde.
+#[test]
+fn a_profile_named_like_the_full_tunnel_line_does_not_hide_the_full_tunnel() {
+    let mut full = connected("alpha");
+    full["full_tunnel"] = json!(true);
+    let dir = home(&[VpnProfile { name: "Office (full tunnel)".into(), ..browser("alpha") }]);
+    let _helper = FakeHelper::start(&dir.join("helper.sock"), full, |r| match r["cmd"].as_str() {
+        Some("disconnect") => vec![refusal("Not now")],
+        _ => vec![current_state()],
+    });
+    let shell = Shell::open_in(dir);
+    let s = shell.until_title("Connected");
+    assert_eq!(s.menu.spoken_label, "VPN Connect, Connected to Office (full tunnel) (full tunnel)");
+    shell.press("Disconnect");
+    let s = shell.until("the refusal", |s| s.menu.state.starts_with("Couldn’t disconnect"));
+    assert_eq!(s.menu.spoken_label, "VPN Connect, full tunnel, Couldn’t disconnect Office (full tunnel)");
+}
+
 #[test]
 fn the_menu_keeps_how_the_last_session_ended_without_a_mark() {
     for (cause, line) in [("tunnel-dropped", "The tunnel to alpha dropped · 14:32"), ("expired", "The session with alpha expired · 14:32")] {

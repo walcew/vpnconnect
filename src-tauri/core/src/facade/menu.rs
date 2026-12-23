@@ -94,11 +94,11 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
     let holder = session.holder();
     // Sem Sessão a mostrar, vale mais dizer por que os Profiles estão desligados.
     let blocked = settings.notice(None).map(|notice| notice.title).filter(|_| holder.is_none());
-    let (state, detail) = blocked.map_or_else(|| state_line(list, session), |title| (title, None));
+    let (state, detail, says_full_tunnel) = blocked.map_or_else(|| state_line(list, session), |title| (title, None, false));
     let leaving = matches!(session.live(), Some((_, Status::Disconnecting))) && session.waiting().is_none();
     let full_tunnel = matches!(session.live(), Some((_, Status::Connected(up))) if up.full_tunnel);
     // A linha nem sempre é a da Sessão: numa troca, ou num Disconnect recusado, o rótulo diz à parte.
-    let spoken_label = if full_tunnel && !state.ends_with("(full tunnel)") {
+    let spoken_label = if full_tunnel && !says_full_tunnel {
         format!("VPN Connect, full tunnel, {state}")
     } else {
         format!("VPN Connect, {state}")
@@ -153,13 +153,13 @@ fn brief(reason: &str) -> String {
     cut(&words.join(" "), 60, 40, 19)
 }
 
-/// A linha de estado e, sob ela, o IP ou o motivo.
-fn state_line(list: &[VpnProfile], session: &Session) -> (String, Option<String>) {
+/// A linha de estado, o que vai sob ela (o IP ou o motivo) e se a linha já diz o full tunnel.
+fn state_line(list: &[VpnProfile], session: &Session) -> (String, Option<String>, bool) {
     let name = |id: &str| list.iter().find(|p| p.id == id).map_or("another Profile".into(), |p| fitted(&p.name));
     if let Some(e) = session.disconnect_error() {
-        return (format!("Couldn’t disconnect {}", name(&e.owner)), Some(brief(&e.reason)));
+        return (format!("Couldn’t disconnect {}", name(&e.owner)), Some(brief(&e.reason)), false);
     }
-    let Some((id, status)) = session.current().or(session.last()).and_then(|id| Some((id, session.status_of(id)?))) else { return ("Not connected".into(), None) };
+    let Some((id, status)) = session.current().or(session.last()).and_then(|id| Some((id, session.status_of(id)?))) else { return ("Not connected".into(), None, false) };
     let name = name(id);
     let detail = match &status {
         Status::Connected(up) => Some(format!("IP address: {}", up.ip)),
@@ -167,6 +167,7 @@ fn state_line(list: &[VpnProfile], session: &Session) -> (String, Option<String>
         Status::Dropped(_, why) | Status::Expired(_, why) => why.map(brief),
         _ => None,
     };
+    let says_full_tunnel = matches!(&status, Status::Connected(up) if up.full_tunnel);
     let line = match status {
         Status::Waiting | Status::Connecting => format!("Connecting to {name}…"),
         Status::WaitingSignIn(_) => format!("Waiting for sign-in to {name}…"),
@@ -181,5 +182,5 @@ fn state_line(list: &[VpnProfile], session: &Session) -> (String, Option<String>
         Status::Expired(at, _) => format!("The session with {name} expired · {at}"),
         Status::Ended(_) => format!("The session with {name} ended"),
     };
-    (line, detail)
+    (line, detail, says_full_tunnel)
 }
