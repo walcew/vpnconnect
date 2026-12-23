@@ -8,12 +8,21 @@ struct MenuBarIcon: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(systemName: (model.snapshot?.menu.icon ?? .off).symbol)
+        Image(nsImage: Self.image((model.snapshot?.menu.icon ?? .off).symbol))
             .accessibilityLabel(model.snapshot?.menu.spokenLabel ?? "VPN Connect")
             .onAppear { AppWindows.open = openWindow }
             // Sem janela para voltar a ficar ativa, é ao abrir o menu que se relê o que a CLI gravou.
             // Vale para qualquer menu do app: reler a mais não custa.
             .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in model.reload() }
+    }
+
+    /// O `MenuBarExtra` ignora `font` no rótulo e desenha o símbolo em 13 pt, menor que os ícones do
+    /// sistema. O tamanho vai no próprio símbolo.
+    private static func image(_ symbol: String) -> NSImage {
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 16, weight: .medium)) ?? NSImage()
+        image.isTemplate = true
+        return image
     }
 }
 
