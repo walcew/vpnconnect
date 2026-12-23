@@ -122,3 +122,45 @@ fn a_line_from_the_gateway_stays_one_plain_line_of_a_bounded_size() {
     assert_eq!(lines[1].text, format!("{}…", "é".repeat(MAX_CHARS)));
     assert_eq!(lines.len(), 2);
 }
+
+/// Como na GUI anterior e na CLI, o Profile antigo com `extra_args` avisa a cada conexão pedida aqui.
+#[test]
+fn connecting_a_profile_with_old_extra_args_says_in_the_log_they_are_ignored() {
+    let old = VpnProfile { extra_args: vec!["--old".into()], ..browser("alpha") };
+    let (shell, helper) = Shell::with_helper(&[old, browser("mike")], idle());
+    shell.next();
+    let ignored = "Ignoring extra_args of profile 'alpha': extra options no longer apply since 0.4.0";
+    let notices = || shell.facade.log_since(0).lines.iter().filter(|l| l.text == ignored).count();
+
+    shell.connect("alpha");
+    // O segundo clique, com o pedido em curso, não é outra conexão.
+    shell.connect("alpha");
+    helper.wait_for("connect");
+    shell.log_changed();
+    assert_eq!(notices(), 1);
+
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    shell.facade.perform(Command::Disconnect);
+    helper.wait_for("disconnect");
+    helper.emit(idle());
+    shell.until_title("Not connected");
+    assert_eq!(notices(), 1);
+    shell.connect("alpha");
+    wait_for_requests(&helper, "connect", 2);
+    shell.log_changed();
+    assert_eq!(notices(), 2);
+}
+
+/// A Sessão que outro cliente abriu não foi pedida aqui: o aviso é de quem a pediu.
+#[test]
+fn a_profile_without_extra_args_or_a_session_from_elsewhere_adds_nothing_to_the_log() {
+    let old = VpnProfile { extra_args: vec!["--old".into()], ..browser("alpha") };
+    let (shell, helper) = Shell::with_helper(&[old, browser("mike")], idle());
+    shell.next();
+    shell.connect("mike");
+    helper.wait_for("connect");
+    helper.emit(connected("alpha"));
+    shell.until("the other session", |s| s.menu.tone == Tone::Connected);
+    assert!(shell.facade.log_since(0).empty);
+}

@@ -26,7 +26,7 @@ use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices, STILL_UP_NOTICE};
 use crate::profile_store::{DeleteProfileError, ProfileStore};
 use crate::settings_store::SettingsStore;
-use crate::{cli, helper_client, keychain};
+use crate::{cli, helper_client, keychain, preconnect};
 use editor::{Editor, Phase};
 pub use editor::*;
 use helper::{Requester, Requests, SavedPassword};
@@ -972,7 +972,13 @@ impl State {
     fn run(&mut self, step: Option<Step>) {
         match step {
             Some(Step::Prepare(id, profile)) => self.helper.prepare(id, profile),
-            Some(Step::Connect(id, profile, creds, otp)) => self.helper.connect(id, profile, creds, otp),
+            Some(Step::Connect(id, profile, creds, otp)) => {
+                // Aqui, e não no clique: uma vez por `connect` que vai ao Helper, também depois de uma troca.
+                if let Some(notice) = preconnect::extra_args_notice(&profile) {
+                    self.log_changed |= locked(&self.log).push((self.clock)(), &notice);
+                }
+                self.helper.connect(id, profile, creds, otp)
+            }
             Some(Step::Disconnect(id, owner)) => self.helper.disconnect(id, owner),
             Some(Step::SendCode(id, code)) => self.helper.send_code(id, code),
             None => {}
