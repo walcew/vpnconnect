@@ -49,6 +49,20 @@
       "source": "twostraws/SwiftUI-Agent-Skill",
       "sourceType": "github"
     },
+    "winui-code-review": {
+      "commit": "a70b1a83d0236c49065d5511eed9cec953d82dc5",
+      "computedHash": "740d8ea5f01a243325bba77d3aeb1fd3c8fd87e6ab793c65491599fed6d7ec59",
+      "skillPath": "plugins/winui/agent-plugin/skills/winui-code-review/SKILL.md",
+      "source": "microsoft/winappCli",
+      "sourceType": "github"
+    },
+    "winui-design": {
+      "commit": "a70b1a83d0236c49065d5511eed9cec953d82dc5",
+      "computedHash": "ba94fcb78c1c8a991d64e13f91e63ebc7f440513281e2221cf7833e26f8b0583",
+      "skillPath": "plugins/winui/agent-plugin/skills/winui-design/SKILL.md",
+      "source": "microsoft/winappCli",
+      "sourceType": "github"
+    },
     "write-swift": {
       "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
       "computedHash": "749d1f94b66456cf3e985fe01a75afd70cceb238872a0eccc6ae25104ea9234a",

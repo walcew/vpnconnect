@@ -39,8 +39,10 @@ As skills são opcionais e ficam fora do git; o `skills-lock.json` versionado re
 | Criar movimento; com gesto, mola ou material, também `apple-design` | `animate` |
 | Revisar um diff com movimento | `review-animations` |
 | Tela pronta, antes do PR | `break-ui` |
+| Escrever a casca do Windows (WinUI 3) | `winui-design` |
+| Revisar a casca do Windows | `winui-code-review` |
 
-Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias trazem exemplos em CSS ou para versões mais novas do macOS: aproveite o princípio e escreva em SwiftUI para o macOS 13.
+Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias trazem exemplos em CSS ou para versões mais novas do macOS: aproveite o princípio e escreva em SwiftUI para o macOS 13. A casca do Windows é WinUI 3 sem XAML ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)): das skills `winui-*`, o que fala de `x:Bind`, de MVVM com XAML e da CLI `winapp` não se aplica.
 
 ## Testes e build
 
