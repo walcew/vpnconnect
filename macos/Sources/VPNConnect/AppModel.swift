@@ -57,7 +57,7 @@ final class AppModel: ObservableObject {
 
         /// Antes do snapshot com o pedido: a sheet precisa da janela à vista.
         func onShowWindow() {
-            DispatchQueue.main.async { Windows.showMain() }
+            DispatchQueue.main.async { AppWindows.showMain() }
         }
 
         /// Fora da fila principal: se o Quit veio de um bloco dela, ela só volta a andar depois dele.

@@ -41,7 +41,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         DispatchQueue.main.async {
-            Windows.showMain()
+            AppWindows.showMain()
             completionHandler()
         }
     }

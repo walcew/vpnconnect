@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Abre as janelas, com ou sem outra no ar, e mantém o ícone no Dock só enquanto há alguma.
-enum Windows {
+enum AppWindows {
     /// Guardado pelo ícone da barra de menus, que existe sem janela nenhuma.
     static var open: OpenWindowAction?
 
@@ -15,16 +15,19 @@ enum Windows {
         // O item que a cena de Settings põe no menu do app: o `openSettings` só existe do macOS 14 em diante.
         present {
             guard let menu = NSApp.mainMenu?.items.first?.submenu,
-                  let index = menu.items.firstIndex(where: { $0.keyEquivalent == "," }) else { return }
+                  let index = menu.items.firstIndex(where: { $0.keyEquivalent == "," }) else {
+                NSLog("Couldn’t find the Settings item in the app menu")
+                return
+            }
             menu.performActionForItem(at: index)
         }
     }
 
-    private static func present(_ open: () -> Void) {
+    private static func present(_ show: () -> Void) {
         // Antes de a janela aparecer: ativado sem Dock, o app ficaria sem a barra de menus dele.
         NSApp.setActivationPolicy(.regular)
         NSApp.unhide(nil)
-        open()
+        show()
         NSApp.activate(ignoringOtherApps: true)
     }
 

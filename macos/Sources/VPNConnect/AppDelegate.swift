@@ -15,10 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Windows.watch()
+        AppWindows.watch()
         // O sistema pode restaurar o app como ele saiu, sem janela.
         DispatchQueue.main.async {
-            if !Windows.mainIsVisible { Windows.showMain() }
+            if !AppWindows.mainIsVisible { AppWindows.showMain() }
         }
     }
 
@@ -26,8 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// O clique no Dock, ou abrir o app de novo: a principal volta, mesmo com Log ou Settings no ar.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if Windows.mainIsVisible { return true }
-        Windows.showMain()
+        if AppWindows.mainIsVisible { return true }
+        AppWindows.showMain()
         return false
     }
 

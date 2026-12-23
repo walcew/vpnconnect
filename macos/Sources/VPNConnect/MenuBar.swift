@@ -8,20 +8,12 @@ struct MenuBarIcon: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(systemName: symbol)
+        Image(systemName: (model.snapshot?.menu.tone ?? .off).menuBarSymbol)
             .accessibilityLabel(model.snapshot?.menu.spokenLabel ?? "VPN Connect")
-            .onAppear { Windows.open = openWindow }
+            .onAppear { AppWindows.open = openWindow }
             // Sem janela para voltar a ficar ativa, é ao abrir o menu que se relê o que a CLI gravou.
+            // Vale para qualquer menu do app: reler a mais não custa.
             .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in model.reload() }
-    }
-
-    /// Formas diferentes, porque o ícone não tem cor.
-    private var symbol: String {
-        switch model.snapshot?.menu.tone {
-        case .busy: "shield.lefthalf.filled"
-        case .connected: "checkmark.shield.fill"
-        case .off, .failed, nil: "shield"
-        }
     }
 }
 
@@ -45,8 +37,8 @@ struct MenuBarMenu: View {
             Button(menu.disconnect.label) { model.perform(menu.disconnect.command) }
                 .disabled(!menu.disconnect.enabled)
             Divider()
-            Button(menu.open, action: Windows.showMain)
-            Button(menu.settings, action: Windows.showSettings).keyboardShortcut(",")
+            Button(menu.open, action: AppWindows.showMain)
+            Button(menu.settings, action: AppWindows.showSettings).keyboardShortcut(",")
             Divider()
             Button(menu.quit) { NSApp.terminate(nil) }.keyboardShortcut("q")
         }
