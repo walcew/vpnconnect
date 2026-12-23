@@ -3,12 +3,15 @@ import SwiftUI
 
 /// Abre as janelas, com ou sem outra no ar, e mantém o ícone no Dock só enquanto há alguma.
 enum AppWindows {
-    /// Guardado pelo ícone da barra de menus, que existe sem janela nenhuma.
+    /// Guardado pelo ícone da barra de menus, que existe sem janela nenhuma, e pela janela principal.
     static var open: OpenWindowAction?
 
     /// A principal, para a frente. Só na thread principal, como tudo aqui.
     static func showMain() {
-        present { open?(id: MainView.id) }
+        present {
+            open?(id: MainView.id)
+            main?.deminiaturize(nil)
+        }
     }
 
     static func showSettings() {
@@ -53,8 +56,10 @@ enum AppWindows {
         NSApp.isHidden || NSApp.windows.contains { $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized) }
     }
 
-    /// A principal está à vista. O SwiftUI começa o identificador da janela pelo id da cena.
-    static var mainIsVisible: Bool {
-        NSApp.windows.contains { $0.isVisible && $0.identifier?.rawValue.hasPrefix(MainView.id) == true }
+    static var mainIsVisible: Bool { main?.isVisible == true }
+
+    /// O SwiftUI começa o identificador da janela pelo id da cena.
+    private static var main: NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(MainView.id) == true }
     }
 }
