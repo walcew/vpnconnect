@@ -278,7 +278,7 @@ fn a_password_typed_in_an_edit_replaces_the_saved_one_and_a_browser_sign_in_leav
     shell.until("the sheet to close", |s| s.editor.is_none());
     let p = &shell.saved()[0];
     assert_eq!((p.auth_type.clone(), p.otp_required), (AuthType::Saml, false));
-    // Como na GUI em Tauri: ela volta a valer se a pessoa voltar para a senha.
+    // Ela volta a valer se a pessoa voltar para a senha.
     assert_eq!(shell.password("alpha").as_deref(), Some("new"));
 }
 

@@ -192,7 +192,7 @@ fn osascript_error(stderr: &str, cancelled: &str, failed: &str) -> AdminError {
 
 /// Os resources do bundle, onde o app guarda o Helper: `Contents/Resources`, ao lado de `Contents/MacOS`.
 /// Canonicaliza o executável antes: aberto pelo symlink `vpnconnect` do PATH (o cask do Homebrew cria um),
-/// o caminho do symlink não serve de base, e o `resource_dir()` do Tauri recusa o executável (#68).
+/// o caminho do symlink não serve de base (#68).
 fn bundle_resource_dir(exe: &Path) -> std::io::Result<PathBuf> {
     let exe = exe.canonicalize()?;
     let dir = exe.parent().ok_or_else(|| std::io::Error::other("executable has no parent dir"))?;
@@ -237,7 +237,7 @@ fn fake_step(home: &Path, install: bool) -> Result<(), AdminError> {
     done.map_err(|e| AdminError::Failed(e.to_string()))
 }
 
-/// A segunda trava do modo de teste: nem quem chama o do sistema direto (CLI, GUI em Tauri) alcança o
+/// A segunda trava do modo de teste: nem quem chama o do sistema direto (a CLI) alcança o
 /// osascript, que mexeria no Helper de verdade.
 fn refuse_test_home() -> Result<(), AdminError> {
     match paths::test_home() {

@@ -42,7 +42,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Como na GUI em Tauri, o app à frente não mostra banner. O sistema chama isto também com o app atrás
+    /// O app à frente não mostra banner. O sistema chama isto também com o app atrás
     /// de outro, e aí o banner tem de sair.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification,

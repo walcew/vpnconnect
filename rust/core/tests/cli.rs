@@ -1,4 +1,4 @@
-//! A CLI `vpnconnect` de ponta a ponta: roda o executável real do app com argumentos e
+//! A CLI `vpnconnect` de ponta a ponta: roda o `src/bin/vpnconnect.rs`, com a entrada do app, e
 //! `VPNCONNECT_TEST_HOME` (só no build de debug), que troca o diretório de config, o Keychain
 //! e o socket do Helper pelos de um diretório temporário, diante de um Helper falso. Confere
 //! stdout, stderr, código de saída e os requests que chegaram ao socket.

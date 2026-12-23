@@ -1,4 +1,4 @@
-//! Cliente do protocolo do Helper, sem Tauri: a GUI (por `gui_events`) e a CLI usam o mesmo.
+//! Cliente do protocolo do Helper: a GUI e a CLI usam o mesmo.
 //!
 //! Comandos vão em conexões curtas (uma resposta por comando, erro síncrono);
 //! os eventos de estado e de log chegam por uma conexão longa que reabre sozinha
@@ -288,10 +288,6 @@ pub fn status_frame(path: &Path) -> Result<Value, HelperError> {
     request(path, &status_request())
 }
 
-pub fn status(path: &Path) -> Result<ConnectionState, HelperError> {
-    parse_state(&status_frame(path)?).ok_or_else(|| HelperError::Unavailable("Helper returned no state".into()))
-}
-
 fn str_list(v: &Value) -> Vec<String> {
     v.as_array()
         .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
@@ -299,7 +295,7 @@ fn str_list(v: &Value) -> Vec<String> {
 }
 
 /// Converte o estado do contrato (evento ou resposta de `status`) no
-/// `ConnectionState` que a janela e a tray já consomem.
+/// `ConnectionState` que a GUI e a CLI consomem.
 fn parse_state(v: &Value) -> Option<ConnectionState> {
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     Some(match v["state"].as_str()? {
@@ -360,16 +356,6 @@ fn listen_once(path: &Path, on: &mut impl FnMut(Watched)) -> Result<(), String> 
     Ok(())
 }
 
-/// Mantém a conexão de eventos aberta para sempre, reabrindo com espera
-/// crescente (1s a 15s) quando o Helper some.
-pub fn run_events(path: &Path, mut on: impl FnMut(Incoming)) {
-    watch(path, |watched| {
-        if let Watched::Frame(incoming) = watched {
-            on(incoming);
-        }
-    })
-}
-
 /// O que o canal de eventos de [`watch`] conta.
 pub enum Watched {
     /// O canal abriu: o que vem a seguir é o estado de agora em diante.
@@ -379,19 +365,11 @@ pub enum Watched {
     Gone,
 }
 
-/// Como [`run_events`], e conta também quando o canal abre e quando não consegue abrir. A queda que
-/// reabre logo não passa por [`Watched::Gone`].
-pub fn watch(path: &Path, on: impl FnMut(Watched)) {
-    let pause = |delay| {
-        std::thread::sleep(delay);
-        ControlFlow::Continue(false)
-    };
-    watch_waking(path, pause, on)
-}
-
-/// Como [`watch`], com a espera entre as tentativas por conta de quem chama. `pause` devolve `true` se foi
-/// interrompida porque vale tentar já, e a espera crescente recomeça; com `Break`, ninguém mais ouve.
-pub(crate) fn watch_waking(path: &Path, mut pause: impl FnMut(Duration) -> ControlFlow<(), bool>, mut on: impl FnMut(Watched)) {
+/// Mantém a conexão de eventos aberta, reabrindo com espera crescente (1s a 15s) quando o Helper some. A
+/// queda que reabre logo não passa por [`Watched::Gone`]. A espera fica por conta de quem chama: `pause`
+/// devolve `true` se foi interrompida porque vale tentar já, e a espera crescente recomeça; com `Break`,
+/// ninguém mais ouve.
+pub(crate) fn watch(path: &Path, mut pause: impl FnMut(Duration) -> ControlFlow<(), bool>, mut on: impl FnMut(Watched)) {
     let mut delay = RECONNECT_MIN;
     loop {
         delay = match listen_once(path, &mut on) {
@@ -580,7 +558,7 @@ mod tests {
                 "profile_id": "p1", "ip": "10.0.0.2", "since": "2026-01-01T10:00:00Z",
                 "dns_servers": ["10.0.0.1"], "dns_suffixes": ["corp.example.com"], "expires_at": "2026-01-01T18:00:00Z", "full_tunnel": true})]
         });
-        match status(&path).unwrap() {
+        match parse_state(&status_frame(&path).unwrap()).unwrap() {
             ConnectionState::Connected { profile_id, ip, dns_servers, dns_domains, since, expires_at, full_tunnel } => {
                 assert_eq!((profile_id.as_str(), ip.as_str()), ("p1", "10.0.0.2"));
                 assert!(full_tunnel);
@@ -611,6 +589,23 @@ mod tests {
         assert!(parse_state(&json!({"state": "weird"})).is_none());
     }
 
+    /// Os quadros do canal de eventos, com a espera de verdade entre as tentativas.
+    fn run_events(path: PathBuf) -> mpsc::Receiver<Incoming> {
+        let (tx, events) = mpsc::channel();
+        let pause = |delay| {
+            std::thread::sleep(delay);
+            ControlFlow::Continue(false)
+        };
+        std::thread::spawn(move || {
+            watch(&path, pause, |watched| {
+                if let Watched::Frame(incoming) = watched {
+                    let _ = tx.send(incoming);
+                }
+            })
+        });
+        events
+    }
+
     #[test]
     fn event_channel_syncs_status_and_forwards_events() {
         let greeting = vec![event(json!({"event": "state", "state": "connecting", "profile_id": "p1"}))];
@@ -621,9 +616,7 @@ mod tests {
             ],
             _ => vec![],
         });
-        let (tx, events) = mpsc::channel();
-        let p = path.clone();
-        std::thread::spawn(move || run_events(&p, |i| { let _ = tx.send(i); }));
+        let events = run_events(path.clone());
 
         let next = || events.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(matches!(next(), Incoming::State { state: ConnectionState::Connecting { .. }, .. }));
@@ -638,9 +631,7 @@ mod tests {
     fn event_channel_reopens_when_the_helper_comes_back() {
         // Helper ausente no início; sobe depois e o canal conecta sozinho.
         let path = temp_socket_path();
-        let (tx, events) = mpsc::channel();
-        let p = path.clone();
-        std::thread::spawn(move || run_events(&p, |i| { let _ = tx.send(i); }));
+        let events = run_events(path.clone());
         std::thread::sleep(Duration::from_millis(300));
 
         let listener = UnixListener::bind(&path).unwrap();

@@ -1,5 +1,5 @@
 //! A regra das notificações das janelas sobre a Sessão: quando avisar uma queda, uma expiração, a
-//! expiração próxima ou o full tunnel, e com que texto. A GUI em Tauri e a casca nativa só entregam.
+//! expiração próxima ou o full tunnel, e com que texto. A casca só entrega.
 
 use chrono::{DateTime, TimeZone};
 

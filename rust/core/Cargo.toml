@@ -1,7 +1,7 @@
 [package]
 name = "vpnconnect-core"
 version.workspace = true
-description = "What the VPN Connect GUIs and the CLI share, free of any GUI toolkit"
+description = "What the native GUIs and the CLI of VPN Connect share, free of any GUI toolkit"
 edition = "2021"
 
 # O gerador dos bindings Swift, na mesma versão da biblioteca; atrás da feature para o build
