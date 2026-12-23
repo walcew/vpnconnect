@@ -109,7 +109,7 @@ fn state_line(list: &[VpnProfile], session: &Session) -> String {
         Status::WaitingCode => format!("Waiting for a code for {name}…"),
         Status::Connected(up) if up.full_tunnel => format!("Connected to {name} (full tunnel)"),
         Status::Connected(_) => format!("Connected to {name}"),
-        Status::Reconnecting => format!("Reconnecting to {name}…"),
+        Status::Reconnecting(_) => format!("Reconnecting to {name}…"),
         Status::Disconnecting => format!("Disconnecting from {name}…"),
         Status::Failed(_) => format!("Couldn’t connect to {name}"),
         Status::Dropped(at) => format!("The tunnel to {name} dropped · {at}"),

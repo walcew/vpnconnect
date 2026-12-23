@@ -605,8 +605,10 @@ fn nothing_of_the_session_shows_on_another_profile_or_while_it_is_not_up() {
     assert_eq!((session(&s), header(&s).subtitle_time), (None, None));
     assert!(session(&select(&shell, "alpha")).is_some());
 
-    helper.emit(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
-    assert_eq!(session(&shell.until_title("Reconnecting…")), None);
+    helper.emit(resuming("alpha"));
+    shell.until_title("Reconnecting…");
+    assert_eq!(session(&select(&shell, "mike")), None);
+    assert!(session(&select(&shell, "alpha")).is_some());
     // Na volta valem o IP e a expiração novos.
     let mut back = connected("alpha");
     back["ip"] = json!("10.9.9.9");
@@ -614,6 +616,76 @@ fn nothing_of_the_session_shows_on_another_profile_or_while_it_is_not_up() {
     assert_eq!(session_fields(&shell.until_title("Connected"))[0], ("IP address", "10.9.9.9"));
     shell.press("Disconnect");
     assert_eq!(session(&shell.until_title("Disconnecting…")), None);
+}
+
+#[test]
+fn while_it_reconnects_the_panel_keeps_the_session_and_says_when_it_dropped() {
+    let mut up = connected("alpha");
+    up["dns_servers"] = json!(["10.0.0.53"]);
+    up["dns_suffixes"] = json!(["corp.example"]);
+    let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], up);
+    let s = shell.until_title("Connected");
+    let before = session(&s).unwrap().section.clone();
+
+    shell.set_time("14:40");
+    helper.emit(resuming("alpha"));
+    let s = shell.until_title("Reconnecting…");
+    let dropped = "The tunnel dropped at 14:40. Trying to reconnect to alpha.example.";
+    assert_eq!((header(&s).subtitle.as_str(), header(&s).subtitle_time, face(&s).2), (dropped, None, vec!["Disconnect"]));
+    // O que a Sessão tinha; só a linha do tráfego muda.
+    assert_eq!(session(&s).unwrap().section.fields[..5], before.fields[..5]);
+
+    // A hora é a da queda: o canal reaberto repete o estado mais tarde.
+    shell.set_time("14:44");
+    write(&shell.dir, &[browser("alpha"), browser("mike"), browser("zulu")]);
+    helper.drop_connections();
+    let s = shell.until("the reread", |s| s.profiles.len() == 3);
+    assert_eq!((header(&s).subtitle.as_str(), &session(&s).unwrap().section.fields[..5]), (dropped, &before.fields[..5]));
+
+    // A Sessão de outro Profile, que o canal só mostrou já reconectando, não herda nada.
+    select(&shell, "mike");
+    helper.emit(resuming("mike"));
+    let s = shell.until_title("Reconnecting…");
+    assert_eq!((header(&s).subtitle.as_str(), session(&s)), ("Trying to reconnect to mike.example.", None));
+}
+
+/// O Helper não diz por que reconecta: passada a expiração prevista, foi ela.
+#[test]
+fn a_reconnection_after_the_expiry_does_not_call_it_a_dropped_tunnel() {
+    for (expires, what) in [("14:10", "The session expired at 14:10"), ("18:00", "The tunnel dropped at 14:32")] {
+        let mut up = connected("alpha");
+        up["expires_at"] = json!(local(expires).to_rfc3339());
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], up);
+        shell.until_title("Connected");
+        helper.emit(resuming("alpha"));
+        let s = shell.until_title("Reconnecting…");
+        assert_eq!(header(&s).subtitle, format!("{what}. Trying to reconnect to alpha.example."));
+    }
+}
+
+/// O Helper desfaz rotas e DNS no intervalo (ADR 0007): o tráfego sai pela rede local.
+#[test]
+fn a_reconnecting_session_does_not_claim_that_traffic_goes_through_the_vpn() {
+    for (up, traffic) in [(full_tunnel("alpha"), "All traffic (full tunnel)"), (connected("alpha"), "Only the VPN networks")] {
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], up);
+        let s = shell.until_title("Connected");
+        assert_eq!(session_fields(&s)[5], ("Traffic", traffic));
+
+        helper.emit(resuming("alpha"));
+        let s = shell.until_title("Reconnecting…");
+        assert_eq!(session(&s).unwrap().notice, None);
+        assert_eq!(session_fields(&s)[5], ("Traffic", "Not through the VPN while reconnecting"));
+    }
+}
+
+#[test]
+fn a_window_opened_during_a_reconnection_has_no_session_data_to_show() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], resuming("alpha"));
+    let s = shell.until_title("Reconnecting…");
+    assert_eq!((header(&s).subtitle.as_str(), session(&s), face(&s).2), ("Trying to reconnect to alpha.example.", None, vec!["Disconnect"]));
+    // Na volta vale o que o Helper conta.
+    helper.emit(connected("alpha"));
+    assert!(session(&shell.until_title("Connected")).is_some());
 }
 
 #[test]
@@ -692,15 +764,42 @@ fn a_new_state_starts_the_throughput_over() {
 }
 
 #[test]
+fn while_it_reconnects_the_speeds_are_zero_and_the_totals_stay_until_the_tunnel_is_back() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+    shell.reading();
+    shell.until_title("Connected");
+    helper.broadcast(bandwidth(1024, 1024));
+    helper.broadcast(bandwidth(5 * 1024 * 1024, 2048));
+    shell.reading();
+    assert_ne!(shell.reading().down, "0 B/s");
+
+    helper.emit(resuming("alpha"));
+    let stopped = shell.reading();
+    assert_eq!(speeds(&stopped), ("0 B/s", "0 B/s", "5.0 MB received · 2.0 KB sent"));
+    assert_eq!((stopped.scale.as_str(), stopped.down_line.len(), stopped.up_line.len()), ("", 0, 0));
+    assert_eq!(stopped.spoken_label, "Download and upload speed over the last minute. No traffic while reconnecting.");
+
+    // Na volta tudo recomeça.
+    helper.emit(connected("alpha"));
+    assert_eq!(speeds(&shell.reading()), ("—", "—", "Waiting for the first reading…"));
+
+    // Sem amostra nenhuma antes da queda, não há total a mostrar.
+    helper.emit(resuming("alpha"));
+    assert_eq!(speeds(&shell.reading()), ("0 B/s", "0 B/s", ""));
+}
+
+#[test]
 fn a_late_sample_of_a_session_that_is_ending_is_ignored() {
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
     shell.reading();
     shell.until_title("Connected");
-    helper.emit(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
+    helper.emit(resuming("alpha"));
     shell.until_title("Reconnecting…");
     helper.broadcast(bandwidth(1000, 1000));
     helper.emit(connected("alpha"));
     shell.until_title("Connected");
+    // A reconexão para a banda e a volta a recomeça; a amostra do intervalo não entra.
+    assert_eq!([shell.reading(), shell.reading()].map(|t| t.down), ["0 B/s", "—"]);
     shell.press("Disconnect");
     shell.until_title("Disconnecting…");
     helper.broadcast(bandwidth(2000, 2000));
@@ -1016,6 +1115,38 @@ fn connect_on_another_profile_cancels_the_login_in_course_first() {
     helper.wait_for("connect");
     assert_eq!((asked(&helper), connects(&helper)), (vec!["disconnect".to_string(), "connect".into()], vec!["mike".to_string()]));
     shell.until("the new login", |s| status(s, "alpha").is_none() && status(s, "mike").is_some());
+}
+
+#[test]
+fn a_reconnection_ends_by_disconnect_or_by_connect_on_another_profile() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(resuming("alpha"));
+    let s = shell.until_title("Reconnecting…");
+    assert_eq!((s.menu.disconnect.enabled, s.commands.disconnect.enabled, s.menu.profiles[0].checked), (true, true, true));
+    // Conectar o que já reconecta não pede nada.
+    shell.facade.perform(Command::Connect { profile_id: "alpha".into() });
+    shell.next();
+    assert!(asked(&helper).is_empty(), "{:?}", asked(&helper));
+    shell.press("Disconnect");
+    helper.wait_for("disconnect");
+    helper.emit(idle());
+    // O fim pedido não deixa motivo na linha.
+    let s = shell.until_title("Not connected");
+    assert_eq!((status(&s, "alpha"), session(&s), header(&s).subtitle.as_str()), (None, None, "Ready to connect."));
+
+    // A troca encerra a reconexão antes de conectar o outro.
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(resuming("alpha"));
+    shell.until_title("Reconnecting…");
+    select(&shell, "mike");
+    shell.press("Connect");
+    wait_for_requests(&helper, "disconnect", 2);
+    assert_eq!(connects(&helper), [""; 0]);
+    helper.emit(idle());
+    helper.wait_for("connect");
+    assert_eq!(connects(&helper), ["mike"]);
 }
 
 /// Um Helper com a Sessão em alpha que recusa o `disconnect`.
@@ -1635,6 +1766,31 @@ fn an_expired_session_shows_when_it_expired_not_when_it_was_noticed() {
         helper.emit(lost("expired"));
         let s = shell.until_title("Not connected");
         assert_eq!(header(&s).subtitle, format!("The session expired at {shown}. Connect to sign in again."));
+    }
+}
+
+/// O Helper desiste até 5 minutos acordados depois, e manda só o `cause`, com o motivo dele.
+#[test]
+fn a_reconnection_that_gives_up_shows_the_end_at_the_time_the_session_left() {
+    // (expiração prevista, hora da queda, hora da desistência, causa, linha)
+    let cases = [
+        (None, "14:32", "14:38", "tunnel-dropped", "Tunnel dropped · 14:32"),
+        (None, "14:32", "18:05", "expired", "Session expired · 14:32"),
+        (Some("14:10"), "14:32", "14:38", "expired", "Session expired · 14:10"),
+    ];
+    for (expires, dropped, gave_up, cause, row) in cases {
+        let mut up = connected("alpha");
+        up["expires_at"] = json!(expires.map(|at| local(at).to_rfc3339()));
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], up);
+        shell.until_title("Connected");
+        shell.set_time(dropped);
+        helper.emit(resuming("alpha"));
+        shell.until_title("Reconnecting…");
+        shell.set_time(gave_up);
+        helper.emit(lost(cause));
+        let s = shell.until_title("Not connected");
+        assert_eq!(status(&s, "alpha").map(|(text, _)| text), Some(row), "{cause} {expires:?}");
+        assert_eq!(session(&s), None);
     }
 }
 

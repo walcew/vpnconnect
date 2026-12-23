@@ -62,6 +62,22 @@ impl History {
         }
     }
 
+    /// Na Reconexão automática da Sessão que começou em `since`: sem túnel a velocidade é zero, e os
+    /// totais são os de antes da queda.
+    pub fn stopped(&self, since: DateTime<Utc>) -> Throughput {
+        let last = self.view(Some(since));
+        Throughput {
+            down: rate(0.0),
+            up: rate(0.0),
+            scale: String::new(),
+            totals: if last.down_line.is_empty() { String::new() } else { last.totals },
+            spoken_label: "Download and upload speed over the last minute. No traffic while reconnecting.".into(),
+            down_line: Vec::new(),
+            up_line: Vec::new(),
+            ..last
+        }
+    }
+
     /// O que mostrar da Sessão que começou em `since`; sem Sessão no ar ou amostra dela, os campos vazios.
     pub fn view(&self, since: Option<DateTime<Utc>>) -> Throughput {
         let chart = "Download and upload speed over the last minute.";

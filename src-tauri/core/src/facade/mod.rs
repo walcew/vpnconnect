@@ -587,7 +587,7 @@ impl State {
                     self.helper.discard();
                 }
                 let lost = self.lost(cause);
-                if let Some(id) = self.session.on_state(state, cert_digest, lost) {
+                if let Some(id) = self.session.on_state(state, cert_digest, lost, (self.clock)()) {
                     self.helper.status(id);
                 }
                 self.open_url = self.session.take_url_to_open();
@@ -703,20 +703,20 @@ impl State {
         ready
     }
 
-    /// A queda ou a expiração que um `cause` declara. O Helper não manda a hora: vale a em que a fachada
-    /// soube, ou a da expiração prevista, que com o Mac dormindo pode ter passado há horas.
+    /// A queda ou a expiração que um `cause` declara. O Helper não manda a hora: vale a em que a Sessão
+    /// saiu do ar (na Reconexão automática, antes de ela desistir) ou a em que a fachada soube, e nunca
+    /// depois da expiração prevista, que com o Mac dormindo pode ter passado há horas.
     fn lost(&self, cause: Option<Cause>) -> Option<Ending> {
         let now = (self.clock)();
         let hour = |at: DateTime<FixedOffset>| at.format("%H:%M").to_string();
+        let (left, due) = match self.session.live() {
+            Some((_, Status::Connected(up))) => (now, up.expires_at),
+            Some((_, Status::Reconnecting(Some((up, at))))) => (at, up.expires_at),
+            _ => (now, None),
+        };
         match cause? {
-            Cause::TunnelDropped => Some(Ending::Dropped(hour(now))),
-            Cause::Expired => {
-                let due = match self.session.live() {
-                    Some((_, Status::Connected(up))) => up.expires_at,
-                    _ => None,
-                };
-                Some(Ending::Expired(hour(due.map_or(now, |due| now.min(due.with_timezone(now.offset()))))))
-            }
+            Cause::TunnelDropped => Some(Ending::Dropped(hour(left))),
+            Cause::Expired => Some(Ending::Expired(hour(due.map_or(left, |due| left.min(due.with_timezone(left.offset())))))),
             Cause::LoginFailed => None,
         }
     }
@@ -975,7 +975,10 @@ impl State {
     }
 
     fn throughput(&self) -> Throughput {
-        self.history.view(self.up_since())
+        match self.session.live() {
+            Some((_, Status::Reconnecting(Some((up, _))))) => self.history.stopped(up.since),
+            _ => self.history.view(self.up_since()),
+        }
     }
 
     fn snapshot(&self) -> Snapshot {

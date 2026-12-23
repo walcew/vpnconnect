@@ -1,6 +1,6 @@
 //! O [`Snapshot`]: tudo o que a janela desenha, com os textos prontos.
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, FixedOffset, Local};
 
 use super::editor::{Editor, ProfileEditor};
 use super::menu::{menu, Menu};
@@ -446,7 +446,7 @@ fn row_status(status: &Status) -> Option<RowStatus> {
         Status::WaitingApproval => "Waiting for approval…",
         Status::WaitingCode => "Waiting for code…",
         Status::Connected(_) => "Connected",
-        Status::Reconnecting => "Reconnecting…",
+        Status::Reconnecting(_) => "Reconnecting…",
         Status::Disconnecting => "Disconnecting…",
         Status::Failed(_) => "Couldn’t connect",
         Status::Dropped(at) => return Some(RowStatus { text: format!("Tunnel dropped · {at}"), tone: tone(status) }),
@@ -466,7 +466,7 @@ pub(super) fn tone(status: &Status) -> Tone {
         | Status::WaitingSignIn(_)
         | Status::WaitingApproval
         | Status::WaitingCode
-        | Status::Reconnecting
+        | Status::Reconnecting(_)
         | Status::Disconnecting => Tone::Busy,
     }
 }
@@ -511,7 +511,7 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
                     subtitle_time = Some(since);
                     ("Connected", time_text(since))
                 }
-                Status::Reconnecting => ("Reconnecting…", format!("Bringing the session with {} back.", p.host)),
+                Status::Reconnecting(before) => ("Reconnecting…", reconnecting(&p.host, before.as_ref())),
                 Status::Disconnecting => ("Disconnecting…", format!("Ending the session with {}", p.host)),
                 Status::Failed(reason) => ("Couldn’t connect", with_warning(reason.to_string())),
                 Status::Dropped(at) => ("Not connected", with_warning(format!("The tunnel dropped at {at}. Connect to start a new session."))),
@@ -540,7 +540,7 @@ fn session_button(p: &VpnProfile, status: Option<&Status>, blocked: bool, gives_
         None | Some(Status::Failed(_) | Status::Dropped(_) | Status::Expired(_) | Status::Ended(_)) => {
             PanelButton { enabled: !blocked, ..button("Connect", Command::Connect { profile_id }) }
         }
-        Some(Status::Connected(_) | Status::Reconnecting) => button("Disconnect", Command::Disconnect),
+        Some(Status::Connected(_) | Status::Reconnecting(_)) => button("Disconnect", Command::Disconnect),
         Some(Status::Disconnecting) => return None,
         Some(Status::Waiting | Status::Connecting | Status::WaitingSignIn(_) | Status::WaitingApproval | Status::WaitingCode) => {
             button(gives_up, Command::CancelConnect { profile_id })
@@ -558,6 +558,17 @@ fn header_buttons(p: &VpnProfile, status: Option<&Status>, blocked: bool) -> Vec
         _ => None,
     };
     before.into_iter().chain(session_button(p, status, blocked, "Cancel")).collect()
+}
+
+/// Não promete a volta, nem como: o Helper reabre o túnel ou refaz o login, e desiste se precisar de gente.
+fn reconnecting(host: &str, before: Option<&(Up, DateTime<FixedOffset>)>) -> String {
+    let trying = format!("Trying to reconnect to {host}.");
+    let Some((up, at)) = before else { return trying };
+    let (what, at) = match up.expires_at.filter(|due| due <= at) {
+        Some(due) => ("The session expired", due.with_timezone(at.offset())),
+        None => ("The tunnel dropped", *at),
+    };
+    format!("{what} at {}. {trying}", at.format("%H:%M"))
 }
 
 /// O que o Connect que ainda não saiu espera.
@@ -586,7 +597,7 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
     let owner = name_of(owner).unwrap_or("Another Profile");
     Some(match status {
         Status::Connected(_) => format!("{owner} is connected. Connecting here disconnects it first."),
-        Status::Reconnecting => format!("{owner} is reconnecting. Connecting here disconnects it first."),
+        Status::Reconnecting(_) => format!("{owner} is reconnecting. Connecting here disconnects it first."),
         Status::Disconnecting => format!("{owner} is disconnecting. Connecting here waits for it."),
         Status::Connecting | Status::WaitingSignIn(_) | Status::WaitingApproval | Status::WaitingCode => {
             format!("{owner} is connecting. Connecting here cancels it first.")
@@ -596,17 +607,22 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
 }
 
 fn session_panel(p: &VpnProfile, session: &Session, sheet_opens: bool) -> Option<SessionPanel> {
-    let Some(Status::Connected(up)) = session.status_of(&p.id) else { return None };
+    let (up, down) = match session.status_of(&p.id)? {
+        Status::Connected(up) => (up, false),
+        Status::Reconnecting(Some((up, _))) => (up, true),
+        _ => return None,
+    };
     let choose = Command::EditProfile { profile_id: p.id.clone(), focus_networks: true };
-    let notice = up.full_tunnel.then(|| Notice {
+    let notice = (up.full_tunnel && !down).then(|| Notice {
         title: "Full tunnel: all of this Mac's traffic goes through the VPN".into(),
         text: "The organization behind the VPN can see all of it.".into(),
         button: PanelButton { enabled: sheet_opens, ..button("Choose Networks…", choose) },
     });
-    Some(SessionPanel { notice, section: session_section(&up) })
+    Some(SessionPanel { notice, section: session_section(&up, down) })
 }
 
-fn session_section(up: &Up) -> InfoSection {
+/// `down` é a Reconexão automática: a rede está desfeita, e o tráfego sai pela rede local.
+fn session_section(up: &Up, down: bool) -> InfoSection {
     let timed = |label, time| InfoField { time: Some(time), ..field(label, time_text(time)) };
     // São os domínios que valem agora, não a configuração do Profile: sem servidor nenhum vale, e sem
     // sufixos o DNS da VPN resolve todos os nomes.
@@ -617,7 +633,11 @@ fn session_section(up: &Up) -> InfoSection {
         (domains, _) => domains.join(", "),
     };
     let dns_servers = if up.dns_servers.is_empty() { "None".into() } else { up.dns_servers.join(", ") };
-    let traffic = if up.full_tunnel { "All traffic (full tunnel)" } else { "Only the VPN networks" };
+    let traffic = match (down, up.full_tunnel) {
+        (true, _) => "Not through the VPN while reconnecting",
+        (false, true) => "All traffic (full tunnel)",
+        (false, false) => "Only the VPN networks",
+    };
     let expires = "Session expires";
     let fields = vec![
         field("IP address", up.ip.into()),

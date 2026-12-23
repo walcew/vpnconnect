@@ -1,7 +1,7 @@
 //! A Sessão como a janela a mostra: o que o Helper conta pelos eventos, que são a única fonte da
 //! verdade, mais o Connect desta janela que ainda não saiu e o pedido dela que o Helper não confirmou.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::helper_client::Credentials;
 use crate::models::{ConnectionState, VpnProfile};
@@ -18,7 +18,8 @@ pub(super) enum Status<'a> {
     WaitingApproval,
     WaitingCode,
     Connected(Up<'a>),
-    Reconnecting,
+    /// Com a Sessão como estava quando saiu do ar, e quando; `None` se a janela não a viu no ar.
+    Reconnecting(Option<(Up<'a>, DateTime<FixedOffset>)>),
     Disconnecting,
     /// O login ou a conexão falhou: o motivo.
     Failed(&'a str),
@@ -38,6 +39,11 @@ pub(super) struct Up<'a> {
     pub dns_servers: &'a [String],
     pub dns_domains: &'a [String],
     pub full_tunnel: bool,
+}
+
+fn up(state: &ConnectionState) -> Option<Up<'_>> {
+    let ConnectionState::Connected { profile_id: _, ip, since, expires_at, dns_servers, dns_domains, full_tunnel } = state else { return None };
+    Some(Up { since: *since, expires_at: *expires_at, ip, dns_servers, dns_domains, full_tunnel: *full_tunnel })
 }
 
 /// O que a fachada tem de pedir para o estado andar.
@@ -103,6 +109,9 @@ pub(super) struct DisconnectError {
 pub(super) struct Session {
     /// O último estado que o Helper mandou.
     helper: ConnectionState,
+    /// Na Reconexão automática, o `connected` de antes dela e quando ele saiu: o Helper não manda
+    /// nenhum dos dois no `connecting`.
+    before_drop: Option<(ConnectionState, DateTime<FixedOffset>)>,
     pending: Option<Pending>,
     /// Como terminou a última tentativa; vale até a próxima, em qualquer Profile.
     end: Option<EndReason>,
@@ -195,7 +204,7 @@ impl EndReason {
 
 impl Session {
     pub fn new() -> Self {
-        Self { helper: ConnectionState::Disconnected, pending: None, end: None, disconnect_error: None, attempt: None, own: None, code: None, leftover: None, up: false, last_request: 0 }
+        Self { helper: ConnectionState::Disconnected, before_drop: None, pending: None, end: None, disconnect_error: None, attempt: None, own: None, code: None, leftover: None, up: false, last_request: 0 }
     }
 
     /// O estado de um Profile: o do Connect que espera, o dono da Sessão ou a última tentativa; `None`
@@ -223,14 +232,14 @@ impl Session {
             return Some((&p.profile_id, status));
         }
         let status = match &self.helper {
-            ConnectionState::Connecting { resuming: true, .. } => Status::Reconnecting,
+            ConnectionState::Connecting { resuming: true, .. } => {
+                Status::Reconnecting(self.before_drop.as_ref().and_then(|(state, at)| Some((up(state)?, *at))))
+            }
             ConnectionState::Connecting { .. } => Status::Connecting,
             ConnectionState::WaitingSaml { url, .. } => Status::WaitingSignIn(url),
             ConnectionState::WaitingPush { .. } => Status::WaitingApproval,
             ConnectionState::WaitingOtp { .. } => Status::WaitingCode,
-            ConnectionState::Connected { profile_id: _, ip, since, expires_at, dns_servers, dns_domains, full_tunnel } => {
-                Status::Connected(Up { since: *since, expires_at: *expires_at, ip, dns_servers, dns_domains, full_tunnel: *full_tunnel })
-            }
+            state @ ConnectionState::Connected { .. } => Status::Connected(up(state)?),
             ConnectionState::Disconnected | ConnectionState::Disconnecting | ConnectionState::Error { .. } => return None,
         };
         Some((self.helper.profile_id()?, status))
@@ -524,15 +533,25 @@ impl Session {
     /// tentativa, se o canal caiu enquanto ela corria. Só o Helper sabe: devolve o id do pedido, para
     /// perguntar o estado e entregá-lo em [`Session::on_status`].
     ///
-    /// `lost` é a queda ou a expiração que este estado declara, se declara.
-    pub fn on_state(&mut self, state: ConnectionState, cert_digest: Option<String>, lost: Option<Ending>) -> Option<u64> {
+    /// `lost` é a queda ou a expiração que este estado declara, se declara; `now`, quando ele chegou.
+    pub fn on_state(&mut self, state: ConnectionState, cert_digest: Option<String>, lost: Option<Ending>, now: DateTime<FixedOffset>) -> Option<u64> {
         if let Some(Pending { id, kind: RequestKind::Connect { accepted: true }, .. }) = self.pending {
             if state.profile_id().is_none() {
                 return Some(id);
             }
         }
+        self.keep_before_drop(&state, now);
         self.settle(state, cert_digest, lost);
         None
+    }
+
+    fn keep_before_drop(&mut self, state: &ConnectionState, now: DateTime<FixedOffset>) {
+        let resumed = matches!(state, ConnectionState::Connecting { resuming: true, .. }) && state.profile_id() == self.helper.profile_id();
+        if !resumed {
+            self.before_drop = None;
+        } else if matches!(self.helper, ConnectionState::Connected { .. }) {
+            self.before_drop = Some((self.helper.clone(), now));
+        }
     }
 
     /// O estado que o Helper informou depois de aceitar o `connect` do pedido `id`. Com a tentativa
