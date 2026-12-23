@@ -1,74 +1,54 @@
-use security_framework::passwords::{
-    delete_generic_password, get_generic_password, set_generic_password,
-};
+//! O cofre de senhas, com um item por Profile. O do sistema fica em `system`; com `VPNCONNECT_TEST_HOME`,
+//! a senha fica num arquivo por conta em `keychain/`.
 
-const SERVICE: &str = "com.openvpngui.app";
+mod system;
 
 fn account_for(profile_id: &str) -> String {
     format!("vpn-{}", profile_id)
 }
 
-/// Com `VPNCONNECT_TEST_HOME`, a senha fica num arquivo por conta em `keychain/`.
+/// O arquivo que faz as vezes do item no modo de teste.
 fn test_file(account: &str) -> Option<std::path::PathBuf> {
     crate::paths::test_home().map(|home| home.join("keychain").join(account))
 }
 
 pub fn set_password(profile_id: &str, password: &str) -> Result<(), String> {
     let account = account_for(profile_id);
-    if let Some(file) = test_file(&account) {
-        let write = std::fs::create_dir_all(file.parent().unwrap()).and_then(|_| std::fs::write(&file, password));
-        return write.map_err(|e| format!("Failed to save password to Keychain: {}", e));
-    }
-    // Recria o item em vez de atualizá-lo: a permissão de ler sem diálogo é do binário que o criou, e a
-    // assinatura ad-hoc muda a cada build (ADR 0003). Regravar a senha a devolve a este build.
-    let _ = delete_generic_password(SERVICE, &account);
-    set_generic_password(SERVICE, &account, password.as_bytes())
-        .map_err(|e| format!("Failed to save password to Keychain: {}", e))
+    let saved = match test_file(&account) {
+        Some(file) => std::fs::create_dir_all(file.parent().unwrap())
+            .and_then(|_| std::fs::write(&file, password))
+            .map_err(|e| e.to_string()),
+        None => system::set(&account, password),
+    };
+    saved.map_err(|e| format!("Failed to save password to Keychain: {}", e))
 }
 
 pub fn get_password(profile_id: &str) -> Result<Option<String>, String> {
     let account = account_for(profile_id);
-    if let Some(file) = test_file(&account) {
-        return match std::fs::read_to_string(&file) {
+    let found = match test_file(&account) {
+        Some(file) => match std::fs::read(&file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            r => r.map(Some).map_err(|e| format!("Failed to retrieve password from Keychain: {}", e)),
-        };
-    }
-    match get_generic_password(SERVICE, &account) {
-        Ok(bytes) => {
-            let password = String::from_utf8(bytes.to_vec())
-                .map_err(|e| format!("Password is not valid UTF-8: {}", e))?;
-            Ok(Some(password))
-        }
-        Err(e) => {
-            // errSecItemNotFound = -25300
-            if e.code() == -25300 {
-                Ok(None)
-            } else {
-                Err(format!("Failed to retrieve password from Keychain: {}", e))
-            }
-        }
-    }
+            r => r.map(Some).map_err(|e| e.to_string()),
+        },
+        None => system::get(&account),
+    };
+    found
+        .map_err(|e| format!("Failed to retrieve password from Keychain: {}", e))?
+        .map(|bytes| String::from_utf8(bytes).map_err(|e| format!("Password is not valid UTF-8: {}", e)))
+        .transpose()
 }
 
+/// Apagar a senha que não existe não é erro.
 pub fn delete_password(profile_id: &str) -> Result<(), String> {
     let account = account_for(profile_id);
-    if let Some(file) = test_file(&account) {
-        return match std::fs::remove_file(&file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Failed to delete password from Keychain: {}", e)),
+    let deleted = match test_file(&account) {
+        Some(file) => match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
-        };
-    }
-    match delete_generic_password(SERVICE, &account) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            if e.code() == -25300 {
-                Ok(()) // Not found is ok
-            } else {
-                Err(format!("Failed to delete password from Keychain: {}", e))
-            }
-        }
-    }
+        },
+        None => system::delete(&account),
+    };
+    deleted.map_err(|e| format!("Failed to delete password from Keychain: {}", e))
 }
 
 #[cfg(test)]

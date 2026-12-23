@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::profile::CHECKPOINT_OTP;
-use super::{status, target, CliError, Out};
+use super::{browser, interrupt, status, target, CliError, Out};
 use crate::helper_client::{self, Cause, Channel, HelperError};
-use crate::models::{is_web_url, Engine};
+use crate::models::Engine;
 use crate::settings_store::SettingsStore;
-use crate::{helper_installer, keychain, paths, preconnect};
+use crate::{helper_installer, keychain, preconnect};
 
 const INSTALL_HINT: &str = "run `vpnconnect helper install`";
 
@@ -70,7 +70,7 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
                 let url = frame["url"].as_str().unwrap_or_default();
                 eprintln!("Log in through the browser: {url}");
                 if !no_browser {
-                    open_browser(url);
+                    browser::open(url);
                 }
             }
             Some("waiting-push") => eprintln!("Waiting for you to approve the FortiToken push on your phone..."),
@@ -121,41 +121,10 @@ fn failure(frame: &Value) -> CliError {
     }
 }
 
-/// Abre a URL do login SAML no navegador padrão. No test home só a registra em `opened-urls`:
-/// teste nunca abre navegador.
-fn open_browser(url: &str) {
-    if !is_web_url(url) {
-        eprintln!("warning: not opening a login URL that is not http(s)");
-        return;
-    }
-    if let Some(home) = paths::test_home() {
-        use std::io::Write;
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(home.join("opened-urls"));
-        let _ = file.and_then(|mut f| writeln!(f, "{url}"));
-        return;
-    }
-    if let Err(e) = std::process::Command::new("open").arg(url).status() {
-        eprintln!("warning: could not open the browser: {e}");
-    }
-}
-
-/// Ctrl-C com o login pendente manda `disconnect` ao Helper e sai com 130. O SIGINT fica
-/// bloqueado neste processo e uma thread o espera com `sigwait`, onde dá para falar com o socket.
+/// Ctrl-C com o login pendente manda `disconnect` ao Helper e sai com 130.
 fn disconnect_on_interrupt(socket: PathBuf) {
-    // SAFETY: só manipula a máscara de sinais; as threads criadas depois herdam o bloqueio.
-    let set = unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
-    };
-    std::thread::spawn(move || {
-        let mut sig = 0;
-        // SAFETY: `set` é um sigset válido e `sig` recebe o sinal.
-        unsafe { libc::sigwait(&set, &mut sig) };
+    interrupt::runs(move || {
         let _ = helper_client::disconnect(&socket);
         eprintln!("Interrupted: login cancelled");
-        std::process::exit(super::output::EXIT_INTERRUPTED);
     });
 }

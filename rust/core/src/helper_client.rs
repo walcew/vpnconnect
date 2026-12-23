@@ -4,9 +4,8 @@
 //! os eventos de estado e de log chegam por uma conexão longa que reabre sozinha
 //! se o Helper reiniciar.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::ControlFlow;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -15,8 +14,8 @@ use serde_json::{json, Value};
 
 use crate::models::*;
 
-/// Socket do Helper; par de `SOCKET_PATH` em helper/src/server.rs.
-pub const SOCKET_PATH: &str = "/var/run/vpnconnect-helper.sock";
+pub(crate) mod system;
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 pub const RECONNECT_MIN: Duration = Duration::from_secs(1);
 pub const RECONNECT_MAX: Duration = Duration::from_secs(15);
@@ -102,7 +101,7 @@ impl From<HelperError> for String {
 
 /// Caminho do socket do Helper; com `VPNCONNECT_TEST_HOME`, o `helper.sock` de lá.
 pub fn socket_path() -> PathBuf {
-    crate::paths::test_home().map_or_else(|| PathBuf::from(SOCKET_PATH), |home| home.join("helper.sock"))
+    system::address(crate::paths::test_home())
 }
 
 /// Como o `connect` se autentica no gateway.
@@ -147,22 +146,24 @@ pub fn connect_request(profile: &VpnProfile, creds: &Credentials, otp: Option<&s
     req
 }
 
-fn open(path: &Path) -> Result<UnixStream, String> {
-    let stream = UnixStream::connect(path)
-        .map_err(|e| format!("Failed to connect to helper socket: {}", e))?;
-    stream
-        .set_write_timeout(Some(TIMEOUT))
-        .map_err(|e| format!("Failed to set timeout: {}", e))?;
-    Ok(stream)
+/// Uma conexão com o Helper, aberta por `system::open` no canal que o sistema tem.
+pub(crate) trait Stream: Read + Write + Send {
+    /// Quanto as próximas leituras esperam; o prazo que vence volta como `WouldBlock` ou `TimedOut`.
+    /// Com a conexão fechada do outro lado, o que chegou antes ainda se lê.
+    fn set_read_timeout(&self, wait: Duration);
 }
 
-fn send(mut stream: &UnixStream, cmd: &Value) -> Result<(), String> {
+fn open(path: &Path) -> Result<Box<dyn Stream>, String> {
+    system::open(path, TIMEOUT)
+}
+
+fn send(stream: &mut dyn Stream, cmd: &Value) -> Result<(), String> {
     writeln!(stream, "{}", cmd).map_err(|e| format!("Failed to send request: {}", e))
 }
 
 /// Uma conexão com o Helper: requests e, depois do primeiro, os eventos da sessão.
 pub struct Channel {
-    reader: BufReader<UnixStream>,
+    reader: BufReader<Box<dyn Stream>>,
     /// A linha em leitura; um prazo que vence no meio dela não perde o que já chegou.
     line: String,
 }
@@ -174,7 +175,7 @@ impl Channel {
 
     /// Envia `cmd` sem esperar a resposta; quem quer os eventos lê com [`Channel::next`].
     pub fn send(&mut self, cmd: &Value) -> Result<(), HelperError> {
-        send(self.reader.get_ref(), cmd).map_err(HelperError::Unavailable)
+        send(self.reader.get_mut().as_mut(), cmd).map_err(HelperError::Unavailable)
     }
 
     /// Envia `cmd` e devolve a resposta; eventos intercalados são descartados.
@@ -194,9 +195,7 @@ impl Channel {
     /// O próximo quadro em até `wait`; `None` se o prazo venceu antes.
     pub fn next(&mut self, wait: Duration) -> Result<Option<Value>, HelperError> {
         use HelperError::Unavailable;
-        // No macOS o `setsockopt` falha (EINVAL) depois que o Helper fecha o socket, e o que ele
-        // mandou antes de fechar ainda deve ser lido. Com o socket fechado a leitura não bloqueia.
-        let _ = self.reader.get_ref().set_read_timeout(Some(wait.max(Duration::from_millis(1))));
+        self.reader.get_ref().set_read_timeout(wait.max(Duration::from_millis(1)));
         match self.reader.read_line(&mut self.line) {
             Ok(0) => Err(Unavailable("Helper closed the connection".into())),
             Ok(_) => {
@@ -344,10 +343,10 @@ pub fn parse_frame(frame: &Value) -> Option<Incoming> {
 /// Uma conexão longa: pede `status` e repassa estados e logs até ela cair.
 /// `Err` só quando nem conectou.
 fn listen_once(path: &Path, on: &mut impl FnMut(Watched)) -> Result<(), String> {
-    let stream = open(path)?;
-    send(&stream, &status_request())?;
+    let mut stream = open(path)?;
+    send(stream.as_mut(), &status_request())?;
     on(Watched::Opened);
-    for line in BufReader::new(&stream).lines() {
+    for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { break };
         if let Some(incoming) = serde_json::from_str(&line).ok().as_ref().and_then(parse_frame) {
             on(Watched::Frame(incoming));
@@ -395,9 +394,9 @@ fn is_sha256_hex(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::sync::mpsc;
+    use vpnconnect_fake_helper::channel;
 
     fn temp_socket_path() -> PathBuf {
         std::env::temp_dir().join(format!("ovg-{}.sock", &uuid::Uuid::new_v4().simple().to_string()[..8]))
@@ -411,11 +410,11 @@ mod tests {
         reply: impl Fn(&Value) -> Vec<Value> + Send + 'static,
     ) -> (PathBuf, mpsc::Receiver<Value>) {
         let path = temp_socket_path();
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = channel::listen(&path).unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
+            loop {
+                let mut stream = listener.accept().unwrap();
                 for g in &greeting {
                     writeln!(stream, "{}", g).unwrap();
                 }
@@ -634,9 +633,9 @@ mod tests {
         let events = run_events(path.clone());
         std::thread::sleep(Duration::from_millis(300));
 
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = channel::listen(&path).unwrap();
         std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
+            let mut s = listener.accept().unwrap();
             writeln!(s, "{}", event(json!({"event": "state", "state": "disconnected"}))).unwrap();
             std::thread::sleep(Duration::from_secs(1));
         });

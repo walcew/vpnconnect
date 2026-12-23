@@ -6,9 +6,11 @@
 //! leva o código de saída da tabela em [`output`].
 
 mod args;
+mod browser;
 mod connect;
 mod disconnect;
 mod helper;
+mod interrupt;
 mod otp;
 mod output;
 mod profile;
@@ -31,7 +33,7 @@ pub fn wants_cli() -> bool {
 
 /// Roda o comando e devolve o código de saída, que quem chama entrega ao sistema.
 pub fn main() -> u8 {
-    interrupt_exits_130();
+    interrupt::exits_130();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => return output::usage_error(e),
@@ -52,18 +54,5 @@ pub fn main() -> u8 {
     match result {
         Ok(()) => 0,
         Err(e) => out.fail(e),
-    }
-}
-
-/// Ctrl-C sai com 130 em qualquer ponto. Comando que precisa desfazer algo antes (ex.: cancelar
-/// um login pendente) troca este tratador pelo seu.
-fn interrupt_exits_130() {
-    extern "C" fn on_interrupt(_: libc::c_int) {
-        // SAFETY: `_exit` é async-signal-safe.
-        unsafe { libc::_exit(output::EXIT_INTERRUPTED) }
-    }
-    // SAFETY: troca o tratador de SIGINT por uma função `extern "C"` que só chama `_exit`.
-    unsafe {
-        libc::signal(libc::SIGINT, on_interrupt as extern "C" fn(libc::c_int) as libc::sighandler_t);
     }
 }
