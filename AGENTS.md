@@ -48,6 +48,7 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 - Testes: `cd rust && cargo test --workspace`. Os e2e da CLI rodam `core/src/bin/vpnconnect.rs`, a mesma entrada da CLI do app, com `VPNCONNECT_TEST_HOME` (só vale em debug), e os da fachada chamam a API que a casca consome; os dois diante do Helper falso de `rust/fake-helper`.
 - App: `macos/build.sh debug` gera os bindings e monta `macos/.build/app/debug/VPN Connect.app`. O `release` monta também o DMG e o `.app.tar.gz`, com o mesmo script que a release usa. O segundo argumento é a arquitetura (`aarch64` ou `x86_64`).
 - Para abrir o app com Profiles fictícios, crie-os com a CLI do bundle de debug e rode o `Contents/MacOS/vpnconnect` dele com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ele abre os seus Profiles.
+- O `build.sh` assina o Helper antes de compilar o `core` e lhe passa o SHA-256 dele em `VPNCONNECT_HELPER_SHA256`; o instalador só aceita esse Helper ([ADR 0002](docs/adr/0002-own-engine-replaces-openfortivpn.md)). Um executável feito só pelo cargo não tem o hash e não instala o Helper.
 - A versão do app, do Helper e da CLI sai do `rust/Cargo.toml`. A tag da release é `v` mais ela, e o workflow recusa outra.
 - Ícone: depois de mudar `macos/icon.svg`, gere o `icon.icns` só com ferramentas do sistema, a partir da raiz. Quem desenha é o Quick Look, porque o `sips` ignora a sombra do SVG.
 
