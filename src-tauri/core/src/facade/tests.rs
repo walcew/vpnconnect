@@ -15,6 +15,7 @@ use chrono::{DateTime, FixedOffset};
 use serde_json::{json, Value};
 use vpnconnect_fake_helper::{change_to, current_state, event, refusal, response, FakeHelper};
 
+use super::snapshot::time_text_at;
 use super::*;
 use crate::models::{AuthType, Engine};
 
@@ -583,14 +584,17 @@ fn a_refused_disconnect_keeps_the_duration_of_the_session() {
     assert!(live.starts_with(&format!("{} · ", h.subtitle)), "{live}");
 }
 
+/// Um agora sem fração de segundo, para as contas darem exato.
+fn whole_second() -> chrono::DateTime<chrono::Local> {
+    chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).expect("now").with_timezone(&chrono::Local)
+}
+
 #[test]
 fn the_time_of_the_session_counts_its_duration_and_never_goes_below_zero() {
-    let now = chrono::Utc::now().timestamp();
-    let duration = |ago: i64| time_text(TimeText::Since { at: now - ago }).rsplit_once(" · ").unwrap().1.to_string();
-    // Um segundo pode virar entre ler o relógio aqui e lá.
-    for (ago, shown) in [(3723, ["01:02:03", "01:02:04"]), (100 * 3600, ["100:00:00", "100:00:01"])] {
-        assert!(shown.contains(&duration(ago).as_str()), "{}", duration(ago));
-    }
+    let now = whole_second();
+    let duration = |ago: i64| time_text_at(TimeText::Since { at: now.timestamp() - ago }, now).rsplit_once(" · ").unwrap().1.to_string();
+    assert_eq!(duration(3723), "01:02:03");
+    assert_eq!(duration(100 * 3600), "100:00:00");
     // O relógio do Mac atrasado depois de a Sessão começar.
     assert_eq!(duration(-3600), "00:00:00");
 }
@@ -762,21 +766,22 @@ fn a_window_opened_during_a_reconnection_has_no_session_data_to_show() {
 
 #[test]
 fn the_time_texts_follow_the_clock() {
-    let at = |delta: chrono::Duration| (chrono::Local::now() + delta).timestamp();
+    let now = whole_second();
     let left = |secs: i64| {
-        let text = time_text(TimeText::Expires { at: at(chrono::Duration::seconds(secs)) });
+        let text = time_text_at(TimeText::Expires { at: now.timestamp() + secs }, now);
         text.split_once(" (").unwrap().1.trim_end_matches(')').to_string()
     };
-    assert_eq!(left(20 * 3600 + 30), "in 20 h");
-    assert_eq!(left(50 * 3600 + 30), "in 2 d 2 h");
-    assert_eq!(left(18 * 60 + 30), "in 18 min");
+    assert_eq!(left(20 * 3600), "in 20 h");
+    assert_eq!(left(50 * 3600), "in 2 d 2 h");
+    assert_eq!(left(18 * 60), "in 18 min");
     assert_eq!(left(30), "in less than 1 min");
     assert_eq!(left(-5), "now");
 
-    let old = chrono::Local::now() - chrono::Duration::days(3);
-    assert_eq!(time_text(TimeText::ConnectedSince { at: old.timestamp() }), old.format("%b %-d, %Y, %H:%M").to_string());
-    let since = time_text(TimeText::Since { at: old.timestamp() });
-    assert!(since.starts_with(&format!("Since {} · 72:00:0", old.format("%b %-d, %H:%M"))), "{since}");
+    let old = now - chrono::Duration::days(3);
+    let text = |time| time_text_at(time, now);
+    assert_eq!(text(TimeText::ConnectedSince { at: old.timestamp() }), old.format("%b %-d, %Y, %H:%M").to_string());
+    assert_eq!(text(TimeText::Since { at: old.timestamp() }), format!("Since {} · 72:00:00", old.format("%b %-d, %H:%M")));
+    assert_eq!(text(TimeText::Since { at: now.timestamp() }), format!("Since {} · 00:00:00", now.format("%H:%M")));
 }
 
 fn bandwidth(rx: u64, tx: u64) -> Value {

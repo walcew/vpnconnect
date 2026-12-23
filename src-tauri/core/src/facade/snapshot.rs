@@ -228,23 +228,29 @@ pub enum TimeText {
 
 #[uniffi::export]
 pub fn time_text(time: TimeText) -> String {
+    time_text_at(time, Local::now())
+}
+
+pub(super) fn time_text_at(time: TimeText, now: DateTime<Local>) -> String {
     let (TimeText::Since { at } | TimeText::ConnectedSince { at } | TimeText::Expires { at }) = time;
-    let now = Local::now();
     let at = local(at);
-    let today = at.date_naive() == now.date_naive();
-    let short = if today { "%H:%M" } else { "%b %-d, %H:%M" };
     match time {
-        TimeText::Since { at: since } => format!("{} · {}", since_text(since), duration((now.timestamp() - since).max(0))),
-        TimeText::ConnectedSince { .. } => at.format(if today { "Today, %H:%M" } else { "%b %-d, %Y, %H:%M" }).to_string(),
-        TimeText::Expires { .. } => format!("{} ({})", at.format(short), time_left((at - now).num_seconds())),
+        TimeText::Since { at: since } => format!("{} · {}", since_text(at, now), duration((now.timestamp() - since).max(0))),
+        TimeText::ConnectedSince { .. } => {
+            let format = if at.date_naive() == now.date_naive() { "Today, %H:%M" } else { "%b %-d, %Y, %H:%M" };
+            at.format(format).to_string()
+        }
+        TimeText::Expires { .. } => format!("{} ({})", short_time(at, now), time_left((at - now).num_seconds())),
     }
 }
 
-/// "Since 09:12", com o dia se não for hoje.
-fn since_text(at: i64) -> String {
-    let at = local(at);
-    let format = if at.date_naive() == Local::now().date_naive() { "%H:%M" } else { "%b %-d, %H:%M" };
-    format!("Since {}", at.format(format))
+/// A hora, com o dia se não for hoje.
+fn short_time(at: DateTime<Local>, now: DateTime<Local>) -> String {
+    at.format(if at.date_naive() == now.date_naive() { "%H:%M" } else { "%b %-d, %H:%M" }).to_string()
+}
+
+fn since_text(at: DateTime<Local>, now: DateTime<Local>) -> String {
+    format!("Since {}", short_time(at, now))
 }
 
 fn local(at: i64) -> DateTime<Local> {
@@ -530,7 +536,7 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
                 Status::Connected(up) => {
                     let at = up.since.timestamp();
                     subtitle_time = Some(TimeText::Since { at });
-                    ("Connected", since_text(at))
+                    ("Connected", since_text(local(at), Local::now()))
                 }
                 Status::Reconnecting(before) => ("Reconnecting…", reconnecting(&p.host, before.as_ref())),
                 Status::Disconnecting => ("Disconnecting…", format!("Ending the session with {}", p.host)),
