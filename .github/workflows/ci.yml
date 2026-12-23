@@ -14,42 +14,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 'lts/*'
-          cache: 'npm'
-
       - name: Setup Rust toolchain
-        # shortcut: Rust fixado em 1.99 porque o layout de build do Cargo 1.100 quebra o tauri-build 2.5.6 ("Is a directory"); voltar para stable quando o tauri-build suportar o novo layout
-        uses: dtolnay/rust-toolchain@1.99
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      # O prebuild do npm compila o helper em release, que o tauri_build exige
-      # como bundle.resources; o build gera também o dist (frontendDist).
-      - name: Build frontend
-        run: npm run build
+          workspaces: './rust -> target'
 
       - name: Test Rust workspace
-        run: cargo test --workspace
-        working-directory: src-tauri
+        run: cargo test --locked --workspace
+        working-directory: rust
 
       # Com as Command Line Tools, como em quem contribui sem o Xcode: as macros do SwiftUI que só
       # ele compila quebram aqui.
-      - name: Build native shell
+      - name: Build app
         run: macos/build.sh debug
         env:
           DEVELOPER_DIR: /Library/Developer/CommandLineTools
 
-      # O executável da casca também é a CLI (ADR 0003), e a suíte dela roda o do Tauri.
-      - name: Smoke test the CLI of the native shell
+      # O executável do app também é a CLI (ADR 0003), e a suíte dela roda outro, só do Rust.
+      - name: Smoke test the CLI of the app
         run: |
           bin="macos/.build/app/debug/VPN Connect.app/Contents/MacOS/vpnconnect"
           "$bin" --version
