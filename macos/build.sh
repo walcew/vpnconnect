@@ -1,24 +1,33 @@
 #!/bin/sh
-# Monta o .app da casca SwiftUI para a arquitetura desta máquina, só com as Command Line Tools e o
-# rustup. No debug, o app respeita o VPNCONNECT_TEST_HOME; o release o ignora.
+# Monta o .app da casca SwiftUI, só com as Command Line Tools e o rustup. No debug, o app respeita o
+# VPNCONNECT_TEST_HOME; o release o ignora.
 #
-# Uso: macos/build.sh <debug|release>
-# Saída: macos/.build/app/<debug|release>/VPN Connect.app
+# Uso: macos/build.sh <debug|release> [aarch64|x86_64]
+# Sem a arquitetura, vale a desta máquina; a outra pede o alvo do rustup (rustup target add).
+# Saída: macos/.build/app/<debug|release>/VPN Connect.app e, no release, o DMG e o .app.tar.gz ao lado.
 set -eu
+usage() { echo "usage: $0 <debug|release> [aarch64|x86_64]" >&2; exit 2; }
 case "${1:-}" in
   debug) profile=dev ;;
   release) profile=release ;;
-  *) echo "usage: $0 <debug|release>" >&2; exit 2 ;;
+  *) usage ;;
 esac
 config="$1"
+# O nome da arquitetura no Rust, no Swift e nos arquivos da release.
+case "${2:-$(uname -m)}" in
+  aarch64 | arm64) target=aarch64-apple-darwin arch=arm64 asset_arch=aarch64 ;;
+  x86_64) target=x86_64-apple-darwin arch=x86_64 asset_arch=x64 ;;
+  *) usage ;;
+esac
 cd "$(dirname "$0")"
 manifest=../rust/Cargo.toml
-target="$(cd ../rust && pwd)/target"
-export CARGO_TARGET_DIR="$target"
+CARGO_TARGET_DIR="$(cd ../rust && pwd)/target"
+export CARGO_TARGET_DIR
+built="$CARGO_TARGET_DIR/$target/$config"
 
-cargo build --locked --manifest-path "$manifest" --profile "$profile" -p vpnconnect-helper
-cargo rustc --locked --manifest-path "$manifest" --profile "$profile" -p vpnconnect-core --lib --crate-type staticlib
-lib="$target/$config/libvpnconnect_core.a"
+cargo build --locked --manifest-path "$manifest" --profile "$profile" --target "$target" -p vpnconnect-helper
+cargo rustc --locked --manifest-path "$manifest" --profile "$profile" --target "$target" -p vpnconnect-core --lib --crate-type staticlib
+lib="$built/libvpnconnect_core.a"
 
 # Os bindings saem dos metadados da própria biblioteca e não são versionados.
 rm -rf Bindings
@@ -30,20 +39,20 @@ mv Bindings/vpnconnect_coreFFI.h Bindings/vpnconnect_coreFFI/
 mv Bindings/vpnconnect_coreFFI.modulemap Bindings/vpnconnect_coreFFI/module.modulemap
 
 # O SwiftPM não vê a biblioteca Rust mudar; sem o executável, ele liga de novo.
-bin="$(swift build -c "$config" --show-bin-path)"
+bin="$(swift build -c "$config" --arch "$arch" --show-bin-path)"
 rm -f "$bin/VPNConnect"
 # A versão do SDK vai explícita: o SwiftPM grava nela o macOS mínimo, e o AppKit desenha a janela no
 # visual antigo.
 sdk="$(xcrun --show-sdk-version)"
-swift build -c "$config" -Xlinker "$lib" \
+swift build -c "$config" --arch "$arch" -Xlinker "$lib" \
   -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$sdk"
 
-app=".build/app/$config/VPN Connect.app"
+out=".build/app/$config"
+app="$out/VPN Connect.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/VPNConnect" "$app/Contents/MacOS/vpnconnect"
-cp "$target/$config/vpnconnect-helper" "$app/Contents/Resources/"
-cp icon.icns "$app/Contents/Resources/"
+cp "$built/vpnconnect-helper" icon.icns "$app/Contents/Resources/"
 version="$(cargo pkgid --manifest-path "$manifest" -p vpnconnect-core)"
 version="${version##*[#@]}"
 cp Info.plist "$app/Contents/"
@@ -52,3 +61,23 @@ plutil -insert CFBundleVersion -string "$version" "$app/Contents/Info.plist"
 codesign --force --sign - "$app/Contents/Resources/vpnconnect-helper"
 codesign --force --sign - "$app"
 echo "$(pwd)/$app"
+[ "$config" = release ] || exit 0
+
+# Os nomes que o cask do Homebrew e o README esperam.
+dmg="$out/VPN.Connect_${version}_$asset_arch.dmg"
+rm -f "$out"/*_"$asset_arch".dmg "$out/VPN.Connect_$asset_arch.app.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "$out/VPN.Connect_$asset_arch.app.tar.gz" -C "$out" "VPN Connect.app"
+stage=.build/dmg
+rm -rf "$stage"
+mkdir "$stage"
+cp -R "$app" "$stage/"
+ln -s /Applications "$stage/Applications"
+# O hdiutil monta a imagem para copiar, e nos runners do GitHub isso falha às vezes com "Resource busy".
+tries=1
+until hdiutil create -ov -volname "VPN Connect" -srcfolder "$stage" -fs HFS+ -format UDZO "$dmg"; do
+  [ "$tries" -lt 5 ] || exit 1
+  tries=$((tries + 1))
+  sleep 5
+done
+rm -rf "$stage"
+echo "$(pwd)/$dmg"
