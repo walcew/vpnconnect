@@ -59,11 +59,45 @@ struct LiveText: View {
     let time: TimeText?
 
     var body: some View {
-        if let time {
+        // Só este texto é refeito a cada volta do relógio, não a janela.
+        if case .since(let at) = time, let time {
+            DurationText(time: time, start: Date(timeIntervalSince1970: TimeInterval(at)))
+        } else if let time {
             TimelineView(.periodic(from: .now, by: 15)) { _ in Text(timeText(time: time)) }
         } else {
             Text(value)
         }
+    }
+}
+
+/// Um texto que vai até o segundo. O VoiceOver o lê quando chega nele, sem anunciar cada mudança.
+private struct DurationText: View {
+    let time: TimeText
+    let start: Date
+    @StateObject private var window = MainWindowShown()
+
+    var body: some View {
+        Group {
+            if window.isShown {
+                // As voltas saem do começo da Sessão, para virarem junto com a duração.
+                TimelineView(.periodic(from: start, by: 1)) { _ in Text(timeText(time: time)) }
+            } else {
+                Text(timeText(time: time))
+            }
+        }
+        .monospacedDigit()
+        .accessibilityAddTraits(.updatesFrequently)
+        // Com a janela fechada o SwiftUI mantém a view, e o relógio acordaria o app a cada segundo.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in window.update() }
+        .onAppear(perform: window.update)
+    }
+}
+
+private final class MainWindowShown: ObservableObject {
+    @Published private(set) var isShown = AppWindows.mainIsVisible
+
+    func update() {
+        if isShown != AppWindows.mainIsVisible { isShown.toggle() }
     }
 }
 

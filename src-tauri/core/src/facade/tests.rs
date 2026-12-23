@@ -507,7 +507,10 @@ fn connect_signs_in_with_the_saved_password_and_shows_the_session() {
     helper.emit(json!({"state": "connected", "profile_id": "alpha", "ip": "10.0.0.2", "since": since.to_rfc3339()}));
     let s = shell.until_title("Connected");
     assert_eq!(face(&s), ("Connected", Tone::Connected, vec!["Disconnect"]));
+    // O snapshot não carrega a duração, para não mudar a cada segundo: quem a diz é o `time_text`.
     assert_eq!(header(&s).subtitle, format!("Since {}", since.format("%H:%M")));
+    let live = time_text(header(&s).subtitle_time.unwrap());
+    assert!(live.starts_with(&format!("{} · 00:00:", header(&s).subtitle)), "{live}");
     assert_eq!(status(&s, "alpha"), Some(("Connected", Tone::Connected)));
     assert_eq!(s.profiles[0].spoken_label, "alpha, Fortinet SSL VPN, Connected");
 }
@@ -563,7 +566,20 @@ fn the_panel_shows_what_the_session_of_the_selected_profile_is_doing() {
     // O que envelhece leva o instante, para a casca pedir o texto de novo.
     let aged: Vec<_> = panel.section.fields.iter().filter_map(|f| f.time.map(time_text)).collect();
     assert_eq!(aged, [since.format("Today, %H:%M").to_string(), expiry.clone()]);
-    assert_eq!(header(&s).subtitle_time.map(time_text).as_ref(), Some(&header(&s).subtitle));
+    let live = header(&s).subtitle_time.map(time_text).unwrap();
+    assert!(live.starts_with(&format!("{} · ", header(&s).subtitle)), "{live}");
+}
+
+#[test]
+fn the_time_of_the_session_counts_its_duration_and_never_goes_below_zero() {
+    let now = chrono::Utc::now().timestamp();
+    let duration = |ago: i64| time_text(TimeText::Since { at: now - ago }).rsplit_once(" · ").unwrap().1.to_string();
+    // Um segundo pode virar entre ler o relógio aqui e lá.
+    for (ago, shown) in [(3723, ["01:02:03", "01:02:04"]), (100 * 3600, ["100:00:00", "100:00:01"])] {
+        assert!(shown.contains(&duration(ago).as_str()), "{}", duration(ago));
+    }
+    // O relógio do Mac atrasado depois de a Sessão começar.
+    assert_eq!(duration(-3600), "00:00:00");
 }
 
 #[test]
@@ -746,7 +762,8 @@ fn the_time_texts_follow_the_clock() {
 
     let old = chrono::Local::now() - chrono::Duration::days(3);
     assert_eq!(time_text(TimeText::ConnectedSince { at: old.timestamp() }), old.format("%b %-d, %Y, %H:%M").to_string());
-    assert_eq!(time_text(TimeText::Since { at: old.timestamp() }), format!("Since {}", old.format("%b %-d, %H:%M")));
+    let since = time_text(TimeText::Since { at: old.timestamp() });
+    assert!(since.starts_with(&format!("Since {} · 72:00:0", old.format("%b %-d, %H:%M"))), "{since}");
 }
 
 fn bandwidth(rx: u64, tx: u64) -> Value {

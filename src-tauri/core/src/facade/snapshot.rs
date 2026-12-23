@@ -211,11 +211,12 @@ pub struct Notice {
     pub button: PanelButton,
 }
 
-/// Um texto que muda só com o passar do tempo, em Unix segundos. Em vez de um snapshot por minuto, a
+/// Um texto que muda só com o passar do tempo, em Unix segundos. Em vez de um snapshot a cada mudança, a
 /// casca o pede de novo a [`time_text`] enquanto a janela está aberta.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
 pub enum TimeText {
-    /// "Since 09:12", com o dia se não for hoje.
+    /// "Since 09:12 · 01:42:17": o começo, com o dia se não for hoje, e há quanto tempo. Muda a cada segundo,
+    /// e o `value` junto dele fica só no começo, para o snapshot não mudar sozinho.
     Since { at: i64 },
     /// "Today, 09:12", ou a data completa.
     ConnectedSince { at: i64 },
@@ -227,14 +228,32 @@ pub enum TimeText {
 pub fn time_text(time: TimeText) -> String {
     let (TimeText::Since { at } | TimeText::ConnectedSince { at } | TimeText::Expires { at }) = time;
     let now = Local::now();
-    let at = DateTime::from_timestamp(at, 0).unwrap_or_default().with_timezone(&Local);
+    let at = local(at);
     let today = at.date_naive() == now.date_naive();
     let short = if today { "%H:%M" } else { "%b %-d, %H:%M" };
     match time {
-        TimeText::Since { .. } => format!("Since {}", at.format(short)),
+        TimeText::Since { at: since } => format!("{} · {}", since_text(since), duration((now.timestamp() - since).max(0))),
         TimeText::ConnectedSince { .. } => at.format(if today { "Today, %H:%M" } else { "%b %-d, %Y, %H:%M" }).to_string(),
         TimeText::Expires { .. } => format!("{} ({})", at.format(short), time_left((at - now).num_seconds())),
     }
+}
+
+/// "Since 09:12", com o dia se não for hoje.
+fn since_text(at: i64) -> String {
+    let at = local(at);
+    let format = if at.date_naive() == Local::now().date_naive() { "%H:%M" } else { "%b %-d, %H:%M" };
+    format!("Since {}", at.format(format))
+}
+
+fn local(at: i64) -> DateTime<Local> {
+    DateTime::from_timestamp(at, 0).unwrap_or_default().with_timezone(&Local)
+}
+
+/// HH:MM:SS, com as horas passando de 99 sem virar dias.
+// shortcut: sai do relógio de parede, que conta o sono do Mac e ignora fuso e horário de verão, mas um acerto
+// manual do relógio desloca a duração (nunca abaixo de zero); um relógio monotônico pediria código por sistema.
+fn duration(secs: i64) -> String {
+    format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
 /// O que falta, em minutos inteiros já completos.
@@ -507,9 +526,9 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
                 Status::WaitingApproval => ("Waiting for approval on your phone", format!("Approve the FortiToken push to sign in to {}.", p.name)),
                 Status::WaitingCode => ("Connecting…", format!("{} is waiting for a code.", p.host)),
                 Status::Connected(up) => {
-                    let since = TimeText::Since { at: up.since.timestamp() };
-                    subtitle_time = Some(since);
-                    ("Connected", time_text(since))
+                    let at = up.since.timestamp();
+                    subtitle_time = Some(TimeText::Since { at });
+                    ("Connected", since_text(at))
                 }
                 Status::Reconnecting(before) => ("Reconnecting…", reconnecting(&p.host, before.as_ref())),
                 Status::Disconnecting => ("Disconnecting…", format!("Ending the session with {}", p.host)),
