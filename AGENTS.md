@@ -6,6 +6,7 @@ Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login
 
 - `macos/`: a casca SwiftUI ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)), um pacote SwiftPM, e o `build.sh`, que monta o app. O ícone é o `AppIcon.icon`, em camadas; `Assets.car` e `AppIcon.icns` são ele compilado. Para compilá-lo de novo, veja "Testes e build".
 - `rust/`: o workspace. `core` tem o estado e os textos da GUI, a CLI e a ponte UniFFI; `helper`, o Helper com os dois Engines; `fake-helper`, o Helper falso dos testes.
+- `windows/`: o que é do Windows fora do Rust. Hoje, o `vm.sh` e o `vm/`, a VM de validação.
 - Regra nova vai para o `rust/core`, para servir à CLI e à casca.
 
 ## Portabilidade
@@ -64,6 +65,15 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
   ```
 
   Confira cada aparência antes do commit. O `ictool`, em `Contents/Executables` do Icon Composer que vem no Xcode, desenha uma por vez (`--rendition Default`, `Dark`, `ClearLight`, `ClearDark`, `TintedLight` ou `TintedDark`).
+
+## VM do Windows
+
+Teste que derruba a rede ou sobe uma VPN no Windows roda só dentro da VM `vpnconnect-windows`, nunca na máquina de desenvolvimento. Ela é um Windows 11 ARM64 sob QEMU, com rede NAT, o toolchain stable do Rust e o Build Tools da Microsoft.
+
+- Precisa de `qemu` 11 ou mais novo (brew), `jq`, `pass` e da chave `~/.ssh/id_ed25519`. `windows/vm.sh create` baixa a ISO da Microsoft, gera a senha em `vpnconnect/windows-vm` no `pass` e instala tudo sem cliques. Disco, ISOs e sockets ficam em `~/VMs/vpnconnect-windows`, fora do git.
+- `start` e `stop` ligam e desligam. `ssh '<comando>'` roda em PowerShell como administrador; `put` e `get` copiam arquivos e pastas.
+- Programa de janela só abre na sessão do usuário: `windows/vm.sh open <programa> [argumentos]`, seguido de `shot <arquivo.png>` para a captura. Na VM, o Mac responde em `10.0.2.2`.
+- Para refazer do zero, rode `stop`, apague o `.qcow2` e rode `create` de novo.
 
 ## Idioma
 
