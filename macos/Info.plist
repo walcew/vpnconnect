@@ -9,7 +9,9 @@
 	<key>CFBundleExecutable</key>
 	<string>vpnconnect</string>
 	<key>CFBundleIconFile</key>
-	<string>icon.icns</string>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.openfortivpn-connect.desktop</string>
 	<key>CFBundleInfoDictionaryVersion</key>

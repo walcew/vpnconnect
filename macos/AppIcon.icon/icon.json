@@ -1,0 +1,52 @@
+{
+  "fill-specializations" : [
+    {
+      "value" : {
+        "linear-gradient" : [
+          "srgb:0.33333,0.66667,1.00000,1.00000",
+          "srgb:0.08235,0.39608,0.94902,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance" : "dark",
+      "value" : {
+        "linear-gradient" : [
+          "srgb:0.14510,0.20784,0.35294,1.00000",
+          "srgb:0.04314,0.06667,0.12157,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name-specializations" : [
+            {
+              "value" : "shield.svg"
+            },
+            {
+              "appearance" : "dark",
+              "value" : "shield-dark.svg"
+            }
+          ],
+          "name" : "shield"
+        }
+      ],
+      "name" : "shield",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}

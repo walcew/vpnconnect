@@ -4,7 +4,7 @@ Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login
 
 ## Estrutura
 
-- `macos/`: a casca SwiftUI ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)), um pacote SwiftPM, e o `build.sh`, que monta o app. O ícone, `icon.icns`, é o desenho de `icon.svg`. Para gerá-lo de novo, veja "Testes e build".
+- `macos/`: a casca SwiftUI ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)), um pacote SwiftPM, e o `build.sh`, que monta o app. O ícone é o `AppIcon.icon`, em camadas; `Assets.car` e `AppIcon.icns` são ele compilado. Para compilá-lo de novo, veja "Testes e build".
 - `rust/`: o workspace. `core` tem o estado e os textos da GUI, a CLI e a ponte UniFFI; `helper`, o Helper com os dois Engines; `fake-helper`, o Helper falso dos testes.
 - Regra nova vai para o `rust/core`, para servir à CLI e à casca.
 
@@ -50,19 +50,18 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 - Para abrir o app com Profiles fictícios, crie-os com a CLI do bundle de debug e rode o `Contents/MacOS/vpnconnect` dele com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ele abre os seus Profiles.
 - O `build.sh` assina o Helper antes de compilar o `core` e lhe passa o SHA-256 dele em `VPNCONNECT_HELPER_SHA256`; o instalador só aceita esse Helper ([ADR 0002](docs/adr/0002-own-engine-replaces-openfortivpn.md)). Um executável feito só pelo cargo não tem o hash e não instala o Helper.
 - A versão do app, do Helper e da CLI sai do `rust/Cargo.toml`. A tag da release é `v` mais ela, e o workflow recusa outra.
-- Ícone: depois de mudar `macos/icon.svg`, gere o `icon.icns` só com ferramentas do sistema, a partir da raiz. Quem desenha é o Quick Look, porque o `sips` ignora a sombra do SVG.
+- Ícone: o `macos/AppIcon.icon` é um documento do Icon Composer. O fundo fica no `icon.json` e o escudo em `Assets/`, cada um na versão clara e na escura; o sistema troca entre elas e tira delas o ícone transparente e o tingido. Compilar o ícone é o único passo que pede o Xcode (26 ou mais novo). Por isso o resultado é versionado e o `build.sh` só o copia. Depois de mudar o ícone, compile-o a partir da raiz:
 
   ```sh
-  out=$(mktemp -d) && mkdir "$out/icon.iconset"
-  qlmanage -t -s 1024 -o "$out" macos/icon.svg
-  for n in 16 32 128 256 512; do
-    sips -z $n $n "$out/icon.svg.png" --out "$out/icon.iconset/icon_${n}x$n.png"
-    sips -z $((n * 2)) $((n * 2)) "$out/icon.svg.png" --out "$out/icon.iconset/icon_${n}x$n@2x.png"
-  done
-  iconutil -c icns "$out/icon.iconset" -o "$out/icon.icns" && echo "$out/icon.icns"
+  out=$(mktemp -d)
+  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun actool macos/AppIcon.icon \
+    --compile "$out" --app-icon AppIcon --platform macosx --target-device mac \
+    --minimum-deployment-target 13.0 --output-partial-info-plist "$out/partial.plist" \
+    --errors --warnings
+  cp "$out/Assets.car" "$out/AppIcon.icns" macos/
   ```
 
-  Confira o resultado e copie-o para `macos/icon.icns`.
+  Confira cada aparência antes do commit. O `ictool`, em `Contents/Executables` do Icon Composer que vem no Xcode, desenha uma por vez (`--rendition Default`, `Dark`, `ClearLight`, `ClearDark`, `TintedLight` ou `TintedDark`).
 
 ## Idioma
 

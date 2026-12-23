@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DCEAFF"/>
+    </linearGradient>
+  </defs>
+  <!-- Escudo cheio com a fechadura recortada. -->
+  <path transform="translate(512 512) scale(.94) translate(-512 -520)" fill="url(#fill)" fill-rule="evenodd"
+        d="M512 172C600 230 700 262 772 268Q800 270 800 300L800 500C800 690 680 800 512 868C344 800 224 690 224 500L224 300Q224 270 252 268C324 262 424 230 512 172ZM488 511.3A64 64 0 1 1 536 511.3L552 628Q553.6 640 541.6 640L482.4 640Q470.4 640 472 628Z"/>
+</svg>
