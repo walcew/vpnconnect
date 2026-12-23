@@ -29,6 +29,20 @@ pub struct Snapshot {
     pub settings: SettingsPanel,
     /// O item na barra de menus, que segue lá com a janela fechada.
     pub menu: Menu,
+    /// Os menus do app.
+    pub commands: AppCommands,
+}
+
+/// Os comandos dos menus do app. Connect, Edit e Delete valem para o Profile selecionado.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AppCommands {
+    pub new_profile: PanelButton,
+    pub connect: PanelButton,
+    /// O da Sessão ou do login, seja qual for o Profile selecionado.
+    pub disconnect: PanelButton,
+    pub edit: PanelButton,
+    pub delete: PanelButton,
+    pub show_log: PanelButton,
 }
 
 /// O que um login pede à pessoa antes de seguir.
@@ -81,6 +95,16 @@ pub struct ProfileRow {
     pub status: Option<RowStatus>,
     /// A linha lida pelo leitor de tela.
     pub spoken_label: String,
+    pub menu: RowMenu,
+}
+
+/// O menu de contexto de uma linha, que age sobre o Profile dela.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RowMenu {
+    /// Connect ou Disconnect.
+    pub session: PanelButton,
+    pub edit: PanelButton,
+    pub delete: PanelButton,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -143,6 +167,8 @@ pub enum Command {
     NewProfile,
     /// `focus_networks`: para escolher as redes que passam pela VPN.
     EditProfile { profile_id: String, focus_networks: bool },
+    /// Abre a sheet do Profile já na confirmação da exclusão; o Cancel dela fecha a sheet.
+    DeleteProfile { profile_id: String },
     /// Liga ou desliga o DNS fallback, gravando na hora.
     SetDnsFallback { on: bool },
     /// Instala, atualiza ou reinstala o Helper: o sistema pede a senha de administrador.
@@ -253,6 +279,9 @@ pub(super) fn snapshot(
         },
     });
     let menu = menu(profiles, session, editor, settings);
+    let rows: Vec<_> = list.iter().map(|p| row(p, session, blocked, sheet_opens)).collect();
+    let selected_row = selected.and_then(|p| rows.iter().find(|r| r.id == p.id));
+    let commands = app_commands(selected_row, new_profile.clone(), menu.disconnect.clone());
     let panel = match (selected, profiles) {
         (Some(p), _) => {
             let header = header(p, list, session, push_hint == Some(p.id.as_str()), blocked);
@@ -273,7 +302,7 @@ pub(super) fn snapshot(
     Snapshot {
         title: selected.map_or("VPN Connect", |p| &p.name).into(),
         sidebar_title: "Profiles".into(),
-        profiles: list.iter().map(|p| row(p, session)).collect(),
+        profiles: rows,
         request: session.asking().map(|asking| login_request(asking, list)),
         editor: editor.map(|e| e.view(list.iter().find(|p| p.id == e.profile_id), session.uses(&e.profile_id))),
         selected_id: selected.map(|p| p.id.clone()),
@@ -282,7 +311,26 @@ pub(super) fn snapshot(
         helper_notice: settings.notice(held_by).filter(|_| explains),
         settings: settings.view(holder.is_some()),
         menu,
+        commands,
         edit: PanelButton { enabled: sheet_opens && selected.is_some(), ..button("Edit", edit) },
+    }
+}
+
+/// Os mesmos itens do menu de contexto da linha selecionada, com os rótulos dos menus do app.
+fn app_commands(selected: Option<&ProfileRow>, new_profile: PanelButton, disconnect: PanelButton) -> AppCommands {
+    let off = |command| PanelButton { enabled: false, ..button("", command) };
+    let id = || selected.map(|r| r.id.clone()).unwrap_or_default();
+    let connect = selected.map(|r| &r.menu.session).filter(|b| matches!(b.command, Command::Connect { .. }));
+    let edit = selected.map(|r| r.menu.edit.clone());
+    let delete = selected.map(|r| r.menu.delete.clone());
+    let labelled = |label: &str, b: PanelButton| PanelButton { label: label.into(), ..b };
+    AppCommands {
+        new_profile,
+        connect: labelled("Connect", connect.cloned().unwrap_or_else(|| off(Command::Connect { profile_id: id() }))),
+        disconnect,
+        edit: labelled("Edit Profile…", edit.unwrap_or_else(|| off(Command::EditProfile { profile_id: id(), focus_networks: false }))),
+        delete: labelled("Delete Profile…", delete.unwrap_or_else(|| off(Command::DeleteProfile { profile_id: id() }))),
+        show_log: button("Show Log", Command::ShowLog),
     }
 }
 
@@ -338,7 +386,7 @@ fn certificate_message(host: &str, profile: Option<&VpnProfile>, digest: &str) -
     format!("{host} presented {what} Trust it only if the fingerprint matches the one your administrator gave you.")
 }
 
-fn row(p: &VpnProfile, session: &Session) -> ProfileRow {
+fn row(p: &VpnProfile, session: &Session, blocked: bool, sheet_opens: bool) -> ProfileRow {
     let status = session.status_of(&p.id).and_then(|status| row_status(&status));
     let state = status.as_ref().map_or("Not connected", |s| &s.text);
     ProfileRow {
@@ -348,6 +396,28 @@ fn row(p: &VpnProfile, session: &Session) -> ProfileRow {
         engine: p.engine,
         spoken_label: format!("{}, {}, {state}", p.name, engine_label(p.engine)),
         status,
+        menu: row_menu(p, session, blocked, sheet_opens),
+    }
+}
+
+/// Uma sheet ou um pedido de login deixam só o Disconnect.
+fn row_menu(p: &VpnProfile, session: &Session, blocked: bool, sheet_opens: bool) -> RowMenu {
+    let buttons = header_buttons(p, session.status_of(&p.id).as_ref(), blocked);
+    let end = buttons.iter().find(|b| matches!(b.command, Command::Disconnect | Command::CancelConnect { .. }));
+    let connect = buttons.iter().find(|b| matches!(b.command, Command::Connect { .. }));
+    let session_item = match (end, connect) {
+        // Desistir de um login também é Disconnect no menu.
+        (Some(end), _) => PanelButton { label: "Disconnect".into(), ..end.clone() },
+        (None, Some(connect)) => PanelButton { enabled: sheet_opens && connect.enabled, ..connect.clone() },
+        // Já desconectando.
+        (None, None) => PanelButton { enabled: false, ..button("Disconnect", Command::Disconnect) },
+    };
+    let edit = Command::EditProfile { profile_id: p.id.clone(), focus_networks: false };
+    let delete = Command::DeleteProfile { profile_id: p.id.clone() };
+    RowMenu {
+        session: session_item,
+        edit: PanelButton { enabled: sheet_opens, ..button("Edit…", edit) },
+        delete: PanelButton { enabled: sheet_opens && !session.uses(&p.id), ..button("Delete…", delete) },
     }
 }
 
@@ -384,8 +454,6 @@ pub(super) fn tone(status: &Status) -> Tone {
 }
 
 fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint: bool, blocked: bool) -> PanelHeader {
-    let connect = || PanelButton { enabled: !blocked, ..button("Connect", Command::Connect { profile_id: p.id.clone() }) };
-    let cancel = || button("Cancel", Command::CancelConnect { profile_id: p.id.clone() });
     let name_of = |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str());
     // Com o Connect desligado não há o que avisar: o motivo está no aviso do Helper.
     let warning = || connect_warning(name_of, session).filter(|_| !blocked);
@@ -395,11 +463,13 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
         None => reason,
     };
     let mut subtitle_time = None;
-    let (tone, title, mut subtitle, buttons) = match session.status_of(&p.id) {
+    let status = session.status_of(&p.id);
+    let buttons = header_buttons(p, status.as_ref(), blocked);
+    let (tone, title, mut subtitle) = match status {
         None => {
             let ready = if blocked { "Not ready to connect." } else { "Ready to connect." };
             let subtitle = warning().unwrap_or_else(|| ready.into());
-            (Tone::Off, "Not connected", subtitle, vec![connect()])
+            (Tone::Off, "Not connected", subtitle)
         }
         Some(status) => {
             let (title, subtitle) = match &status {
@@ -430,21 +500,7 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
                 Status::Expired(at) => ("Not connected", with_warning(format!("The session expired at {at}. Connect to sign in again."))),
                 Status::Ended(reason) => ("Not connected", reason.to_string()),
             };
-            let buttons = match &status {
-                Status::Connected(_) | Status::Reconnecting => vec![button("Disconnect", Command::Disconnect)],
-                Status::Disconnecting => vec![],
-                // Fim anormal: o log diz o que houve. O disconnect pedido não deixa fim nenhum.
-                Status::Failed(_) | Status::Dropped(_) | Status::Ended(_) => vec![button("Show Log", Command::ShowLog), connect()],
-                Status::Expired(_) => vec![connect()],
-                Status::WaitingSignIn(url) if is_web_url(url) => vec![
-                    button("Open Browser Again", Command::OpenBrowser { profile_id: p.id.clone() }),
-                    cancel(),
-                ],
-                Status::Waiting | Status::Connecting | Status::WaitingSignIn(_) | Status::WaitingApproval | Status::WaitingCode => {
-                    vec![cancel()]
-                }
-            };
-            (tone(&status), title, subtitle, buttons)
+            (tone(&status), title, subtitle)
         }
     };
     if let Some(e) = session.disconnect_error().filter(|e| e.asked_on == p.id) {
@@ -456,6 +512,27 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
         };
     }
     PanelHeader { tone, title: title.into(), subtitle, subtitle_time, buttons }
+}
+
+/// Os botões do painel deste Profile, de onde saem também os Connect dos menus.
+fn header_buttons(p: &VpnProfile, status: Option<&Status>, blocked: bool) -> Vec<PanelButton> {
+    let connect = || PanelButton { enabled: !blocked, ..button("Connect", Command::Connect { profile_id: p.id.clone() }) };
+    let cancel = || button("Cancel", Command::CancelConnect { profile_id: p.id.clone() });
+    let Some(status) = status else { return vec![connect()] };
+    match status {
+        Status::Connected(_) | Status::Reconnecting => vec![button("Disconnect", Command::Disconnect)],
+        Status::Disconnecting => vec![],
+        // Fim anormal: o log diz o que houve. O disconnect pedido não deixa fim nenhum.
+        Status::Failed(_) | Status::Dropped(_) | Status::Ended(_) => vec![button("Show Log", Command::ShowLog), connect()],
+        Status::Expired(_) => vec![connect()],
+        Status::WaitingSignIn(url) if is_web_url(url) => vec![
+            button("Open Browser Again", Command::OpenBrowser { profile_id: p.id.clone() }),
+            cancel(),
+        ],
+        Status::Waiting | Status::Connecting | Status::WaitingSignIn(_) | Status::WaitingApproval | Status::WaitingCode => {
+            vec![cancel()]
+        }
+    }
 }
 
 /// O que o Connect que ainda não saiu espera.

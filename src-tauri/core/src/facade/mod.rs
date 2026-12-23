@@ -534,9 +534,20 @@ impl State {
             Action::CancelDelete(id) => {
                 if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Confirming)) {
                     editor.phase = Phase::Idle;
+                    // Aberta só para excluir: desistir volta à janela como estava.
+                    if editor.only_deletes {
+                        self.editor = None;
+                    }
                 }
             }
             Action::Delete(id) => self.delete(id),
+            Action::Perform(Command::DeleteProfile { profile_id }) => {
+                // Excluir pelo menu ou pela tecla. O Profile em uso nem abre a sheet.
+                self.reload();
+                if !self.session.uses(&profile_id) {
+                    self.open_editor(|id, profiles| profiles.iter().find(|p| p.id == profile_id).map(|p| Editor::deleting(id, p)));
+                }
+            }
             Action::SessionChecked { id, held } => self.on_session_checked(id, held),
             Action::DeletionStarted(id) => {
                 if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting { .. })) {
@@ -856,6 +867,8 @@ impl State {
         if let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && !e.is_new && !e.busy()) {
             editor.phase = Phase::Confirming;
             editor.error = None;
+            // Pedida pela sheet, o Cancel volta a ela.
+            editor.only_deletes = false;
         }
     }
 
