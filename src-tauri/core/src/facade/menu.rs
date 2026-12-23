@@ -33,6 +33,8 @@ pub fn app_menu_texts() -> AppMenuTexts {
 pub struct Menu {
     /// O do ícone: sem Sessão, em andamento ou conectado. Nunca [`Tone::Failed`]: uma falha é não ter Sessão.
     pub tone: Tone,
+    /// A Sessão no ar está em full tunnel: a casca dá ao ícone uma forma própria.
+    pub full_tunnel: bool,
     /// O ícone lido pelo leitor de tela.
     pub spoken_label: String,
     pub state: String,
@@ -63,9 +65,18 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
     let blocked = settings.notice(None).map(|notice| notice.title).filter(|_| holder.is_none());
     let state = blocked.unwrap_or_else(|| state_line(list, session));
     let leaving = matches!(session.live(), Some((_, Status::Disconnecting))) && session.waiting().is_none();
+    // Vale o que está no ar, mesmo com uma troca à espera: é por onde o tráfego sai agora.
+    let full_tunnel = matches!(session.live(), Some((_, Status::Connected(up))) if up.full_tunnel);
+    // A linha nem sempre é a da Sessão: numa troca, ou num Disconnect recusado, o rótulo diz à parte.
+    let spoken_label = if full_tunnel && !state.ends_with("(full tunnel)") {
+        format!("VPN Connect, full tunnel, {state}")
+    } else {
+        format!("VPN Connect, {state}")
+    };
     Menu {
+        full_tunnel,
         tone: if session.waiting().is_some() { Tone::Busy } else { session.live().map_or(Tone::Off, |(_, status)| tone(&status)) },
-        spoken_label: format!("VPN Connect, {state}"),
+        spoken_label,
         state,
         profiles_title: "Profiles".into(),
         profiles: list

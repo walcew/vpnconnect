@@ -52,6 +52,29 @@ fn the_menu_says_each_state_in_words_and_marks_the_owner() {
     }
 }
 
+/// Na barra de menus, o ícone próprio e o rótulo do leitor de tela dizem o full tunnel com o menu fechado.
+#[test]
+fn the_icon_says_the_full_tunnel_while_the_traffic_goes_through_it() {
+    let mut full = connected("alpha");
+    full["full_tunnel"] = json!(true);
+    let icon = |s: &Snapshot| (s.menu.full_tunnel, s.menu.spoken_label.clone());
+    let (shell, helper) = with_otp_profile(full.clone());
+    let s = shell.until_title("Connected");
+    assert_eq!(icon(&s), (true, "VPN Connect, Connected to alpha (full tunnel)".into()));
+    // Enquanto a troca espera o OTP, a Sessão segue no ar e o tráfego, na VPN.
+    click(&shell, "mike");
+    let s = shell.until("the request", |s| s.request.is_some());
+    assert_eq!(icon(&s), (true, "VPN Connect, full tunnel, Connecting to mike…".into()));
+    // Na Reconexão automática a rede está desfeita.
+    helper.emit(resuming("alpha"));
+    let s = shell.until_title("Reconnecting…");
+    assert!(!s.menu.full_tunnel);
+    helper.emit(connected("alpha"));
+    let s = shell.until_title("Connected");
+    assert!(!s.menu.full_tunnel);
+    assert!(!s.menu.spoken_label.contains("full tunnel"), "{}", s.menu.spoken_label);
+}
+
 #[test]
 fn the_menu_keeps_how_the_last_session_ended_without_a_mark() {
     for (cause, line) in [("tunnel-dropped", "The tunnel to alpha dropped · 14:32"), ("expired", "The session with alpha expired · 14:32")] {
