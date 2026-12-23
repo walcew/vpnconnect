@@ -87,7 +87,8 @@ private struct DurationText: View {
         }
         .monospacedDigit()
         .accessibilityAddTraits(.updatesFrequently)
-        // Com a janela fechada o SwiftUI mantém a view, e o relógio acordaria o app a cada segundo.
+        // Com a janela fechada, minimizada ou escondida o SwiftUI mantém a view, e o relógio acordaria o app a
+        // cada segundo.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in window.update() }
         .onAppear(perform: window.update)
     }

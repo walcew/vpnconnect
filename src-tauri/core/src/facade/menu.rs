@@ -133,7 +133,7 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
             .iter()
             .map(|p| MenuProfile {
                 id: p.id.clone(),
-                // Os mesmos nomes curtos do menu da GUI anterior.
+                // Curto, porque divide a linha do menu com o nome.
                 label: format!("{} ({})", fitted(&p.name), match p.auth_type {
                     AuthType::Saml => "SAML",
                     AuthType::Password => "Pass",

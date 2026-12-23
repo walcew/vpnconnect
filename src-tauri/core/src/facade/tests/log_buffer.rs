@@ -123,7 +123,7 @@ fn a_line_from_the_gateway_stays_one_plain_line_of_a_bounded_size() {
     assert_eq!(lines.len(), 2);
 }
 
-/// Como na GUI anterior e na CLI, o Profile antigo com `extra_args` avisa a cada conexão pedida aqui.
+/// O Profile antigo com `extra_args` avisa a cada conexão pedida aqui, como na CLI: as flags não valem mais.
 #[test]
 fn connecting_a_profile_with_old_extra_args_says_in_the_log_they_are_ignored() {
     let old = VpnProfile { extra_args: vec!["--old".into()], ..browser("alpha") };

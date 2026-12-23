@@ -29,7 +29,7 @@ fn the_menu_without_a_session_lists_the_profiles_and_the_actions() {
     assert_eq!([&s.menu.open, &s.menu.settings, &s.menu.quit], ["Open VPN Connect", "Settings…", "Quit VPN Connect"]);
 }
 
-/// Como na GUI anterior: navegador é SAML nos dois Engines, e a senha, com ou sem OTP, é Pass.
+/// Navegador é SAML nos dois Engines, e a senha, com ou sem OTP, é Pass.
 #[test]
 fn the_menu_says_how_each_profile_signs_in() {
     let shell = Shell::open(&[
