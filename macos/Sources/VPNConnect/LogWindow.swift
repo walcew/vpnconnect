@@ -89,6 +89,8 @@ final class LogText: NSTextView {
     func setUp() {
         isEditable = false
         isRichText = false
+        // O ⌘F do menu Edit.
+        usesFindBar = true
         backgroundColor = .textBackgroundColor
         textContainerInset = NSSize(width: 9, height: 10)
         minSize = .zero

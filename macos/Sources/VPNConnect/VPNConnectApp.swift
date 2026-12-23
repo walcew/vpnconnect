@@ -14,6 +14,8 @@ struct VPNConnectApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             SidebarCommands()
+            // O Find do menu Edit, que a janela de Log atende.
+            TextEditingCommands()
             AppMenus(model: model)
             // O app não tem livro de ajuda: o item padrão só abriria um aviso de que ele falta.
             CommandGroup(replacing: .help) {}
