@@ -84,13 +84,15 @@ impl ProfileStore {
     /// Recusa o Profile da Sessão, que ficaria viva sem Profile. A senha sai primeiro: recusada pelo
     /// Keychain, o Profile fica, e ela não sobra guardada sem ninguém saber.
     pub fn delete_profile(&self, profile_id: &str) -> Result<(), DeleteProfileError> {
-        if has_session(&crate::helper_client::socket_path(), profile_id) {
+        let in_session = || has_session(&crate::helper_client::socket_path(), profile_id);
+        if in_session() {
             return Err(DeleteProfileError::SessionActive);
         }
         self.probe_write().map_err(DeleteProfileError::Failed)?;
         keychain::delete_password(profile_id).map_err(DeleteProfileError::Failed)?;
-        self.delete(profile_id)
-            .map_err(|e| DeleteProfileError::Failed(format!("{e}. Its saved password was already removed from the Keychain.")))
+        // O Keychain pode ter esperado a pessoa num diálogo, e outro cliente pode ter conectado.
+        let deleted = if in_session() { Err(DeleteProfileError::SessionActive.into()) } else { self.delete(profile_id).map_err(|e| format!("{e}.")) };
+        deleted.map_err(|e| DeleteProfileError::Failed(format!("{e} Its saved password was already removed from the Keychain.")))
     }
 
     fn upsert(&self, mut profile: VpnProfile) -> Result<VpnProfile, String> {
@@ -115,11 +117,15 @@ impl ProfileStore {
         self.save(&profiles)
     }
 
-    /// Se o diretório dos Profiles aceita uma gravação deste tamanho, para quem vai apagar algo sem volta.
-    /// Não toca no arquivo, que a CLI pode estar regravando.
+    /// Se os Profiles aceitam uma gravação deste tamanho, no arquivo e no diretório, para quem vai apagar
+    /// algo sem volta. Não muda o arquivo, que a CLI pode estar regravando.
     pub(crate) fn probe_write(&self) -> Result<(), String> {
         let data = serde_json::to_string_pretty(&self.get_all()?)
             .map_err(|e| format!("Failed to serialize profiles: {}", e))?;
+        if self.profiles_path.exists() {
+            // Bloqueado no Finder, ele recusa a troca mesmo com o diretório livre.
+            fs::OpenOptions::new().append(true).open(&self.profiles_path).map_err(|e| format!("Failed to write profiles: {}", e))?;
+        }
         let probe = self.profiles_path.with_extension(format!("{}.probe", std::process::id()));
         let written = fs::write(&probe, data);
         let _ = fs::remove_file(&probe);

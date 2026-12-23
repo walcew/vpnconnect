@@ -1258,16 +1258,32 @@ fn profile_rm_keeps_the_profile_when_the_keychain_refuses() {
 #[test]
 fn profile_rm_keeps_the_password_when_the_profiles_cannot_be_written() {
     use std::os::unix::fs::PermissionsExt;
+    // O diretório ou o próprio arquivo, que o Finder também bloqueia.
+    for (locked, mode, restored) in [("", 0o500, 0o700), ("profiles.json", 0o400, 0o600)] {
+        let home = home_with_corp(&[]);
+        let chmod = |m| std::fs::set_permissions(home.0.join(locked), std::fs::Permissions::from_mode(m)).unwrap();
+        chmod(mode);
+
+        let out = home.run(&["profile", "rm", "Corp", "--json"]);
+
+        chmod(restored);
+        assert_refused(&out, 255, "CLI_ERROR");
+        assert_eq!(home.stored_profiles()[0]["id"], "p1", "{locked}");
+        assert_eq!(home.stored_password("p1").as_deref(), Some("s3cret"), "{locked}");
+    }
+}
+
+#[test]
+fn profile_rm_keeps_the_profile_whose_session_starts_meanwhile() {
     let home = home_with_corp(&[]);
-    let mode = |m| std::fs::set_permissions(&home.0, std::fs::Permissions::from_mode(m)).unwrap();
-    mode(0o500);
+    // A Sessão começa logo depois da primeira pergunta.
+    let _helper = FakeHelper::start(&home.socket(), json!({"state": "disconnected"}), |_| vec![current_state(), change_to(connected())]);
 
     let out = home.run(&["profile", "rm", "Corp", "--json"]);
 
-    mode(0o700);
     assert_refused(&out, 255, "CLI_ERROR");
+    assert!(json_err(&out)["error"]["message"].as_str().unwrap().contains("password was already removed"));
     assert_eq!(home.stored_profiles()[0]["id"], "p1");
-    assert_eq!(home.stored_password("p1").as_deref(), Some("s3cret"));
 }
 
 #[test]
