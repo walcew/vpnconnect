@@ -771,7 +771,7 @@ fn the_profile_of_the_session_cannot_be_deleted_and_the_sheet_follows_the_sessio
     shell.next();
     helper.wait_for("status");
     let editor = asking_to_delete(&shell, "alpha");
-    let reconnecting = json!({"state": "connecting", "profile_id": "alpha", "resuming": true});
+    let reconnecting = resuming("alpha");
     for state in [connecting("alpha"), waiting_saml("alpha", "https://idp.example"), connected("alpha"), reconnecting] {
         // A Sessão começa com a confirmação aberta: ela fecha.
         helper.emit(state.clone());

@@ -1118,7 +1118,7 @@ fn the_panel_says_what_connect_will_do_with_the_session_of_another_profile() {
         (json!({"state": "waiting-push", "profile_id": "alpha"}), cancels),
         (json!({"state": "waiting-otp", "profile_id": "alpha", "prompt": "Code?"}), cancels),
         (connected("alpha"), "alpha is connected. Connecting here disconnects it first."),
-        (json!({"state": "connecting", "profile_id": "alpha", "resuming": true}), "alpha is reconnecting. Connecting here disconnects it first."),
+        (resuming("alpha"), "alpha is reconnecting. Connecting here disconnects it first."),
     ];
     for (state, warning) in table {
         let row = state["state"].clone();
@@ -1222,7 +1222,7 @@ fn a_missing_password_never_costs_the_session() {
     assert_eq!(face(&s).2, ["Show Log", "Connect"]);
 
     // O estado repetido ou mudado da Sessão não apaga a falha da outra tentativa.
-    helper.emit(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
+    helper.emit(resuming("alpha"));
     let s = shell.next();
     assert_eq!(status(&s, "mike"), Some(("Couldn’t connect", Tone::Failed)));
 
@@ -2297,7 +2297,7 @@ fn a_reconnection_never_opens_the_browser() {
         if seen_up {
             helper.emit(connected("alpha"));
         }
-        helper.emit(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
+        helper.emit(resuming("alpha"));
         shell.until_title("Reconnecting…");
         helper.emit(waiting_saml("alpha", "https://idp.example/again"));
         shell.until_title("Waiting for sign-in");
@@ -2465,7 +2465,7 @@ fn only_a_fortinet_password_without_otp_may_get_the_hint() {
         shell.assert_no_timer();
     }
     // Numa Reconexão automática o Helper não espera push (ADR 0007).
-    let (shell, _helper) = with_push_profile(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
+    let (shell, _helper) = with_push_profile(resuming("alpha"));
     shell.until_title("Reconnecting…");
     shell.assert_no_timer();
     // Aberta no meio de um login, a janela conta o prazo dali.

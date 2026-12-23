@@ -14,7 +14,7 @@ fn say(helper: &FakeHelper, line: &str) {
 
 /// Um estado depois das linhas, no mesmo canal: quando ele aparece, a fachada já as leu.
 fn all_read(shell: &Shell, helper: &FakeHelper) {
-    helper.emit(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
+    helper.emit(resuming("alpha"));
     shell.until_title("Reconnecting…");
 }
 
@@ -57,7 +57,7 @@ fn a_burst_asks_to_be_read_once_and_redraws_nothing_else() {
     for n in 0..3 {
         say(&helper, &format!("line {n}"));
     }
-    helper.emit(json!({"state": "connecting", "profile_id": "alpha", "resuming": true}));
+    helper.emit(resuming("alpha"));
     // O primeiro snapshot depois das linhas é o do estado.
     assert_eq!(header(&shell.next()).title, "Reconnecting…");
     assert_eq!(shell.logs.try_iter().count(), 1);

@@ -14,6 +14,7 @@ use crate::models::BandwidthPayload;
 const WINDOW: Duration = Duration::from_secs(60);
 /// A menor escala do gráfico, para o ruído de uma Sessão parada não ocupar a altura toda.
 const MIN_SCALE: f64 = 1024.0;
+const CHART: &str = "Download and upload speed over the last minute.";
 
 /// A banda como a janela a desenha.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -65,23 +66,23 @@ impl History {
     /// Na Reconexão automática da Sessão que começou em `since`: sem túnel a velocidade é zero, e os
     /// totais são os de antes da queda.
     pub fn stopped(&self, since: DateTime<Utc>) -> Throughput {
-        let last = self.view(Some(since));
         Throughput {
             down: rate(0.0),
             up: rate(0.0),
-            scale: String::new(),
-            totals: if last.down_line.is_empty() { String::new() } else { last.totals },
-            spoken_label: "Download and upload speed over the last minute. No traffic while reconnecting.".into(),
-            down_line: Vec::new(),
-            up_line: Vec::new(),
-            ..last
+            totals: self.latest(Some(since)).map_or_else(String::new, |(_, r)| transferred(r)),
+            spoken_label: format!("{CHART} No traffic while reconnecting."),
+            ..self.view(None)
         }
+    }
+
+    /// A última amostra da Sessão que começou em `since`.
+    fn latest(&self, since: Option<DateTime<Utc>>) -> Option<&(Instant, BandwidthPayload)> {
+        self.readings.back().filter(|_| since.is_some() && since == self.since)
     }
 
     /// O que mostrar da Sessão que começou em `since`; sem Sessão no ar ou amostra dela, os campos vazios.
     pub fn view(&self, since: Option<DateTime<Utc>>) -> Throughput {
-        let chart = "Download and upload speed over the last minute.";
-        let now = self.readings.back().filter(|_| since.is_some() && since == self.since);
+        let now = self.latest(since);
         let Some((now, latest)) = now else {
             return Throughput {
                 title: "Throughput".into(),
@@ -91,7 +92,7 @@ impl History {
                 up: "—".into(),
                 scale: String::new(),
                 totals: "Waiting for the first reading…".into(),
-                spoken_label: format!("{chart} No readings yet."),
+                spoken_label: format!("{CHART} No readings yet."),
                 down_line: Vec::new(),
                 up_line: Vec::new(),
             };
@@ -108,16 +109,20 @@ impl History {
         Throughput {
             title: "Throughput".into(),
             down_label: "Down".into(),
-            spoken_label: format!("{chart} Down {down}, up {up}, peak {}.", rate(scale)),
+            spoken_label: format!("{CHART} Down {down}, up {up}, peak {}.", rate(scale)),
             down,
             up_label: "Up".into(),
             up,
             scale: rate(scale),
-            totals: format!("{} received · {} sent", size(latest.rx_bytes as f64), size(latest.tx_bytes as f64)),
+            totals: transferred(latest),
             down_line: line(|r| r.rx_speed),
             up_line: line(|r| r.tx_speed),
         }
     }
+}
+
+fn transferred(reading: &BandwidthPayload) -> String {
+    format!("{} received · {} sent", size(reading.rx_bytes as f64), size(reading.tx_bytes as f64))
 }
 
 fn rate(bytes_per_sec: f64) -> String {
