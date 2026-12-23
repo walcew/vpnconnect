@@ -34,13 +34,33 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        // É o caminho do sistema para a ação primária da lista no macOS 13.
-        .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { ids in
+        // O menu age sobre a linha clicada, selecionada ou não. O `primaryAction` é o caminho do sistema
+        // para a ação primária da lista no macOS 13.
+        .contextMenu(forSelectionType: String.self) { ids in
+            if let menu = row(ids.first)?.menu {
+                CommandButton(button: menu.session, perform: onPerform)
+                Divider()
+                CommandButton(button: menu.edit, perform: onPerform)
+                CommandButton(button: menu.delete, perform: onPerform)
+            }
+        } primaryAction: { ids in
             if let id = ids.first { onConnect(id) }
         }
+        // A tecla Delete e o Edit > Delete, só com o foco na lista.
+        .onDeleteCommand(perform: deleteSelected)
         // As setas percorrem os Profiles assim que a janela abre.
         .focused($focused)
         .onAppear { focused = true }
+    }
+
+    private func row(_ id: String?) -> ProfileRow? {
+        snapshot.profiles.first { $0.id == id }
+    }
+
+    /// Sem o que excluir, a tecla fica com o sistema, que avisa com o som de sempre.
+    private var deleteSelected: (() -> Void)? {
+        guard let delete = row(snapshot.selectedId)?.menu.delete, delete.enabled else { return nil }
+        return { onPerform(delete.command) }
     }
 }
 

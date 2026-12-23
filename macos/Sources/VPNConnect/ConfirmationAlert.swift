@@ -23,10 +23,27 @@ struct ConfirmationAlert: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> NSView { NSView() }
+    final class Anchor: NSView {
+        var update: () -> Void = {}
 
-    func updateNSView(_ view: NSView, context: Context) {
-        let coordinator = context.coordinator
+        /// A sheet que já nasce com a confirmação ainda não tem janela quando o SwiftUI atualiza a view.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // Na volta seguinte do run loop, com a sheet já no ar.
+            if window != nil { DispatchQueue.main.async { [weak self] in self?.update() } }
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.update = { [weak view, coordinator = context.coordinator] in
+            if let view { show(in: view, coordinator) }
+        }
+        view.update()
+    }
+
+    private func show(in view: NSView, _ coordinator: Coordinator) {
         guard let confirmation else {
             coordinator.answered = false
             coordinator.dismiss()
@@ -66,7 +83,7 @@ struct ConfirmationAlert: NSViewRepresentable {
         }
     }
 
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+    static func dismantleNSView(_ view: Anchor, coordinator: Coordinator) {
         coordinator.dismiss()
     }
 }

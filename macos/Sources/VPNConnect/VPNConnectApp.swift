@@ -14,17 +14,19 @@ struct VPNConnectApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             SidebarCommands()
+            AppMenus(model: model)
             // O app não tem livro de ajuda: o item padrão só abriria um aviso de que ele falta.
             CommandGroup(replacing: .help) {}
         }
 
-        // Uma janela só, ao lado da principal; o SwiftUI a põe no menu Window.
+        // Uma janela só, ao lado da principal.
         Window(logTexts().title, id: LogView.id) {
             LogView(model: model.log)
                 .frame(minWidth: 520, minHeight: 240)
         }
         .defaultSize(width: 720, height: 420)
         .windowResizability(.contentMinSize)
+        .commandsRemoved()
 
         // Dá o item Settings… no menu do app, com ⌘,.
         Settings {

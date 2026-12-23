@@ -7,10 +7,12 @@ enum AppWindows {
     static var open: OpenWindowAction?
 
     /// A principal, para a frente. Só na thread principal, como tudo aqui.
-    static func showMain() {
+    static func showMain() { show(MainView.id) }
+
+    static func show(_ id: String) {
         present {
-            open?(id: MainView.id)
-            main?.deminiaturize(nil)
+            open?(id: id)
+            window(id)?.deminiaturize(nil)
         }
     }
 
@@ -56,10 +58,10 @@ enum AppWindows {
         NSApp.isHidden || NSApp.windows.contains { $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized) }
     }
 
-    static var mainIsVisible: Bool { main?.isVisible == true }
+    static var mainIsVisible: Bool { window(MainView.id)?.isVisible == true }
 
     /// O SwiftUI começa o identificador da janela pelo id da cena.
-    private static var main: NSWindow? {
-        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(MainView.id) == true }
+    private static func window(_ id: String) -> NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(id) == true }
     }
 }
