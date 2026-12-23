@@ -1390,7 +1390,11 @@ fn trust_and_untrust_are_idempotent_and_normalize_the_digest() {
     let home = home_with_corp(&[]);
     let colons = DIGEST.to_uppercase().as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(":");
 
-    for digest in [DIGEST.to_uppercase(), colons, DIGEST.to_string()] {
+    // Como a sheet de certificado o mostra, em quatro linhas, e colado com o fim de linha do Windows.
+    let wrapped = colons.as_bytes().chunks(24).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join("\n");
+    let pasted = format!("\u{feff} {DIGEST}\r\n");
+
+    for digest in [DIGEST.to_uppercase(), colons, DIGEST.to_string(), wrapped, pasted] {
         let out = home.run(&["profile", "trust", "Corp", &digest, "--json"]);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert_eq!(json_out(&out)["trusted_certs"], json!([DIGEST]));

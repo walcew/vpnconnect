@@ -12,7 +12,7 @@ use super::{output, target, CliError, Out};
 pub(super) const CHECKPOINT_OTP: &str = "its gateway asks for the OTP during the login: send it with `vpnconnect otp <code>`";
 use crate::keychain;
 use crate::models::{AuthType, Engine, VpnProfile};
-use crate::profile_store::{normalize_dns_domains, normalize_tunnel_routes, DeleteProfileError, ProfileStore};
+use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, DeleteProfileError, ProfileStore};
 
 pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
     let store = ProfileStore::new().map_err(CliError::cli)?;
@@ -155,13 +155,8 @@ fn save(out: &Out, store: &ProfileStore, mut p: VpnProfile) -> Result<(), CliErr
     print(out, &store.save_profile(p, None).map_err(CliError::cli)?)
 }
 
-/// O digest como o editor da GUI o guarda: sem `:`, em minúsculas, 64 hex.
 fn digest_of(input: &str) -> Result<String, CliError> {
-    let digest = input.replace(':', "").trim().to_lowercase();
-    if digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Ok(digest);
-    }
-    Err(CliError::refused("INVALID_CERT_DIGEST", "The digest must be a sha256: 64 hex characters (':' separators allowed)"))
+    normalize_cert_digest(input).map_err(|m| CliError::refused("INVALID_CERT_DIGEST", m))
 }
 
 /// A senha da stdin, sem o `\n` final. Nunca pergunta: com um terminal na stdin, falha.

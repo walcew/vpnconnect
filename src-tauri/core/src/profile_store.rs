@@ -163,6 +163,17 @@ impl From<DeleteProfileError> for String {
     }
 }
 
+/// O sha256 de um certificado confiado como o Profile o guarda, para a CLI e a sheet: sem `:` e em
+/// minúsculas. As quebras de linha saem porque a impressão digital é mostrada em várias linhas, e o BOM
+/// vem junto em textos colados.
+pub fn normalize_cert_digest(input: &str) -> Result<String, String> {
+    let digest = input.replace([':', '\r', '\n'], "").trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}').to_lowercase();
+    if digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Ok(digest);
+    }
+    Err("The digest must be a sha256: 64 hex characters (':' separators allowed)".into())
+}
+
 /// Limpa os domínios de split DNS digitados: apara, põe em minúsculas e tira o `*.` ou `.`
 /// inicial (o domínio do scutil é o sufixo puro), depois descarta vazios e duplicados.
 /// Rejeita o que a validação de hostname do Helper recusaria.
