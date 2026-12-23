@@ -586,7 +586,7 @@ impl State {
                 if self.session.is_another(&state) {
                     self.helper.discard();
                 }
-                let lost = self.lost(cause);
+                let lost = self.lost(&state, cause);
                 if let Some(id) = self.session.on_state(state, cert_digest, lost, (self.clock)()) {
                     self.helper.status(id);
                 }
@@ -654,7 +654,7 @@ impl State {
                 self.run(step);
             }
             Action::Status { id, state, cert_digest, cause } => {
-                let lost = self.lost(cause);
+                let lost = self.lost(&state, cause);
                 self.session.on_status(id, state, cert_digest, lost);
             }
             Action::PushHintDue(id) => {
@@ -706,17 +706,29 @@ impl State {
     /// A queda ou a expiração que um `cause` declara. O Helper não manda a hora: vale a em que a Sessão
     /// saiu do ar (na Reconexão automática, antes de ela desistir) ou a em que a fachada soube, e nunca
     /// depois da expiração prevista, que com o Mac dormindo pode ter passado há horas.
-    fn lost(&self, cause: Option<Cause>) -> Option<Ending> {
+    fn lost(&self, state: &ConnectionState, cause: Option<Cause>) -> Option<Ending> {
         let now = (self.clock)();
         let hour = |at: DateTime<FixedOffset>| at.format("%H:%M").to_string();
-        let (left, due) = match self.session.live() {
+        let live = self.session.live();
+        // Só de uma reconexão que desistiu o motivo do Helper vai ao painel. O teto de logins termina a
+        // Sessão já reconectada direto do `connected`, e é a única queda que faz isso.
+        let gave_up = match live {
+            Some((_, Status::Reconnecting(_))) => true,
+            Some((_, Status::Connected(_))) => self.session.reconnected() && cause == Some(Cause::TunnelDropped),
+            _ => false,
+        };
+        let why = match state {
+            ConnectionState::Error { message } if gave_up => Some(message.clone()),
+            _ => None,
+        };
+        let (left, due) = match live {
             Some((_, Status::Connected(up))) => (now, up.expires_at),
             Some((_, Status::Reconnecting(Some((up, at))))) => (at, up.expires_at),
             _ => (now, None),
         };
         match cause? {
-            Cause::TunnelDropped => Some(Ending::Dropped(hour(left))),
-            Cause::Expired => Some(Ending::Expired(hour(due.map_or(left, |due| left.min(due.with_timezone(left.offset())))))),
+            Cause::TunnelDropped => Some(Ending::Dropped(hour(left), why)),
+            Cause::Expired => Some(Ending::Expired(hour(due.map_or(left, |due| left.min(due.with_timezone(left.offset())))), why)),
             Cause::LoginFailed => None,
         }
     }

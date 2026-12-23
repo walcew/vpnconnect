@@ -23,10 +23,10 @@ pub(super) enum Status<'a> {
     Disconnecting,
     /// O login ou a conexão falhou: o motivo.
     Failed(&'a str),
-    /// O túnel da Sessão caiu: a hora, HH:MM.
-    Dropped(&'a str),
-    /// A autenticação da Sessão expirou: a hora, HH:MM.
-    Expired(&'a str),
+    /// O túnel da Sessão caiu: a hora, HH:MM, e o motivo do Helper, se a Reconexão automática desistiu.
+    Dropped(&'a str, Option<&'a str>),
+    /// A autenticação da Sessão expirou: o mesmo de [`Status::Dropped`].
+    Expired(&'a str, Option<&'a str>),
     /// A Sessão terminou sem ninguém pedir e sem o Helper dizer que caiu ou expirou: o motivo.
     Ended(&'a str),
 }
@@ -112,6 +112,8 @@ pub(super) struct Session {
     /// Na Reconexão automática, o `connected` de antes dela e quando ele saiu: o Helper não manda
     /// nenhum dos dois no `connecting`.
     before_drop: Option<(ConnectionState, DateTime<FixedOffset>)>,
+    /// A Sessão no ar já passou pela Reconexão automática.
+    reconnected: bool,
     pending: Option<Pending>,
     /// Como terminou a última tentativa; vale até a próxima, em qualquer Profile.
     end: Option<EndReason>,
@@ -188,10 +190,11 @@ pub(super) struct CertAsk {
 pub(super) enum Ending {
     /// O login ou a conexão falhou: o motivo.
     Failed(String),
-    /// A queda que o Helper declarou no `cause`, com a hora, HH:MM.
-    Dropped(String),
-    /// A expiração que o Helper declarou no `cause`, com a hora, HH:MM.
-    Expired(String),
+    /// A queda que o Helper declarou no `cause`, com a hora, HH:MM, e o motivo dele, se a Reconexão
+    /// automática desistiu.
+    Dropped(String, Option<String>),
+    /// A expiração que o Helper declarou no `cause`: o mesmo de [`Ending::Dropped`].
+    Expired(String, Option<String>),
     /// A Sessão no ar terminou sem `cause` (o Helper sumiu, por exemplo): o motivo.
     Ended(String),
 }
@@ -204,7 +207,7 @@ impl EndReason {
 
 impl Session {
     pub fn new() -> Self {
-        Self { helper: ConnectionState::Disconnected, before_drop: None, pending: None, end: None, disconnect_error: None, attempt: None, own: None, code: None, leftover: None, up: false, last_request: 0 }
+        Self { helper: ConnectionState::Disconnected, before_drop: None, reconnected: false, pending: None, end: None, disconnect_error: None, attempt: None, own: None, code: None, leftover: None, up: false, last_request: 0 }
     }
 
     /// O estado de um Profile: o do Connect que espera, o dono da Sessão ou a última tentativa; `None`
@@ -219,8 +222,8 @@ impl Session {
         let e = self.end.as_ref().filter(|e| e.profile_id == profile_id)?;
         Some(match &e.how {
             Ending::Failed(reason) => Status::Failed(reason),
-            Ending::Dropped(at) => Status::Dropped(at),
-            Ending::Expired(at) => Status::Expired(at),
+            Ending::Dropped(at, why) => Status::Dropped(at, why.as_deref()),
+            Ending::Expired(at, why) => Status::Expired(at, why.as_deref()),
             Ending::Ended(reason) => Status::Ended(reason),
         })
     }
@@ -540,17 +543,32 @@ impl Session {
                 return Some(id);
             }
         }
-        self.keep_before_drop(&state, now);
+        self.follow_reconnection(&state, now);
         self.settle(state, cert_digest, lost);
         None
     }
 
-    fn keep_before_drop(&mut self, state: &ConnectionState, now: DateTime<FixedOffset>) {
-        let resumed = matches!(state, ConnectionState::Connecting { resuming: true, .. }) && state.profile_id() == self.helper.profile_id();
-        if !resumed {
-            self.before_drop = None;
-        } else if matches!(self.helper, ConnectionState::Connected { .. }) {
-            self.before_drop = Some((self.helper.clone(), now));
+    /// Se a Sessão no ar já passou pela Reconexão automática.
+    pub fn reconnected(&self) -> bool {
+        self.reconnected
+    }
+
+    fn follow_reconnection(&mut self, state: &ConnectionState, now: DateTime<FixedOffset>) {
+        let same = state.profile_id() == self.helper.profile_id();
+        match state {
+            ConnectionState::Connecting { resuming: true, .. } => {
+                if !same {
+                    self.before_drop = None;
+                } else if matches!(self.helper, ConnectionState::Connected { .. }) {
+                    self.before_drop = Some((self.helper.clone(), now));
+                }
+                self.reconnected = true;
+            }
+            ConnectionState::Connected { .. } => {
+                self.before_drop = None;
+                self.reconnected &= same;
+            }
+            _ => (self.before_drop, self.reconnected) = (None, false),
         }
     }
 

@@ -1794,6 +1794,65 @@ fn a_reconnection_that_gives_up_shows_the_end_at_the_time_the_session_left() {
     }
 }
 
+/// O `disconnected` com que o Helper desiste, com o motivo que ele escreve (`helper/src/session.rs`).
+fn gave_up(cause: &str, reason: &str) -> Value {
+    json!({"state": "disconnected", "reason": reason, "cause": cause})
+}
+
+const LOGIN_LIMIT: &str = "The tunnel kept dropping after 3 automatic logins; connect again";
+
+/// Com a senha salva recusada, "Connect to sign in again" levaria a pessoa a repeti-la.
+#[test]
+fn a_reconnection_that_gives_up_says_why_instead_of_asking_to_connect() {
+    let reasons = [
+        ("expired", "The gateway refused the saved password; connect again"),
+        ("expired", "The gateway asked for an OTP code to log in again; connect again"),
+        ("expired", "The gateway asked for a push approval to log in again; connect again"),
+        ("expired", "The session ended at the gateway; connect again to log in"),
+        ("tunnel-dropped", LOGIN_LIMIT),
+        ("tunnel-dropped", "Could not reconnect: Could not reach the gateway"),
+    ];
+    for (cause, reason) in reasons {
+        let (what, row, notice) = match cause {
+            "expired" => ("The session expired at 14:32.", "Session expired · 14:32", "Session expired"),
+            _ => ("The tunnel dropped at 14:32.", "Tunnel dropped · 14:32", DROP_NOTICE),
+        };
+        let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+        shell.until_title("Connected");
+        helper.emit(resuming("alpha"));
+        shell.until_title("Reconnecting…");
+        helper.emit(gave_up(cause, reason));
+        let s = shell.until_title("Not connected");
+        assert_eq!(header(&s).subtitle, format!("{what}\n{reason}"));
+        assert_eq!(face(&s).2, ["Show Log", "Connect"], "{reason}");
+        // A linha, o menu e a notificação seguem sem o motivo.
+        assert_eq!(status(&s, "alpha").map(|(text, _)| text), Some(row));
+        assert!(!s.menu.state.contains(reason), "{}", s.menu.state);
+        assert_eq!(shell.notices.try_iter().collect::<Vec<_>>(), [(notice.to_string(), HINT.to_string())]);
+    }
+}
+
+/// Depois do teto de logins, o Helper termina a Sessão direto do `connected`, sem passar por `resuming`.
+#[test]
+fn the_login_limit_says_why_though_the_session_ends_while_connected() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(resuming("alpha"));
+    shell.until_title("Reconnecting…");
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(gave_up("tunnel-dropped", LOGIN_LIMIT));
+    let s = shell.until_title("Not connected");
+    assert_eq!(header(&s).subtitle, format!("The tunnel dropped at 14:32.\n{LOGIN_LIMIT}"));
+
+    // A Sessão seguinte não herda a reconexão: a queda dela é uma queda comum.
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(gave_up("tunnel-dropped", "Tunnel dropped: no answer from the gateway"));
+    let s = shell.until_title("Not connected");
+    assert_eq!(header(&s).subtitle, "The tunnel dropped at 14:32. Connect to start a new session.");
+}
+
 /// A janela com o alpha já de túnel caído, visto por ela.
 fn with_dropped_session() -> (Shell, FakeHelper) {
     let (shell, helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], connected("alpha"));

@@ -449,8 +449,8 @@ fn row_status(status: &Status) -> Option<RowStatus> {
         Status::Reconnecting(_) => "Reconnecting…",
         Status::Disconnecting => "Disconnecting…",
         Status::Failed(_) => "Couldn’t connect",
-        Status::Dropped(at) => return Some(RowStatus { text: format!("Tunnel dropped · {at}"), tone: tone(status) }),
-        Status::Expired(at) => return Some(RowStatus { text: format!("Session expired · {at}"), tone: tone(status) }),
+        Status::Dropped(at, _) => return Some(RowStatus { text: format!("Tunnel dropped · {at}"), tone: tone(status) }),
+        Status::Expired(at, _) => return Some(RowStatus { text: format!("Session expired · {at}"), tone: tone(status) }),
         Status::Ended(_) => return None,
     };
     Some(RowStatus { text: text.into(), tone: tone(status) })
@@ -459,8 +459,8 @@ fn row_status(status: &Status) -> Option<RowStatus> {
 pub(super) fn tone(status: &Status) -> Tone {
     match status {
         Status::Connected(_) => Tone::Connected,
-        Status::Failed(_) | Status::Dropped(_) => Tone::Failed,
-        Status::Expired(_) | Status::Ended(_) => Tone::Off,
+        Status::Failed(_) | Status::Dropped(..) => Tone::Failed,
+        Status::Expired(..) | Status::Ended(_) => Tone::Off,
         Status::Waiting
         | Status::Connecting
         | Status::WaitingSignIn(_)
@@ -514,8 +514,14 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
                 Status::Reconnecting(before) => ("Reconnecting…", reconnecting(&p.host, before.as_ref())),
                 Status::Disconnecting => ("Disconnecting…", format!("Ending the session with {}", p.host)),
                 Status::Failed(reason) => ("Couldn’t connect", with_warning(reason.to_string())),
-                Status::Dropped(at) => ("Not connected", with_warning(format!("The tunnel dropped at {at}. Connect to start a new session."))),
-                Status::Expired(at) => ("Not connected", with_warning(format!("The session expired at {at}. Connect to sign in again."))),
+                Status::Dropped(at, why) => {
+                    let what = format!("The tunnel dropped at {at}.");
+                    ("Not connected", with_warning(ending(what, *why, "Connect to start a new session.")))
+                }
+                Status::Expired(at, why) => {
+                    let what = format!("The session expired at {at}.");
+                    ("Not connected", with_warning(ending(what, *why, "Connect to sign in again.")))
+                }
                 Status::Ended(reason) => ("Not connected", reason.to_string()),
             };
             (tone(&status), title, subtitle)
@@ -537,7 +543,7 @@ fn header(p: &VpnProfile, profiles: &[VpnProfile], session: &Session, push_hint:
 fn session_button(p: &VpnProfile, status: Option<&Status>, blocked: bool, gives_up: &str) -> Option<PanelButton> {
     let profile_id = p.id.clone();
     Some(match status {
-        None | Some(Status::Failed(_) | Status::Dropped(_) | Status::Expired(_) | Status::Ended(_)) => {
+        None | Some(Status::Failed(_) | Status::Dropped(..) | Status::Expired(..) | Status::Ended(_)) => {
             PanelButton { enabled: !blocked, ..button("Connect", Command::Connect { profile_id }) }
         }
         Some(Status::Connected(_) | Status::Reconnecting(_)) => button("Disconnect", Command::Disconnect),
@@ -551,13 +557,24 @@ fn session_button(p: &VpnProfile, status: Option<&Status>, blocked: bool, gives_
 fn header_buttons(p: &VpnProfile, status: Option<&Status>, blocked: bool) -> Vec<PanelButton> {
     let before = match status {
         // Fim anormal: o log diz o que houve. O disconnect pedido não deixa fim nenhum.
-        Some(Status::Failed(_) | Status::Dropped(_) | Status::Ended(_)) => Some(button("Show Log", Command::ShowLog)),
+        Some(Status::Failed(_) | Status::Dropped(..) | Status::Expired(_, Some(_)) | Status::Ended(_)) => {
+            Some(button("Show Log", Command::ShowLog))
+        }
         Some(Status::WaitingSignIn(url)) if is_web_url(url) => {
             Some(button("Open Browser Again", Command::OpenBrowser { profile_id: p.id.clone() }))
         }
         _ => None,
     };
     before.into_iter().chain(session_button(p, status, blocked, "Cancel")).collect()
+}
+
+/// O fim de uma Sessão: de uma reconexão que desistiu, o motivo do Helper vai no lugar do convite a
+/// conectar, que com a senha salva recusada levaria a repeti-la.
+fn ending(what: String, why: Option<&str>, next: &str) -> String {
+    match why {
+        Some(why) => format!("{what}\n{why}"),
+        None => format!("{what} {next}"),
+    }
 }
 
 /// Não promete a volta, nem como: o Helper reabre o túnel ou refaz o login, e desiste se precisar de gente.
@@ -602,7 +619,7 @@ fn connect_warning<'a>(name_of: impl Fn(&str) -> Option<&'a str>, session: &Sess
         Status::Connecting | Status::WaitingSignIn(_) | Status::WaitingApproval | Status::WaitingCode => {
             format!("{owner} is connecting. Connecting here cancels it first.")
         }
-        Status::Waiting | Status::Failed(_) | Status::Dropped(_) | Status::Expired(_) | Status::Ended(_) => return None,
+        Status::Waiting | Status::Failed(_) | Status::Dropped(..) | Status::Expired(..) | Status::Ended(_) => return None,
     })
 }
 

@@ -112,8 +112,8 @@ fn state_line(list: &[VpnProfile], session: &Session) -> String {
         Status::Reconnecting(_) => format!("Reconnecting to {name}…"),
         Status::Disconnecting => format!("Disconnecting from {name}…"),
         Status::Failed(_) => format!("Couldn’t connect to {name}"),
-        Status::Dropped(at) => format!("The tunnel to {name} dropped · {at}"),
-        Status::Expired(at) => format!("The session with {name} expired · {at}"),
+        Status::Dropped(at, _) => format!("The tunnel to {name} dropped · {at}"),
+        Status::Expired(at, _) => format!("The session with {name} expired · {at}"),
         Status::Ended(_) => format!("The session with {name} ended"),
     }
 }
