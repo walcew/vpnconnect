@@ -86,6 +86,8 @@ jobs:
             macos/.build/app/release/*.dmg
             macos/.build/app/release/*.app.tar.gz
           if-no-files-found: error
+          # "Re-run all jobs" sobe de novo com o mesmo nome.
+          overwrite: true
 
   # Um job só cria a release, com os arquivos das duas arquiteturas prontos.
   release:
@@ -102,16 +104,21 @@ jobs:
           merge-multiple: true
           path: artifacts
 
-      # Publicar um rascunho cria a tag, que chega aqui de novo: a release que já existe recebe os arquivos.
+      # Publicar um rascunho cria a tag, que chega aqui de novo: a release que já existe recebe os arquivos. O
+      # disparo manual só atualiza um rascunho, para não trocar os arquivos de uma versão publicada.
       - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.build.outputs.tag }}
           DRAFT: ${{ inputs.draft == true }}
-          NOTES: 'See the assets to download and install this version. Installed from the DMG before 0.6.0? Delete the old "OpenFortiVpn Connect.app" from /Applications.'
+          NOTES: 'See the assets to download and install this version. Requires macOS 13 or later. After upgrading, install the Helper when the app asks: Connect stays disabled until then. Installed from the DMG before 0.6.0? Delete the old "OpenFortiVpn Connect.app" from /Applications.'
         run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
+          if is_draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)"; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$is_draft" != true ]; then
+              echo "::error::Release $TAG is already published. Bump the version in rust/Cargo.toml to release again."
+              exit 1
+            fi
             gh release upload "$TAG" artifacts/* --clobber
             [ "$DRAFT" = true ] || gh release edit "$TAG" --draft=false
           else
