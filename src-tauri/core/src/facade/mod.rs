@@ -726,7 +726,9 @@ impl State {
             Some((_, Status::Reconnecting(Some((up, at))))) => (at, up.expires_at),
             _ => (now, None),
         };
-        match cause? {
+        // Sem `cause` e com motivo, a reconexão também desistiu (a rede do túnel reaberto não se aplicou,
+        // por exemplo): é uma queda. O Disconnect pedido não traz motivo.
+        match cause.or(why.as_ref().map(|_| Cause::TunnelDropped))? {
             Cause::TunnelDropped => Some(Ending::Dropped(hour(left), why)),
             Cause::Expired => Some(Ending::Expired(hour(due.map_or(left, |due| left.min(due.with_timezone(left.offset())))), why)),
             Cause::LoginFailed => None,

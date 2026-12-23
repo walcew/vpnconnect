@@ -1832,6 +1832,29 @@ fn a_reconnection_that_gives_up_says_why_instead_of_asking_to_connect() {
     }
 }
 
+/// O túnel reabre e a rede não se aplica: o Helper termina a Sessão com o motivo e sem `cause`.
+#[test]
+fn a_reconnection_that_ends_without_a_cause_is_a_drop_unless_the_user_asked_for_it() {
+    let reason = "/sbin/route: Operation not permitted";
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(resuming("alpha"));
+    shell.until_title("Reconnecting…");
+    helper.emit(json!({"state": "disconnected", "reason": reason}));
+    let s = shell.until_title("Not connected");
+    assert_eq!(status(&s, "alpha"), Some(DROPPED));
+    assert_eq!((header(&s).subtitle.clone(), face(&s).2), (format!("The tunnel dropped at 14:32.\n{reason}"), vec!["Show Log", "Connect"]));
+
+    // O Disconnect pedido, daqui ou da CLI, não traz motivo e não deixa fim nenhum.
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    helper.emit(resuming("alpha"));
+    shell.until_title("Reconnecting…");
+    helper.emit(idle());
+    let s = shell.until_title("Not connected");
+    assert_eq!((status(&s, "alpha"), header(&s).subtitle.as_str(), face(&s).2), (None, "Ready to connect.", vec!["Connect"]));
+}
+
 /// Depois do teto de logins, o Helper termina a Sessão direto do `connected`, sem passar por `resuming`.
 #[test]
 fn the_login_limit_says_why_though_the_session_ends_while_connected() {
