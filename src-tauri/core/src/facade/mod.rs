@@ -148,6 +148,17 @@ type Clock = Box<dyn Fn() -> DateTime<FixedOffset> + Send>;
 
 /// Um login sem push costuma acabar antes disso.
 const PUSH_HINT_AFTER: Duration = Duration::from_secs(5);
+/// O motivo de uma queda ou expiração sem o que a frase com a hora já diz. São os textos do Helper
+/// (`helper/src`): o "Tunnel dropped: " dos Engines e o "Session expired" do prazo, que não diz mais nada.
+fn beyond_the_hour(reason: &str) -> Option<String> {
+    if reason == "Session expired" {
+        return None;
+    }
+    let Some(rest) = reason.strip_prefix("Tunnel dropped: ") else { return Some(reason.into()) };
+    let mut chars = rest.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect())
+}
+
 /// Uma checagem que venceu o prazo é repetida depois disto.
 const RECHECK_AFTER: Duration = Duration::from_secs(5);
 
@@ -719,20 +730,15 @@ impl State {
         let now = (self.clock)();
         let hour = |at: DateTime<FixedOffset>| at.format("%H:%M").to_string();
         let live = self.session.live();
-        // Só de uma reconexão que desistiu o motivo do Helper vai ao painel. O teto de logins termina a
-        // Sessão já reconectada direto do `connected`, e é a única queda que faz isso.
-        let gave_up = match live {
-            Some((_, Status::Reconnecting(_))) => true,
-            Some((_, Status::Connected(_))) => self.session.reconnected() && cause == Some(Cause::TunnelDropped),
-            _ => false,
-        };
-        let why = match state {
-            ConnectionState::Error { message } if gave_up => Some(message.clone()),
+        let reason = match state {
+            ConnectionState::Error { message } => Some(message.as_str()),
             _ => None,
         };
-        // Sem `cause` e com motivo, a reconexão também desistiu (a rede do túnel reaberto não se aplicou,
-        // por exemplo): é uma queda. O Disconnect pedido não traz motivo.
-        let cause = cause.or(why.as_ref().map(|_| Cause::TunnelDropped))?;
+        // Sem `cause` e com motivo, a reconexão desistiu (a rede do túnel reaberto não se aplicou, por
+        // exemplo): é uma queda. O Disconnect pedido não traz motivo.
+        let gave_up = matches!(live, Some((_, Status::Reconnecting(_)))) && reason.is_some();
+        let cause = cause.or(gave_up.then_some(Cause::TunnelDropped))?;
+        let why = reason.and_then(beyond_the_hour);
         let (cause, at) = match live {
             Some((_, Status::Reconnecting(Some(before)))) => match before.expired() {
                 Some(due) => (Cause::Expired, due),

@@ -139,11 +139,11 @@ fn the_menu_says_why_a_connection_failed_on_one_short_line() {
 
 #[test]
 fn the_menu_carries_the_reason_the_panel_shows_for_how_a_session_ended() {
-    // Uma queda sem reconexão não tem motivo além da linha de estado.
+    // A queda sem Reconexão automática também diz o que o Helper informou.
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
     shell.until_title("Connected");
-    helper.emit(lost("tunnel-dropped"));
-    assert_eq!(shell.until_title("Not connected").menu.detail, None);
+    helper.emit(json!({"state": "disconnected", "reason": "Tunnel dropped: write timed out", "cause": "tunnel-dropped"}));
+    assert_eq!(shell.until_title("Not connected").menu.detail.as_deref(), Some("Write timed out"));
 
     let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
     shell.until_title("Connected");

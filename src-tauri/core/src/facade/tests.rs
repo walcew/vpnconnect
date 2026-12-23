@@ -1792,14 +1792,23 @@ const DROPPED: (&str, Tone) = ("Tunnel dropped · 14:32", Tone::Failed);
 
 #[test]
 fn a_dropped_tunnel_or_an_expired_session_says_what_happened_and_when() {
+    let expired = ("Session expired · 14:32", Tone::Off);
+    // O motivo é o que o Helper escreve, sem o começo que a frase com a hora já diz; o "Session expired" do
+    // prazo não diz mais nada, e fica o convite.
     let cases = [
-        ("tunnel-dropped", DROPPED, Tone::Failed, vec!["Show Log", "Connect"], "The tunnel dropped at 14:32. Connect to start a new session."),
-        ("expired", ("Session expired · 14:32", Tone::Off), Tone::Off, vec!["Connect"], "The session expired at 14:32. Connect to sign in again."),
+        ("tunnel-dropped", "Tunnel dropped: no response from the gateway", DROPPED, vec!["Show Log", "Connect"],
+         "The tunnel dropped at 14:32.\nNo response from the gateway"),
+        ("tunnel-dropped", "Tunnel closed by the client", DROPPED, vec!["Show Log", "Connect"],
+         "The tunnel dropped at 14:32.\nTunnel closed by the client"),
+        ("expired", "Session expired", expired, vec!["Connect"], "The session expired at 14:32. Connect to sign in again."),
+        ("expired", "The session ended at the gateway; connect again to log in", expired, vec!["Show Log", "Connect"],
+         "The session expired at 14:32.\nThe session ended at the gateway; connect again to log in"),
     ];
-    for (cause, row, tone, buttons, subtitle) in cases {
+    for (cause, reason, row, buttons, subtitle) in cases {
+        let tone = row.1;
         let (shell, helper) = Shell::with_helper(&[browser("alpha")], connected("alpha"));
         shell.until_title("Connected");
-        helper.emit(lost(cause));
+        helper.emit(gave_up(cause, reason));
         let s = shell.until_title("Not connected");
         assert_eq!((status(&s, "alpha"), face(&s), header(&s).subtitle.as_str()), (Some(row), ("Not connected", tone, buttons), subtitle));
         assert_eq!(s.profiles[0].spoken_label, format!("alpha, Fortinet SSL VPN, {}", row.0));
@@ -1823,7 +1832,7 @@ fn an_expired_session_shows_when_it_expired_not_when_it_was_noticed() {
         let (shell, helper) = Shell::with_helper(&[browser("alpha")], state);
         shell.until_title("Connected");
         shell.set_time(now);
-        helper.emit(lost("expired"));
+        helper.emit(gave_up("expired", "Session expired"));
         let s = shell.until_title("Not connected");
         assert_eq!(header(&s).subtitle, format!("The session expired at {shown}. Connect to sign in again."));
     }
@@ -1933,7 +1942,7 @@ fn the_login_limit_says_why_though_the_session_ends_while_connected() {
     shell.until_title("Connected");
     helper.emit(gave_up("tunnel-dropped", "Tunnel dropped: no answer from the gateway"));
     let s = shell.until_title("Not connected");
-    assert_eq!(header(&s).subtitle, "The tunnel dropped at 14:32. Connect to start a new session.");
+    assert_eq!(header(&s).subtitle, "The tunnel dropped at 14:32.\nNo answer from the gateway");
 }
 
 /// A janela com o alpha já de túnel caído, visto por ela.
