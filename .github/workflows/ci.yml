@@ -40,3 +40,23 @@ jobs:
           "$bin" --version
           code=0; "$bin" no-such-command || code=$?
           test "$code" -eq 255
+
+  # x64. O ARM64 é validado na VM (AGENTS.md).
+  test-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './rust -> target'
+
+      - name: Test Rust workspace
+        run: cargo test --locked --workspace
+        working-directory: rust

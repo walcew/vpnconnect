@@ -1,6 +1,6 @@
 # VPN Connect
 
-Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (uma casca SwiftUI sobre o Rust) e a CLI `vpnconnect` são clientes iguais do Helper, o daemon root que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. A CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI.
+Cliente macOS, com o port para Windows em andamento, para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (uma casca SwiftUI sobre o Rust) e a CLI `vpnconnect` são clientes iguais do Helper, o daemon root que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. A CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI.
 
 ## Estrutura
 
@@ -11,12 +11,13 @@ Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login
 
 ## Portabilidade
 
-Hoje só o macOS é entregue e testado, mas o cliente será portado para Windows e Linux. O código novo mantém esse caminho aberto:
+Hoje só o macOS é entregue. O port para o Windows ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)) está em andamento: o workspace compila e passa nos testes nele, mas o túnel e a instalação do Helper ainda respondem com um erro. O Linux vem depois. O código novo mantém esse caminho aberto:
 
 - **O comum não conhece o sistema.** Engines, protocolo do Helper, Profiles, estado da GUI, validação e textos usam só Rust portável. Caminho, comando ou API de um sistema fica atrás de uma interface.
-- **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`rust/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes. O canal do Helper, o cofre de senhas, os diretórios, os sinais, o navegador, a skill, o DNS, a observação da rede e o instalador seguem o mesmo par: a interface em `x.rs` e o macOS em `x/system.rs`.
+- **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`rust/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes. O canal do Helper, o cofre de senhas, os diretórios, os sinais, o navegador, a skill, o DNS, a observação da rede e o instalador seguem o mesmo par: a interface em `x.rs`, o macOS em `x/system.rs` e o Windows em `x/windows.rs`. Quem escolhe é uma linha só em `x.rs`, `#[cfg_attr(windows, path = "x/windows.rs")] mod system;`; o resto do código não leva `cfg` de sistema.
 - **Cada sistema terá a sua casca nativa** sobre o mesmo Rust. O contrato da ponte (snapshot e ações) fala do domínio; tipo ou conceito de SwiftUI e AppKit fica na casca.
-- **O suporte a outro sistema entra com o port**, junto de quem o compile e teste. Até lá, basta a separação: nada de `cfg` ou implementação vazia para Windows e Linux.
+- **Mudou a interface, mudam os dois sistemas**, no mesmo PR: o CI roda os testes no macOS e no Windows. O que o port ainda não faz falha com um erro claro, sem fingir que deu certo.
+- **O Linux entra com o port dele**, junto de quem o compile e teste. Até lá, basta a separação: nada de `cfg` ou implementação vazia para ele.
 
 ## Padrão da casca SwiftUI
 
@@ -48,7 +49,8 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 ## Testes e build
 
 - Toolchain: o stable do rustup. Rode com `PATH=$HOME/.cargo/bin:$PATH`: um cargo de outra origem não tem os alvos do rustup.
-- Testes: `cd rust && cargo test --workspace`. Os e2e da CLI rodam `core/src/bin/vpnconnect.rs`, a mesma entrada da CLI do app, com `VPNCONNECT_TEST_HOME` (só vale em debug), e os da fachada chamam a API que a casca consome; os dois diante do Helper falso de `rust/fake-helper`.
+- Testes: `cd rust && cargo test --workspace`. Os e2e da CLI rodam `core/src/bin/vpnconnect.rs`, a mesma entrada da CLI do app, com `VPNCONNECT_TEST_HOME` (só vale em debug), e os da fachada chamam a API que a casca consome; os dois diante do Helper falso de `rust/fake-helper`. O que um teste pede ao sistema (Ctrl-C, tirar a escrita de uma pasta) fica no `host` dele.
+- Testes no Windows: o mesmo comando, no CI (x64) e na VM (ARM64). O Helper falso escuta num named pipe com o nome tirado do diretório de teste. Do Mac, `cargo xwin build --workspace --all-targets --target x86_64-pc-windows-msvc` mostra se compila, com o LLVM do brew no `PATH`. Um executável com `install`, `setup` ou `update` no nome pede administrador no Windows: não dê esses nomes a arquivos de `tests/`.
 - App: `macos/build.sh debug` gera os bindings e monta `macos/.build/app/debug/VPN Connect.app`. O `release` monta também o DMG e o `.app.tar.gz`, com o mesmo script que a release usa. O segundo argumento é a arquitetura (`aarch64` ou `x86_64`).
 - Para abrir o app com Profiles fictícios, crie-os com a CLI do bundle de debug e rode o `Contents/MacOS/vpnconnect` dele com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ele abre os seus Profiles.
 - O `build.sh` assina o Helper antes de compilar o `core` e lhe passa o SHA-256 dele em `VPNCONNECT_HELPER_SHA256`; o instalador só aceita esse Helper ([ADR 0002](docs/adr/0002-own-engine-replaces-openfortivpn.md)). Um executável feito só pelo cargo não tem o hash e não instala o Helper.
@@ -73,6 +75,7 @@ Teste que derruba a rede ou sobe uma VPN no Windows roda só dentro da VM `vpnco
 - Precisa de `qemu` 11 ou mais novo (brew), `jq`, `pass` e da chave `~/.ssh/id_ed25519`. `windows/vm.sh create` baixa a ISO da Microsoft, gera a senha em `vpnconnect/windows-vm` no `pass` e instala tudo sem cliques. Disco, ISOs e sockets ficam em `~/VMs/vpnconnect-windows`, fora do git.
 - `start` e `stop` ligam e desligam. `ssh '<comando>'` roda em PowerShell como administrador; `put` e `get` copiam arquivos e pastas.
 - Programa de janela só abre na sessão do usuário: `windows/vm.sh open <programa> [argumentos]`, seguido de `shot <arquivo.png>` para a captura. Na VM, o Mac responde em `10.0.2.2`.
+- Para os testes, copie a árvore sem `rust/target` nem `macos/.build` e rode o `cargo` pelo `open`, com a saída num arquivo: `windows/vm.sh open cmd.exe '/c cd /d C:\Users\vpn\vpnconnect\rust && cargo test --workspace > C:\Users\vpn\test.log 2>&1'`. Pelo `ssh`, o teste do cofre de senhas falha, porque o logon por chave não tem acesso ao Credential Manager.
 - Para refazer do zero, rode `stop`, apague o `.qcow2` e rode `create` de novo.
 
 ## Idioma
@@ -82,7 +85,7 @@ Teste que derruba a rede ou sobe uma VPN no Windows roda só dentro da VM `vpnco
 
 ## Contribuição
 
-- Trabalhe numa branch e abra um PR para a `main`. O CI roda `cargo test --workspace` e compila a casca; tudo precisa passar.
+- Trabalhe numa branch e abra um PR para a `main`. O CI roda `cargo test --workspace` no macOS e no Windows e compila a casca; tudo precisa passar.
 - Um PR trata de um assunto só. Comportamento novo ou corrigido leva teste.
 - Commit: prefixo Conventional Commits e título em PT-BR no presente, com até 72 caracteres (`feat: Adiciona login por senha com OTP no Check Point`). No corpo, um item `-` por mudança.
 - Decisão que muda a arquitetura entra como ADR em `docs/adr/`, no mesmo PR.
