@@ -149,7 +149,11 @@ sealed partial class EditorPage : Grid
                 Child = errorContent,
             }),
             Visibility = Visibility.Collapsed,
+            UseSystemFocusVisuals = true,
         };
+        // Só com o que rolar ele entra no Tab, e aí as setas o rolam.
+        errorArea.RegisterPropertyChangedCallback(ScrollViewer.ScrollableHeightProperty, (_, _) => errorArea.IsTabStop = errorArea.ScrollableHeight > 0);
+        AutomationProperties.SetLabeledBy(errorArea, error);
 
         AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Assertive);
 
@@ -310,6 +314,8 @@ sealed partial class EditorPage : Grid
         if (certificate.Text != draft.Certificate)
             certificate.Text = draft.Certificate;
         certificateNote.Visibility = added.Error is null ? Visibility.Collapsed : Visibility.Visible;
+        // Vazio antes, ou o Narrator calaria a mesma recusa de novo.
+        certificateNote.Text = "";
         LoginDialog.Tell(certificateNote, added.Error ?? "");
         RenderCertificates();
         if (added.Error is null)
