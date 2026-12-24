@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+#[cfg_attr(windows, path = "net/windows.rs")]
 pub mod system;
 pub mod watch;
 

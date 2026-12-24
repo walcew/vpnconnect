@@ -1529,13 +1529,17 @@ dependencies = [
  "uniffi",
  "uuid",
  "vpnconnect-fake-helper",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "vpnconnect-fake-helper"
 version = "1.0.1"
 dependencies = [
+ "libc",
  "serde_json",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1555,6 +1559,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tokio-rustls",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

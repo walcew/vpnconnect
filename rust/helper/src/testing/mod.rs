@@ -58,7 +58,7 @@ impl Client {
     }
 }
 
-/// Sobe o servidor num socket temporário (nunca em /var/run) com o fake de SO.
+/// Sobe o servidor num endereço temporário (nunca no do Helper instalado) com o fake de SO.
 pub async fn start(authorizer: Authorizer) -> (PathBuf, Arc<Session>) {
     start_server(authorizer, Arc::new(FakeOs::default())).await
 }
@@ -102,11 +102,7 @@ async fn start_server(authorizer: Authorizer, os: Arc<FakeOs>) -> (PathBuf, Arc<
 }
 
 pub async fn start_session(authorizer: Authorizer, session: Session) -> (PathBuf, Arc<Session>) {
-    let path = std::env::temp_dir().join(format!(
-        "ovg-{}-{}.sock",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let path = system::temp_address(&format!("ovg-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let listener = system::bind(&path).unwrap();
     let session = Arc::new(session);
     tokio::spawn(serve(listener, session.clone(), authorizer));

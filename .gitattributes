@@ -1,0 +1,2 @@
+# LF em todo sistema: a skill e os testes comparam o texto byte a byte, e o git do Windows trocaria por CRLF.
+* text=auto eol=lf
