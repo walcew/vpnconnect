@@ -6,6 +6,10 @@
 # Uso: powershell -File profiles.ps1 -Cli <vpnconnect.exe> [-Gateways <gateways.json>]
 param([Parameter(Mandatory)][string]$Cli, [string]$Gateways)
 $ErrorActionPreference = 'Stop'
+# O script apaga os Profiles com os mesmos nomes, com a senha salva: fora da VM, só num diretório de teste.
+if (-not $env:VPNCONNECT_TEST_HOME -and (Get-CimInstance Win32_ComputerSystem).Manufacturer -ne 'QEMU') {
+    throw 'set VPNCONNECT_TEST_HOME: outside the VM this script would replace your own Profiles'
+}
 $fake = if ($Gateways) { Get-Content -Raw $Gateways | ConvertFrom-Json }
 
 function Invoke-Cli {
