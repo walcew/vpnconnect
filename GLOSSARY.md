@@ -1,6 +1,6 @@
 # VPN Connect
 
-Cliente macOS para VPNs FortiGate SSL-VPN e Check Point, com um Engine próprio para cada um rodando no Helper.
+Cliente para macOS e Windows de VPNs FortiGate SSL-VPN e Check Point, com um Engine próprio para cada um rodando no Helper.
 
 ## Language
 
@@ -33,7 +33,7 @@ Opção do Profile que aceita qualquer certificado do gateway, só do host daque
 _Avoid_: Ignorar certificado, insecure, skip verify
 
 **Full tunnel**:
-Sessão em que todo o tráfego IPv4 da máquina passa pela VPN, porque o gateway mandou (full tunnel ou rota default) ou porque as redes do Profile cobrem tudo. É questão de privacidade: a organização da VPN vê todo esse tráfego. O Helper marca `full_tunnel` no estado, e a GUI (painel, barra de menus, notificação) e a CLI (`status`, `connect`) avisam. Em full tunnel o DNS da VPN resolve todos os nomes; os domínios de split DNS ficam só como domínios de busca.
+Sessão em que todo o tráfego IPv4 da máquina passa pela VPN, porque o gateway mandou (full tunnel ou rota default) ou porque as redes do Profile cobrem tudo. É questão de privacidade: a organização da VPN vê todo esse tráfego. O Helper marca `full_tunnel` no estado, e a GUI (painel, barra de menus ou área de notificação, notificação) e a CLI (`status`, `connect`) avisam. Em full tunnel o DNS da VPN resolve todos os nomes; os domínios de split DNS ficam só como domínios de busca.
 _Avoid_: Túnel completo, all traffic mode
 
 **Redes pela VPN**:
