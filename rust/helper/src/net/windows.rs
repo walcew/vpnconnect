@@ -21,8 +21,8 @@ use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
 use windows_sys::Win32::Networking::WinSock::{IpDadStatePreferred, AF_INET, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_INET};
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, SetFileSecurityW, TokenOwner, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_OWNER,
+    EqualSid, GetTokenInformation, IsWellKnownSid, SetFileSecurityW, TokenOwner, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID, TOKEN_OWNER,
 };
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 
@@ -327,6 +327,15 @@ fn is(e: &io::Error, code: u32) -> bool {
 /// O pseudo-handle do `GetCurrentProcessToken`, que só existe no cabeçalho do Windows. Não se fecha.
 const CURRENT_PROCESS_TOKEN: HANDLE = -4isize as HANDLE;
 
+/// O SYSTEM ou o grupo dos administradores, donos que um usuário comum não consegue dar a uma pasta. O serviço e um
+/// terminal elevado criam as deles em nome do grupo, e o Windows Installer, em nome do SYSTEM.
+///
+/// # Safety
+/// `owner` aponta para um SID válido.
+unsafe fn is_privileged(owner: PSID) -> bool {
+    [WinLocalSystemSid, WinBuiltinAdministratorsSid].iter().any(|&known| unsafe { IsWellKnownSid(owner, known) } != 0)
+}
+
 /// Cria o diretório com a permissão de [`Permission::private`], ou a corrige se ele já existe com outra. Recusa diretório de
 /// outro dono ou que não é diretório (link incluído): qualquer usuário cria pastas no `ProgramData`, e o arquivo
 /// guarda o que o sistema vai remover ao iniciar.
@@ -353,11 +362,11 @@ pub fn private_dir(dir: &Path) -> io::Result<()> {
         if read != ERROR_SUCCESS {
             return Err(io::Error::from_raw_os_error(read as i32));
         }
-        // O dono do que este processo cria: o grupo dos administradores, no serviço e num terminal elevado. O buffer
-        // leva o TOKEN_OWNER e o SID para o qual ele aponta.
+        // O dono do que este processo cria, que nos testes é um usuário comum. O buffer leva o TOKEN_OWNER e o SID para o
+        // qual ele aponta.
         let mut token = [0usize; 16];
         let known = GetTokenInformation(CURRENT_PROCESS_TOKEN, TokenOwner, token.as_mut_ptr().cast(), size_of_val(&token) as u32, &mut 0);
-        let ours = known != 0 && EqualSid(owner, (*token.as_ptr().cast::<TOKEN_OWNER>()).Owner) != 0;
+        let ours = is_privileged(owner) || known != 0 && EqualSid(owner, (*token.as_ptr().cast::<TOKEN_OWNER>()).Owner) != 0;
         LocalFree(current);
         if !ours {
             return Err(io::Error::from_raw_os_error(ERROR_INVALID_OWNER as i32));
@@ -380,6 +389,8 @@ pub fn private_file(path: &Path) -> io::Result<File> {
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+
     use super::*;
     use crate::server::system::describe_acl;
 
@@ -450,6 +461,21 @@ mod tests {
         let file = acl(&dir.join("state"));
         assert_eq!(rules(&file).1, ["A;ID;FA;;;BA)", "A;ID;FA;;;OW)", "A;ID;FA;;;SY)"], "{file}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// O MSI cria a pasta como SYSTEM, e um terminal elevado, como administrador: cada um aceita a do outro.
+    #[test]
+    fn a_state_dir_of_the_system_or_of_the_administrators_is_trusted() {
+        // Pela ordem: o SYSTEM, os administradores, os usuários e todo mundo.
+        for (sid, trusted) in [(w!("S-1-5-18"), true), (w!("S-1-5-32-544"), true), (w!("S-1-5-32-545"), false), (w!("S-1-1-0"), false)] {
+            let mut owner = ptr::null_mut();
+            // SAFETY: `owner` recebe um SID que fica deste teste até o `LocalFree`.
+            unsafe {
+                assert_ne!(ConvertStringSidToSidW(sid, &mut owner), 0);
+                assert_eq!(is_privileged(owner), trusted);
+                LocalFree(owner);
+            }
+        }
     }
 
     #[test]
