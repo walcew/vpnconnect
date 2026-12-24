@@ -5,7 +5,7 @@ using uniffi.vpnconnect_core;
 
 namespace VPNConnect;
 
-/// A janela: a lista de Profiles e, ao lado, o painel do selecionado. Desenha cada snapshot do Rust e devolve
+/// A janela: a lista de Profiles e, ao lado, o painel do selecionado ou uma página. Desenha cada snapshot do Rust e devolve
 /// ações. O X só a esconde, e o app segue na área de notificação até o Quit.
 sealed partial class MainWindow : Window
 {
@@ -25,7 +25,19 @@ sealed partial class MainWindow : Window
     {
         var titleBar = this.DressUp("VPN Connect");
 
-        sidebar = new Sidebar(id => facade!.SelectProfile(id), Perform);
+        // O que se escolhe na lista sai de Settings.
+        sidebar = new Sidebar(
+            id =>
+            {
+                CloseSettings();
+                facade!.SelectProfile(id);
+            },
+            command =>
+            {
+                CloseSettings();
+                Perform(command);
+            },
+            ShowSettings);
         panel = new ProfilePanel(Perform);
         var layer = new Border { Style = Styles.Get("PanelStyle"), Child = pages };
         pages.Children.Add(panel);
@@ -48,8 +60,14 @@ sealed partial class MainWindow : Window
 
         facade = new Facade(new Observer(
             DispatcherQueue, Render, panel.RenderThroughput, Open, () => log?.Read(), readyToQuit, Leave));
-        logins = new LoginDialogs(new DialogSlot(root), facade);
-        tray = new TrayIcon(Open, facade.Reload, Quit, EndSession, Perform);
+        var slot = new DialogSlot(root);
+        logins = new LoginDialogs(slot, facade);
+        SetUpSettings(slot);
+        tray = new TrayIcon(Open, facade.Reload, Quit, EndSession, Perform, () =>
+        {
+            Open();
+            ShowSettings();
+        });
         SingleInstance.OnCalled(() => DispatcherQueue.TryEnqueue(Open));
         facade.WindowOpened();
         AppWindow.Closing += (_, e) =>
@@ -76,11 +94,14 @@ sealed partial class MainWindow : Window
             facade.Perform(command);
     }
 
-    /// Abre a que o X escondeu, ou traz para a frente a que já está aberta.
+    /// Abre a que o X escondeu, no painel, ou traz para a frente a que já está aberta.
     void Open()
     {
         if (!AppWindow.IsVisible)
+        {
+            CloseSettings();
             facade.WindowOpened();
+        }
         this.ShowInFront();
     }
 
@@ -123,6 +144,7 @@ sealed partial class MainWindow : Window
         sidebar.Render(snapshot);
         panel.Render(snapshot);
         RenderEditor(snapshot.Editor);
+        RenderSettings(snapshot.Settings);
         logins.Render(snapshot);
         tray.Render(snapshot.Menu);
     }
@@ -133,6 +155,8 @@ sealed partial class MainWindow : Window
         {
             var closed = editor;
             editor = shown is null ? null : new EditorPage(shown, facade, Perform);
+            if (editor is not null)
+                CloseSettings();
             panel.Visibility = editor is null ? Visibility.Visible : Visibility.Collapsed;
             if (editor is not null)
                 pages.Children.Add(editor);

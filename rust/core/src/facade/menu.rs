@@ -23,17 +23,24 @@ pub struct AppMenuTexts {
     pub credits: AboutCredits,
 }
 
-/// O que o About do sistema mostra além do nome e da versão.
+/// O que o About do sistema mostra além do nome e da versão, e o que a seção About do Windows, que não tem um,
+/// mostra inteiro.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AboutCredits {
     pub author: String,
     pub link: String,
     pub url: String,
     pub disclaimer: String,
+    /// O título da seção.
+    pub title: String,
+    pub name: String,
+    /// A versão e o autor numa linha.
+    pub summary: String,
 }
 
 #[uniffi::export]
 pub fn app_menu_texts() -> AppMenuTexts {
+    let author = "Created by Wallacy Santos Ferreira";
     AppMenuTexts {
         close_window: "Close Window".into(),
         show_sidebar: "Show Sidebar".into(),
@@ -43,12 +50,15 @@ pub fn app_menu_texts() -> AppMenuTexts {
         help_url: "https://github.com/walcew/vpnconnect#readme".into(),
         about: "About VPN Connect".into(),
         credits: AboutCredits {
-            author: "Created by Wallacy Santos Ferreira".into(),
+            author: author.into(),
             link: "View on GitHub".into(),
             url: "https://github.com/walcew/vpnconnect".into(),
             disclaimer: "This project is not affiliated with Fortinet, FortiClient or Check Point. This is an independent \
                          open-source project. All trademarks belong to their respective owners."
                 .into(),
+            title: "About".into(),
+            name: "VPN Connect".into(),
+            summary: format!("Version {} · {author}", env!("CARGO_PKG_VERSION")),
         },
     }
 }

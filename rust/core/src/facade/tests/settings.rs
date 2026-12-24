@@ -26,6 +26,7 @@ fn the_dns_fallback_is_written_at_once_and_keeps_what_the_cli_changed() {
     let shell = Shell::open(&[]);
     let s = shell.next();
     assert_eq!((s.settings.title.as_str(), s.settings.general_title.as_str(), dns(&s)), ("Settings", "General", (true, None)));
+    assert_eq!(s.settings.current_page, "Current page");
     assert_eq!(s.settings.dns_fallback.label, "DNS fallback");
 
     // Mudado pela CLI depois que a janela abriu: a gravação parte do arquivo atual.

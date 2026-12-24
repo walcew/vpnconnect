@@ -16,7 +16,7 @@ sealed unsafe partial class TrayIcon
     static TrayIcon? current;
     static readonly uint taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
 
-    readonly Action open, reload, quit, endSession;
+    readonly Action open, reload, quit, endSession, settings;
     readonly Action<Command> perform;
     readonly AccessibilitySettings accessibility = new();
     readonly nint window;
@@ -25,9 +25,10 @@ sealed unsafe partial class TrayIcon
     /// Onde abrir o menu pedido, até chegar o snapshot que responde ao `reload`.
     (int X, int Y)? menuAt;
 
-    public TrayIcon(Action open, Action reload, Action quit, Action endSession, Action<Command> perform)
+    public TrayIcon(Action open, Action reload, Action quit, Action endSession, Action<Command> perform, Action settings)
     {
-        (this.open, this.reload, this.quit, this.endSession, this.perform) = (open, reload, quit, endSession, perform);
+        (this.open, this.reload, this.quit, this.endSession, this.perform, this.settings) =
+            (open, reload, quit, endSession, perform, settings);
         current = this;
         fixed (char* name = "VPNConnectTray")
         {
@@ -169,8 +170,7 @@ sealed unsafe partial class TrayIcon
         Separator();
         Item(menu.Open, open);
         SetMenuDefaultItem(popup, (uint)actions.Count, 0);
-        // Desabilitado até existir a tela que ele abre.
-        Item(menu.Settings);
+        Item(menu.Settings, settings);
         Item(menu.Quit, quit);
 
         // Sem isto, o menu não fecharia com um clique fora dele.

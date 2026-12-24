@@ -52,8 +52,7 @@ sealed partial class EditorPage : Grid
     readonly List<string> listed = [];
     readonly TextBox certificate;
     readonly TextBlock certificateNote = new() { Style = Styles.Get("CriticalCaptionStyle"), Visibility = Visibility.Collapsed };
-    /// A margem tira a folga que ele guarda para o próprio texto, que aqui vai à esquerda.
-    readonly ToggleSwitch autoTrust = new() { MinWidth = 0, Margin = new Thickness(0, 0, -12, 0), VerticalAlignment = VerticalAlignment.Center };
+    readonly SwitchRow autoTrust = new();
     readonly ScrollViewer scroller;
     // Não é um InfoBar: o dele só quebra entre palavras, e o fim de uma lista colada sem espaços ficaria cortado.
     readonly TextBlock error = new() { Style = Styles.Get("BodyTextBlockStyle") };
@@ -84,7 +83,7 @@ sealed partial class EditorPage : Grid
         certificate = ListBox("", () => AddTyped());
         OnEnter(password, Save);
         otp.IsChecked = draft.OtpRequired;
-        autoTrust.IsOn = draft.AutoTrust;
+        autoTrust.Switch.IsOn = draft.AutoTrust;
 
         signIns.Header = form.SignInLabel;
         foreach (var option in form.SignIns)
@@ -99,6 +98,7 @@ sealed partial class EditorPage : Grid
         };
 
         credentials = Columns(new GridLength(1, GridUnitType.Star), username, password);
+        autoTrust.Describe(form.AutoTrust.Label, form.AutoTrust.Help ?? "");
         advanced = new Expander
         {
             Header = form.Advanced,
@@ -108,7 +108,7 @@ sealed partial class EditorPage : Grid
             Content = new StackPanel
             {
                 Spacing = 16,
-                Children = { loginOption, dnsDomains, networks, Certificates(form), AutoTrust(form) },
+                Children = { loginOption, dnsDomains, networks, Certificates(form), autoTrust },
             },
         };
         scroller = new ScrollViewer
@@ -296,7 +296,7 @@ sealed partial class EditorPage : Grid
         DnsDomains = dnsDomains.Text,
         Networks = networks.Text,
         Certificate = certificate.Text,
-        AutoTrust = autoTrust.IsOn,
+        AutoTrust = autoTrust.Switch.IsOn,
     };
 
     /// O que ficou no campo do certificado entra antes. Recusado, o motivo aparece junto dele e nada é salvo.
@@ -453,29 +453,6 @@ sealed partial class EditorPage : Grid
             RenderCertificates();
         };
         return Columns(GridLength.Auto, text, remove);
-    }
-
-    /// O estado em palavras fica antes do interruptor, como nas Configurações do Windows.
-    Grid AutoTrust(ProfileForm form)
-    {
-        var help = Caption();
-        help.Text = form.AutoTrust.Help ?? "";
-        var (on, off) = (autoTrust.OnContent, autoTrust.OffContent);
-        (autoTrust.OnContent, autoTrust.OffContent) = (null, null);
-        var state = new ContentPresenter { VerticalAlignment = VerticalAlignment.Center };
-        void ShowState() => state.Content = autoTrust.IsOn ? on : off;
-        autoTrust.Toggled += (_, _) => ShowState();
-        ShowState();
-        AutomationProperties.SetName(autoTrust, form.AutoTrust.Label);
-        AutomationProperties.SetHelpText(autoTrust, help.Text);
-        // O leitor já diz o estado do interruptor.
-        AutomationProperties.SetAccessibilityView(state, AccessibilityView.Raw);
-        var texts = new StackPanel { Children = { new TextBlock { Text = form.AutoTrust.Label }, help } };
-        var row = Columns(GridLength.Auto, texts, state);
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        SetColumn(autoTrust, 2);
-        row.Children.Add(autoTrust);
-        return row;
     }
 
     /// Sem largura para o motivo ao lado do Delete, ele desce.

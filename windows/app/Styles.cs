@@ -126,6 +126,17 @@ static class Styles
             <Setter Property="Height" Value="32"/>
             <Setter Property="Padding" Value="10,0"/>
           </Style>
+          <!-- A página aberta no rodapé da lista. A marca usa a cor de destaque que aparece também no contraste alto. -->
+          <Style x:Key="SelectedButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+            <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}"/>
+          </Style>
+          <Style x:Key="SelectionMarkStyle" TargetType="Border">
+            <Setter Property="Background" Value="{ThemeResource ChartDownBrush}"/>
+            <Setter Property="Width" Value="3"/>
+            <Setter Property="Height" Value="16"/>
+            <Setter Property="CornerRadius" Value="2"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+          </Style>
           <Style x:Key="SecondaryBodyStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
             <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
           </Style>

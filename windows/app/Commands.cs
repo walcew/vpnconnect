@@ -25,6 +25,9 @@ sealed partial class CommandButton : Button
     readonly double spacing;
     PanelButton? shown;
 
+    /// Desabilitado, segue com o foco, em vez de o passar ao vizinho.
+    public bool KeepsFocus { get; init; }
+
     public CommandButton(Action<Command> perform, string? glyph = null, double spacing = 8)
     {
         this.glyph = glyph;
@@ -46,7 +49,7 @@ sealed partial class CommandButton : Button
         if (glyph is null)
             Style = Styles.Get(button.Prominent ? "AccentButtonStyle" : "DefaultButtonStyle");
         IsEnabled = Commands.CanPerform(button);
-        AllowFocusWhenDisabled = false;
+        AllowFocusWhenDisabled = KeepsFocus;
     }
 
     /// Sem comando até o próximo `Render`, mas ainda com o foco.
