@@ -122,6 +122,7 @@ sealed partial class MainWindow : Window
             if (!await confirmations.MayQuit(question))
                 return;
         }
+        Notifications.Quitting = true;
         if (!facade.Quit())
             Leave();
     }
@@ -130,6 +131,7 @@ sealed partial class MainWindow : Window
     /// prazo.
     void EndSession()
     {
+        Notifications.Quitting = true;
         if (facade.Quit())
             readyToQuit.Wait();
         Leave();
