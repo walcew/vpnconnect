@@ -16,8 +16,7 @@ pub fn run(out: &Out, cmd: SettingsCmd) -> Result<(), CliError> {
     }
     let on_off = |on| if on { "on" } else { "off" };
     out.emit(&serde_json::json!(settings), || {
-        println!("dns-fallback: {}", on_off(settings.dns_fallback));
-        println!("auto-reconnect: {}", on_off(settings.auto_reconnect));
+        format!("dns-fallback: {}\nauto-reconnect: {}\n", on_off(settings.dns_fallback), on_off(settings.auto_reconnect))
     });
     Ok(())
 }

@@ -19,7 +19,7 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
     match cmd {
         ProfileCmd::Ls => {
             let views = store.get_all().map_err(CliError::cli)?.iter().map(view).collect::<Result<Vec<_>, _>>()?;
-            out.emit(&Value::Array(views.clone()), || print_table(&views));
+            out.emit(&Value::Array(views.clone()), || table(&views));
         }
         ProfileCmd::Show { profile } => print(out, &target::resolve(&profile)?)?,
         ProfileCmd::Add { name, host, engine, fields } => {
@@ -51,7 +51,7 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
                 DeleteProfileError::Failed(m) => CliError::cli(m),
             })?;
             let removed = json!({"id": p.id, "name": p.name, "removed": true});
-            out.emit(&removed, || println!("Removed Profile '{}' ({})", p.name, p.id));
+            out.emit(&removed, || format!("Removed Profile '{}' ({})\n", p.name, p.id));
         }
         ProfileCmd::SetPassword { profile, .. } => {
             let p = target::resolve(&profile)?;
@@ -167,7 +167,9 @@ fn read_password() -> Result<String, CliError> {
     }
     let mut password = String::new();
     std::io::stdin().read_to_string(&mut password).map_err(|e| usage(&format!("Cannot read the password from stdin: {e}")))?;
-    let password = password.strip_suffix("\r\n").or(password.strip_suffix('\n')).unwrap_or(&password);
+    // O Windows PowerShell põe a marca de UTF-8 antes quando o `$OutputEncoding` é o `[Text.Encoding]::UTF8`.
+    let password = password.strip_prefix('\u{feff}').unwrap_or(&password);
+    let password = password.strip_suffix("\r\n").or(password.strip_suffix('\n')).unwrap_or(password);
     if password.is_empty() {
         return Err(usage("The password on stdin is empty"));
     }
@@ -189,20 +191,20 @@ fn view(p: &VpnProfile) -> Result<Value, CliError> {
 fn print(out: &Out, p: &VpnProfile) -> Result<(), CliError> {
     let v = view(p)?;
     out.emit(&v, || {
-        for key in ["id", "name", "engine", "host", "port", "auth", "username", "realm", "otp_required", "auto_trust", "trusted_certs", "dns_domains", "routes", "has_password"] {
-            if let Some(text) = output::text(&v[key]) {
-                println!("{:<14} {text}", format!("{key}:"));
-            }
-        }
+        ["id", "name", "engine", "host", "port", "auth", "username", "realm", "otp_required", "auto_trust", "trusted_certs", "dns_domains", "routes", "has_password"]
+            .into_iter()
+            .filter_map(|key| output::text(&v[key]).map(|text| format!("{:<14} {text}\n", format!("{key}:"))))
+            .collect()
     });
     Ok(())
 }
 
-fn print_table(views: &[Value]) {
+fn table(views: &[Value]) -> String {
     let width = views.iter().map(|v| v["name"].as_str().unwrap_or_default().len()).max().unwrap_or(0).max(4);
-    println!("{:<36}  {:<width$}  {:<10}  {:<8}  HOST", "ID", "NAME", "ENGINE", "AUTH");
+    let mut table = format!("{:<36}  {:<width$}  {:<10}  {:<8}  HOST\n", "ID", "NAME", "ENGINE", "AUTH");
     for v in views {
         let field = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        println!("{:<36}  {:<width$}  {:<10}  {:<8}  {}:{}", field("id"), field("name"), field("engine"), field("auth"), field("host"), v["port"]);
+        table += &format!("{:<36}  {:<width$}  {:<10}  {:<8}  {}:{}\n", field("id"), field("name"), field("engine"), field("auth"), field("host"), v["port"]);
     }
+    table
 }

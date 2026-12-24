@@ -12,13 +12,34 @@ use super::{CliError, Out};
 #[cfg_attr(windows, path = "skill/windows.rs")]
 mod system;
 
-/// A skill da versão instalada da CLI.
+/// A skill da versão instalada da CLI, com os blocos de todos os sistemas.
 const SKILL: &str = include_str!("skill/SKILL.md");
 const NAME: &str = "vpnconnect";
 
+/// A skill deste sistema: um bloco entre `<!-- macos -->` ou `<!-- windows -->` e a marca seguinte só vale no dele, e o
+/// `<!-- end -->` volta ao que é de todos.
+fn skill() -> String {
+    let mut keep = true;
+    SKILL
+        .split_inclusive('\n')
+        .filter(|line| match line.trim_end() {
+            "<!-- end -->" => {
+                keep = true;
+                false
+            }
+            mark @ ("<!-- macos -->" | "<!-- windows -->") => {
+                keep = mark == system::MARK;
+                false
+            }
+            _ => keep,
+        })
+        .collect()
+}
+
 /// O Markdown cru; com `--json`, `{"name","content"}` para o agente não ter de separar nada.
 pub fn print(out: &Out) {
-    out.emit(&json!({ "name": NAME, "content": SKILL }), || print!("{SKILL}"));
+    let skill = skill();
+    out.emit(&json!({ "name": NAME, "content": skill }), || skill.clone());
 }
 
 pub fn install(out: &Out) -> Result<(), CliError> {
@@ -36,10 +57,8 @@ pub fn install(out: &Out) -> Result<(), CliError> {
     }
     let list: Vec<_> = installed.iter().map(|(agent, path)| json!({"agent": agent, "path": path})).collect();
     out.emit(&json!({ "installed": list }), || {
-        for (agent, path) in &installed {
-            println!("{agent}: {}", path.display());
-        }
-        println!("Run `vpnconnect skill install` again after updating the app.");
+        let paths: String = installed.iter().map(|(agent, path)| format!("{agent}: {}\n", path.display())).collect();
+        paths + "Run `vpnconnect skill install` again after updating the app.\n"
     });
     Ok(())
 }
@@ -77,7 +96,7 @@ fn link(canonical: &Path, dest: &Path) -> std::io::Result<()> {
 
 fn write_skill(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("SKILL.md"), SKILL)
+    std::fs::write(dir.join("SKILL.md"), skill())
 }
 
 fn io_error(path: &Path, e: std::io::Error) -> CliError {

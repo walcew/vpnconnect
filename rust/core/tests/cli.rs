@@ -107,6 +107,21 @@ fn connected() -> Value {
 }
 
 #[test]
+fn a_name_with_accents_and_an_ellipsis_arrives_whole() {
+    let home = Home::new();
+    let name = "Conexão São Paulo…";
+    assert_eq!(home.run(&["profile", "add", "--name", name, "--host", "h"]).status.code(), Some(0));
+
+    let json = home.run(&["profile", "ls", "--json"]);
+    // No Windows o JSON sai só em ASCII, que o PowerShell lê igual em qualquer página de código.
+    assert_eq!(json.stdout.is_ascii(), per_system(false, true), "{}", text(&json.stdout));
+    assert_eq!(json_out(&json)[0]["name"], name);
+
+    let table = home.run(&["profile", "ls"]);
+    assert!(text(&table.stdout).contains(name), "{}", text(&table.stdout));
+}
+
+#[test]
 fn version_shows_the_app_version() {
     let out = Home::new().run(&["--version"]);
     assert_eq!(out.status.code(), Some(0));
@@ -167,6 +182,16 @@ fn help_names_the_system() {
             &["profile", "set-password"],
             per_system("Save the Profile's password in the Keychain. It is read", "Save the Profile's password in Windows Credential Manager. It is read"),
         ),
+        (&["skill"], per_system("and link it for the agents present", "and copy it for the agents present")),
+        (&["skill"], per_system("and links it from the skills folder of Claude Code", "and copies it to the skills folder of Claude Code")),
+        (
+            &["profile", "set-password"],
+            per_system(
+                "Example: printf '%s' \"$PASSWORD\" | vpnconnect profile set-password Corp --password-stdin",
+                "run `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first, or accented characters are lost.\n\n\
+                 Example: $env:PASSWORD | vpnconnect profile set-password Corp --password-stdin",
+            ),
+        ),
         (&["helper"], elevation),
         (&["helper", "install"], install),
     ];
@@ -188,6 +213,8 @@ fn no_help_names_another_system() {
         let out = home.run(&args);
         assert_eq!(out.status.code(), Some(0), "{command:?}: {}", text(&out.stderr));
         let help = text(&out.stdout);
+        // Redirecionado pelo Windows PowerShell, o que não é ASCII chega trocado.
+        assert!(help.is_ascii(), "{command:?}: {help}");
         for other in others {
             assert!(!help.contains(other), "{command:?} names {other}: {help}");
         }
@@ -1473,7 +1500,8 @@ fn set_password_reads_stdin_and_strips_one_trailing_newline() {
     home.profiles(json!([profile("p1", "Corp")]));
 
     // A quebra do Unix e a que o PowerShell acrescenta.
-    for (input, stored) in [("s3 cret\n", "s3 cret"), ("s3 cret2\r\n", "s3 cret2")] {
+    // A marca de UTF-8 é o que o Windows PowerShell põe antes, quando o `$OutputEncoding` é o `[Text.Encoding]::UTF8`.
+    for (input, stored) in [("s3 cret\n", "s3 cret"), ("s3 cret2\r\n", "s3 cret2"), ("\u{feff}s3 cret3\r\n", "s3 cret3")] {
         let out = home.run_with_stdin(&["profile", "set-password", "Corp", "--password-stdin", "--json"], input);
 
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));

@@ -63,7 +63,31 @@ macro_rules! helper_install_check {
     };
 }
 
-pub(crate) use {admin, admin_prompt, helper_admin_help, helper_install_check, helper_kind, the_vault, this_computer, tray, vault};
+/// No help de `skill`: como a skill chega à pasta de cada agente, no imperativo e na terceira pessoa.
+macro_rules! share_skill {
+    () => {
+        "copy"
+    };
+}
+
+macro_rules! shares_skill {
+    () => {
+        "copies it to"
+    };
+}
+
+/// No help de `set-password`: o exemplo no shell do sistema, com o que o Windows PowerShell pede.
+macro_rules! password_example {
+    () => {
+        "In Windows PowerShell run `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first, or accented characters \
+         are lost.\n\nExample: $env:PASSWORD | vpnconnect profile set-password Corp --password-stdin"
+    };
+}
+
+pub(crate) use {
+    admin, admin_prompt, helper_admin_help, helper_install_check, helper_kind, password_example, share_skill, shares_skill, the_vault,
+    this_computer, tray, vault,
+};
 
 /// Quem o Helper atende, no help: a mesma regra do erro de quem é recusado.
 pub fn helper_access() -> String {

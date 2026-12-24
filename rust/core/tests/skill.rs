@@ -5,8 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use vpnconnect_fake_helper::host::per_system;
+
 const BIN: &str = env!("CARGO_BIN_EXE_vpnconnect");
-const SKILL: &str = include_str!("../src/cli/skill/SKILL.md");
 const OUTPUT_RS: &str = include_str!("../src/cli/output.rs");
 
 /// Um HOME temporário, apagado no fim.
@@ -39,16 +40,40 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// A skill deste sistema, como o `skill` a imprime.
+fn skill() -> String {
+    let out = Home::new().run(&[], &["skill"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    text(&out.stdout)
+}
+
 fn assert_installed(dir: &Path) {
-    assert_eq!(std::fs::read_to_string(dir.join("SKILL.md")).unwrap(), SKILL, "{}", dir.display());
+    assert_eq!(std::fs::read_to_string(dir.join("SKILL.md")).unwrap(), skill(), "{}", dir.display());
 }
 
 #[test]
-fn skill_prints_the_embedded_file() {
-    let out = Home::new().run(&[], &["skill"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), SKILL);
-    assert!(SKILL.starts_with("---\nname: vpnconnect\n"));
+fn skill_prints_the_skill_of_this_system() {
+    let skill = skill();
+    assert!(skill.starts_with("---\nname: vpnconnect\n"));
+    // As marcas que separam o que é de cada sistema não saem.
+    assert!(!skill.contains("<!--"));
+    let own = per_system(
+        ["Check Point on macOS", "a root daemon", "## Console user only", "from the Keychain", "types the password in the macOS dialog", "agent on this Mac"],
+        ["Check Point on Windows", "`%APPDATA%\\VPN Connect`", "## Present user only", "from Windows Credential Manager", "administrator permission", "no symbolic link"],
+    );
+    for phrase in own {
+        assert!(skill.contains(phrase), "{phrase} is not in the skill");
+    }
+}
+
+#[test]
+fn the_skill_names_no_other_system() {
+    let skill = skill();
+    let words: Vec<&str> = skill.split(|c: char| !c.is_alphanumeric()).collect();
+    for other in per_system::<&[&str]>(&[], &["Mac", "macOS", "Keychain", "root", "SIGINT"]) {
+        assert!(!words.contains(other), "the skill names {other}");
+    }
+    assert!(per_system(true, !skill.contains("menu bar")));
 }
 
 #[test]
@@ -57,7 +82,7 @@ fn skill_json_wraps_the_markdown_and_nothing_else() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let v: serde_json::Value = serde_json::from_str(text(&out.stdout).trim()).unwrap();
     assert_eq!(v["name"], "vpnconnect");
-    assert_eq!(v["content"], SKILL);
+    assert_eq!(v["content"], skill());
 }
 
 #[test]
@@ -122,16 +147,17 @@ fn table_codes() -> Vec<&'static str> {
 fn every_exit_code_of_the_output_table_is_in_the_skill() {
     let codes = table_codes();
     assert!(codes.len() > 20, "only {} codes parsed", codes.len());
+    let skill = skill();
     for code in codes {
-        assert!(SKILL.contains(&format!("`{code}`")), "{code} is not in the skill");
+        assert!(skill.contains(&format!("`{code}`")), "{code} is not in the skill");
     }
 }
 
 /// Os blocos de código e os trechos entre crases do `SKILL.md`.
-fn code_spans() -> Vec<&'static str> {
+fn code_spans(skill: &str) -> Vec<&str> {
     let mut spans = Vec::new();
     let mut in_block = false;
-    for line in SKILL.lines() {
+    for line in skill.lines() {
         if line.starts_with("```") {
             in_block = !in_block;
         } else if in_block {
@@ -148,7 +174,7 @@ fn code_spans() -> Vec<&'static str> {
 fn every_command_and_flag_in_the_skill_exists() {
     let home = Home::new();
     let mut checked = 0;
-    for span in code_spans() {
+    for span in code_spans(&skill()) {
         let Some(at) = span.find("vpnconnect ") else { continue };
         let mut words = span[at..].split_whitespace().skip(1).skip_while(|w| *w == "--json");
         let mut path: Vec<&str> = Vec::new();
@@ -177,11 +203,12 @@ fn every_command_and_flag_in_the_skill_exists() {
 
 #[test]
 fn every_command_of_the_cli_is_in_the_skill() {
+    let skill = skill();
     for command in [
         "status", "connect", "disconnect", "watch", "profile ls", "profile show", "profile add", "profile edit", "profile rm",
         "profile set-password", "profile clear-password", "profile trust", "profile untrust", "settings show",
         "settings set dns-fallback", "settings set auto-reconnect", "helper status", "helper install", "helper uninstall", "skill install",
     ] {
-        assert!(SKILL.contains(&format!("vpnconnect {command}")), "`vpnconnect {command}` is not in the skill");
+        assert!(skill.contains(&format!("vpnconnect {command}")), "`vpnconnect {command}` is not in the skill");
     }
 }

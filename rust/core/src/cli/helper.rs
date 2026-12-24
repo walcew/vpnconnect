@@ -21,10 +21,14 @@ pub fn run(out: &Out, cmd: HelperCmd) -> Result<(), CliError> {
 /// O status do Helper, no JSON ou um campo por linha. Também é o resultado de `install` e `uninstall`.
 fn print(out: &Out, status: &HelperStatus) {
     out.emit(&json!(status), || {
-        println!("{:<13} {}", "installed:", status.installed);
-        println!("{:<13} {}", "running:", status.running);
-        println!("{:<13} {}", "version:", status.version.as_deref().unwrap_or("-"));
-        println!("{:<13} {}", "needs_update:", status.needs_update);
+        let version = status.version.as_deref().unwrap_or("-");
+        let rows = [
+            ("installed:", status.installed.to_string()),
+            ("running:", status.running.to_string()),
+            ("version:", version.to_string()),
+            ("needs_update:", status.needs_update.to_string()),
+        ];
+        rows.into_iter().map(|(label, value)| format!("{label:<13} {value}\n")).collect()
     });
 }
 
