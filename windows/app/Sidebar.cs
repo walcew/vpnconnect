@@ -12,17 +12,27 @@ sealed partial class Sidebar : Grid
     readonly Action<string> onSelect;
     readonly TextBlock title = new() { Style = Styles.Get("BodyStrongTextBlockStyle"), Margin = new Thickness(16, 14, 16, 8) };
     readonly ListView list = new() { Padding = new Thickness(0) };
-    // Sem ação até existirem as telas que eles abrem.
-    readonly Button newProfile = FooterButton();
-    readonly Button settings = FooterButton();
-    /// O que está na lista, uma linha para cada item.
-    readonly List<(ListViewItem Item, ProfileRow Row)> rows = [];
+    readonly CommandButton newProfile;
+    // Desabilitado até existir a tela que ele abre.
+    readonly Button settings = new() { IsEnabled = false };
+    readonly Action<Command> perform;
+    readonly List<ProfileRowItem> rows = [];
     /// O selecionado: o do último snapshot ou, até chegar o próximo, o que a pessoa acabou de escolher.
     string? selectedId;
 
-    public Sidebar(Action<string> onSelect)
+    public Sidebar(Action<string> onSelect, Action<Command> perform)
     {
         this.onSelect = onSelect;
+        this.perform = perform;
+        newProfile = new CommandButton(perform, "\uE710", 14);
+        foreach (var button in new[] { newProfile, settings })
+        {
+            button.Style = Styles.Get("SubtleButtonStyle");
+            button.Height = 40;
+            button.Padding = new Thickness(14, 0, 14, 0);
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.HorizontalContentAlignment = HorizontalAlignment.Left;
+        }
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition());
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -65,69 +75,18 @@ sealed partial class Sidebar : Grid
         {
             if (i == rows.Count)
             {
-                rows.Add((NewItem(), row));
-                list.Items.Add(rows[i].Item);
+                rows.Add(new ProfileRowItem(row, perform));
+                list.Items.Add(rows[i]);
             }
-            else if (rows[i].Row == row)
-                continue;
-            rows[i] = (rows[i].Item, row);
-            RenderRow(rows[i].Item, row);
+            else
+                rows[i].Render(row);
         }
         list.SelectedIndex = Array.FindIndex(snapshot.Profiles, row => row.Id == selectedId);
-        SetFooterButton(newProfile, "\uE710", snapshot.NewProfile.Label);
-        newProfile.IsEnabled = snapshot.NewProfile.Enabled;
-        SetFooterButton(settings, "\uE713", snapshot.Settings.Title);
-    }
-
-    static ListViewItem NewItem() => new()
-    {
-        Height = 56,
-        Padding = new Thickness(12, 0, 12, 0),
-        HorizontalContentAlignment = HorizontalAlignment.Stretch,
-    };
-
-    static void RenderRow(ListViewItem item, ProfileRow row)
-    {
-        var texts = new StackPanel
+        newProfile.Render(snapshot.NewProfile);
+        if (settings.Content is null)
         {
-            VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                new TextBlock { Text = row.Name, Style = Styles.Get("BodyTextBlockStyle"), TextWrapping = TextWrapping.NoWrap },
-                new TextBlock { Text = row.Host, Style = Styles.Get("SecondaryCaptionStyle"), TextWrapping = TextWrapping.NoWrap },
-            },
-        };
-        SetColumn(texts, 1);
-        item.Content = new Grid
-        {
-            ColumnSpacing = 12,
-            ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() },
-            Children = { EngineTile.Create(row.Engine), texts },
-        };
-        AutomationProperties.SetName(item, row.SpokenLabel);
-        // O nome e o host podem estar cortados na linha.
-        ToolTipService.SetToolTip(item, $"{row.Name}\n{row.Host}");
-    }
-
-    static Button FooterButton() => new()
-    {
-        Style = Styles.Get("SubtleButtonStyle"),
-        Height = 40,
-        Padding = new Thickness(14, 0, 14, 0),
-        HorizontalAlignment = HorizontalAlignment.Stretch,
-        HorizontalContentAlignment = HorizontalAlignment.Left,
-    };
-
-    static void SetFooterButton(Button button, string glyph, string label)
-    {
-        if (AutomationProperties.GetName(button) == label)
-            return;
-        AutomationProperties.SetName(button, label);
-        button.Content = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 14,
-            Children = { new FontIcon { Glyph = glyph, FontSize = 16 }, new TextBlock { Text = label } },
-        };
+            settings.Content = Commands.IconAndText("\uE713", snapshot.Settings.Title, 14);
+            AutomationProperties.SetName(settings, snapshot.Settings.Title);
+        }
     }
 }

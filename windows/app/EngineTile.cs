@@ -8,7 +8,8 @@ using Path = Microsoft.UI.Xaml.Shapes.Path;
 
 namespace VPNConnect;
 
-/// A marca do fabricante num ladrilho, numa cor só, para dizer com qual firewall o Profile conecta.
+/// A marca do fabricante num ladrilho, numa cor só, para dizer com qual firewall o Profile conecta. Fica verde
+/// no Profile conectado.
 static class EngineTile
 {
     // As marcas oficiais, as mesmas da casca do macOS: a da Fortinet vem do Simple Icons, e a da Check
@@ -27,12 +28,12 @@ static class EngineTile
         " 17.8 18.1 9.8 0 17.8-8 17.9-18 0-1.5-.2-2.9-.5-4.2z" +
         "M44.2 11.2c-2.3 2.9-6.5 3.4-9.4 1-2.9-2.3-3.3-6.6-1-9.5 2.3-2.9 6.5-3.4 9.4-1 2.9 2.3 3.3 6.6 1 9.5z";
 
-    public static UIElement Create(Engine engine) => new Border
+    public static UIElement Create(Engine engine, bool connected) => new Border
     {
-        Style = Styles.Get("EngineTileStyle"),
+        Style = Styles.Get(connected ? "ConnectedTileStyle" : "EngineTileStyle"),
         Child = new Path
         {
-            Style = Styles.Get("EngineMarkStyle"),
+            Style = Styles.Get(connected ? "ConnectedMarkStyle" : "EngineMarkStyle"),
             Data = XamlBindingHelper.ConvertValue(typeof(Geometry), engine switch
             {
                 Engine.Fortinet => Fortinet,
