@@ -12,3 +12,6 @@ docs/specs/
 # Casca SwiftUI: o build e os bindings que macos/build.sh gera
 macos/.build/
 macos/Bindings/
+
+# App do Windows: o que windows/build.sh gera
+windows/.build/

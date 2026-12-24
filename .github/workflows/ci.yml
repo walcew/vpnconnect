@@ -70,3 +70,17 @@ jobs:
         run: cargo test --locked -p vpnconnect-helper -- --ignored real_network
         working-directory: rust
         timeout-minutes: 10
+
+  # Em contêiner Linux, como na máquina de quem desenvolve.
+  build-windows:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build the x64 app
+        run: windows/build.sh release x86_64
+
+      - name: Build the ARM64 app
+        run: windows/build.sh release aarch64
