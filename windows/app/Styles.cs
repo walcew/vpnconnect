@@ -14,16 +14,27 @@ static class Styles
         <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
           <!-- O que vai sobre a cor de um estado. No contraste alto essa cor é a do texto, e o pincel do WinUI
-               para o texto invertido é a mesma: sumiria. Com StaticResource aqui, a cor não trocaria com o tema. -->
+               para o texto invertido é a mesma: sumiria. Com StaticResource aqui, a cor não trocaria com o tema.
+               A linha de Down é a cor de destaque; no contraste alto o pincel de destaque do WinUI some no fundo, e a
+               grade, da cor do texto, esconderia a de Up. A área lá sairia opaca, por cima de tudo: fica transparente. -->
           <ResourceDictionary.ThemeDictionaries>
             <ResourceDictionary x:Key="Light">
               <SolidColorBrush x:Key="OnToneBrush" Color="{ThemeResource TextFillColorInverse}"/>
+              <SolidColorBrush x:Key="ChartDownBrush" Color="{ThemeResource SystemAccentColorDark1}"/>
+              <SolidColorBrush x:Key="ChartGridBrush" Color="{ThemeResource DividerStrokeColorDefault}"/>
+              <SolidColorBrush x:Key="ChartAreaBrush" Color="{ThemeResource SystemAccentColorDark1}" Opacity="0.16"/>
             </ResourceDictionary>
             <ResourceDictionary x:Key="Dark">
               <SolidColorBrush x:Key="OnToneBrush" Color="{ThemeResource TextFillColorInverse}"/>
+              <SolidColorBrush x:Key="ChartDownBrush" Color="{ThemeResource SystemAccentColorLight2}"/>
+              <SolidColorBrush x:Key="ChartGridBrush" Color="{ThemeResource DividerStrokeColorDefault}"/>
+              <SolidColorBrush x:Key="ChartAreaBrush" Color="{ThemeResource SystemAccentColorLight2}" Opacity="0.16"/>
             </ResourceDictionary>
             <ResourceDictionary x:Key="HighContrast">
               <SolidColorBrush x:Key="OnToneBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+              <SolidColorBrush x:Key="ChartDownBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+              <SolidColorBrush x:Key="ChartGridBrush" Color="{ThemeResource SystemColorGrayTextColor}"/>
+              <SolidColorBrush x:Key="ChartAreaBrush" Color="Transparent"/>
             </ResourceDictionary>
           </ResourceDictionary.ThemeDictionaries>
           <Style x:Key="PanelStyle" TargetType="Border">
@@ -72,6 +83,38 @@ static class Styles
             <Setter Property="FontSize" Value="20"/>
             <!-- Sem a tarja que o contraste alto põe atrás do texto: esta cor já contrasta com o fundo. -->
             <Setter Property="HighContrastAdjustment" Value="None"/>
+          </Style>
+          <Style x:Key="CardStyle" TargetType="Border">
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}"/>
+            <Setter Property="Padding" Value="16,14"/>
+          </Style>
+          <Style x:Key="CautionStyle" TargetType="Border" BasedOn="{StaticResource CardStyle}">
+            <Setter Property="Background" Value="{ThemeResource SystemFillColorCautionBackgroundBrush}"/>
+            <Setter Property="Padding" Value="16,10,12,10"/>
+          </Style>
+          <Style x:Key="CautionIconStyle" TargetType="FontIcon">
+            <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
+            <Setter Property="FontSize" Value="18"/>
+          </Style>
+          <Style x:Key="ChartGridStyle" TargetType="Rectangle">
+            <Setter Property="Fill" Value="{ThemeResource ChartGridBrush}"/>
+            <Setter Property="Height" Value="1"/>
+          </Style>
+          <Style x:Key="ChartAreaStyle" TargetType="Shape">
+            <Setter Property="Fill" Value="{ThemeResource ChartAreaBrush}"/>
+          </Style>
+          <Style x:Key="DownStrokeStyle" TargetType="Shape">
+            <Setter Property="Stroke" Value="{ThemeResource ChartDownBrush}"/>
+            <Setter Property="StrokeThickness" Value="2"/>
+            <Setter Property="StrokeLineJoin" Value="Round"/>
+          </Style>
+          <Style x:Key="UpStrokeStyle" TargetType="Shape">
+            <Setter Property="Stroke" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <Setter Property="StrokeThickness" Value="1.5"/>
+            <Setter Property="StrokeLineJoin" Value="Round"/>
           </Style>
           <Style x:Key="ToolbarButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
             <Setter Property="Height" Value="32"/>
