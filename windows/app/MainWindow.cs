@@ -72,6 +72,7 @@ sealed partial class MainWindow : Window
             ShowSettings();
         });
         SingleInstance.OnCalled(() => DispatcherQueue.TryEnqueue(Open));
+        Notifications.Register(() => DispatcherQueue.TryEnqueue(Open));
         facade.WindowOpened();
         AppWindow.Closing += (_, e) =>
         {
@@ -137,6 +138,7 @@ sealed partial class MainWindow : Window
     void Leave()
     {
         this.SavePlacement();
+        Notifications.Unregister();
         tray.Remove();
         Application.Current.Exit();
     }
@@ -190,8 +192,7 @@ sealed partial class MainWindow : Window
             _ = Windows.System.Launcher.LaunchUriAsync(address);
     }
 
-    /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a da interface. Os outros avisos chegam
-    /// às telas que ainda não existem.
+    /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a da interface.
     sealed class Observer(
         DispatcherQueue ui, Action<Snapshot> render, Action<Throughput> renderThroughput, Action showWindow,
         Action readLog, ManualResetEventSlim readyToQuit, Action leave) : FacadeObserver
@@ -200,7 +201,7 @@ sealed partial class MainWindow : Window
         public void OnThroughput(Throughput throughput) => ui.TryEnqueue(() => renderThroughput(throughput));
         public void OnOpenUrl(string url) => ui.TryEnqueue(() => OpenUrl(url));
         public void OnShowWindow() => ui.TryEnqueue(() => showWindow());
-        public void OnNotify(string title, string body) { }
+        public void OnNotify(string title, string body) => Notifications.Show(title, body);
         // Atrás do desenho e do teclado, para uma rajada de linhas não os atrasar.
         public void OnLogChanged() => ui.TryEnqueue(DispatcherQueuePriority.Low, () => readLog());
         public void OnReadyToQuit()

@@ -57,7 +57,12 @@
     <CustomAction Id="StopHelperRollback" Property="NetExe" ExeCommand="stop VPNConnectHelper" Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="UninstallHelper" FileKey="helper.exe" ExeCommand="uninstall" Execute="deferred" Impersonate="no" />
     <CustomAction Id="UninstallHelperRollback" FileKey="helper.exe" ExeCommand="install" Execute="rollback" Impersonate="no" Return="ignore" />
+    <!-- As notificações ficam no HKCU de quem abriu o app (ADR 0008). Imediata, para rodar como quem pede a remoção,
+         que só apaga o próprio registro. -->
+    <CustomAction Id="ForgetNotifications" FileKey="app.exe" ExeCommand="--unregister-notifications" Execute="immediate" Return="ignore" />
     <InstallExecuteSequence>
+      <!-- Antes do RemoveFiles, com o executável ainda no disco. -->
+      <Custom Action="ForgetNotifications" Sequence="1401">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <!-- Dentro da transação: se a versão nova falha, a antiga volta. -->
       <RemoveExistingProducts After="InstallInitialize" />
       <!-- O número vai explícito: o wixl põe um After ou Before em lugares diferentes a cada build. Os de remoção vêm

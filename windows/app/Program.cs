@@ -10,8 +10,14 @@ namespace VPNConnect;
 static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        // O MSI, antes de apagar o app (installer.wxs): sem janela e sem chamar o que já estiver aberto.
+        if (args is ["--unregister-notifications"])
+        {
+            Notifications.Forget();
+            return;
+        }
         if (!SingleInstance.Claim(VpnconnectCoreMethods.DataDir()))
             return;
         WinRT.ComWrappersSupport.InitializeComWrappers();

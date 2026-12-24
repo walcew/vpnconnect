@@ -13,6 +13,7 @@ O [ADR 0006](0006-native-swiftui-shell.md) deixou o toolkit do Windows para o AD
 - **As senhas ficam no Windows Credential Manager**, um item por Profile. Os Profiles ficam em `%APPDATA%\VPN Connect` e o estado do Helper em `%ProgramData%\VPN Connect`.
 - **O editor de Profile e Settings são páginas da janela**, o editor com a lista de Profiles travada. O WinUI aceita um diálogo por vez, e o gateway pode pedir um código ou a confiança num certificado com o editor aberto. O diálogo fica para os pedidos de login e as confirmações, com o pedido de login na frente.
 - **Os textos que citam o sistema são escolhidos no `core`**, por sistema: no Windows, "this PC", "Windows Credential Manager", "the notification area" e "administrator permission".
+- **As notificações são as do Windows App SDK** (`AppNotificationManager`), que funciona no app sem pacote, com Native AOT e autocontido: o clique traz a janela do app aberto e abre o app fechado. Por isso a outra opção, o balão do ícone na área de notificação, não foi usada. O Rust diz o texto e a hora, e a casca entrega. Para isso o app grava em HKCU, para cada usuário que o abre, o nome, o ícone e o que o clique executa; na remoção, o MSI apaga o registro de quem a pede.
 - **A distribuição é um MSI por arquitetura** na mesma release do GitHub, com a mesma versão e a mesma tag do macOS. Assinatura Authenticode, winget, Store e atualização automática ficam de fora por enquanto.
 
 ## Considered Options
@@ -27,6 +28,8 @@ O [ADR 0006](0006-native-swiftui-shell.md) deixou o toolkit do Windows para o AD
 - Cada tela passa a ser desenhada duas vezes, em SwiftUI e em WinUI. O comportamento continua escrito e testado uma vez, no Rust.
 - O port implementa para o Windows o que o ADR 0006 listou: a trait `Os` e a observação da rede, o canal do Helper e a regra de quem pode usá-lo, a instalação do Helper, a leitura do DNS e o cofre de senhas. Os sinais do processo, a abertura do navegador e a instalação da skill da CLI também ganham uma versão por sistema.
 - O CI ganha um job no Windows, em x64, que roda `cargo test --workspace`. O ARM64 é validado numa VM. Não há máquina x64 física de teste.
+- Com o app aberto como administrador, o Windows não mostra as notificações.
+- Depois de desinstalar ficam as preferências de notificação que o Windows guarda de qualquer app, os avisos que já estavam na Central de Notificações e, num PC com vários usuários, o registro dos que não pediram a remoção, que aponta para um executável que não existe mais.
 - Sem assinatura Authenticode, o Windows avisa que o instalador é de um fornecedor desconhecido.
 - O `uniffi-bindgen-cs` acompanha uma versão exata do UniFFI: subir o UniFFI passa a depender dele.
 - O código do projeto continua sob a licença MIT. A DLL do Wintun vai sem alteração, sob a licença dos binários prontos dela.
