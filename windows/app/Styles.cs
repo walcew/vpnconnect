@@ -192,6 +192,27 @@ static class Styles
         </ResourceDictionary>
         """).As<ResourceDictionary>();
 
+    /// O vermelho de um botão que apaga, também sob o mouse. São os pincéis que o modelo do botão pede, e por isso vão
+    /// nos recursos dele. No contraste alto e desabilitado, valem os do sistema.
+    public static ResourceDictionary Destructive() => XamlReader.Load("""
+        <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+          <ResourceDictionary.ThemeDictionaries>
+            <ResourceDictionary x:Key="Light">
+              <SolidColorBrush x:Key="ButtonForeground" Color="{ThemeResource SystemFillColorCritical}"/>
+              <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="{ThemeResource SystemFillColorCritical}"/>
+              <SolidColorBrush x:Key="ButtonForegroundPressed" Color="{ThemeResource SystemFillColorCritical}"/>
+            </ResourceDictionary>
+            <ResourceDictionary x:Key="Dark">
+              <SolidColorBrush x:Key="ButtonForeground" Color="{ThemeResource SystemFillColorCritical}"/>
+              <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="{ThemeResource SystemFillColorCritical}"/>
+              <SolidColorBrush x:Key="ButtonForegroundPressed" Color="{ThemeResource SystemFillColorCritical}"/>
+            </ResourceDictionary>
+            <ResourceDictionary x:Key="HighContrast"/>
+          </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+        """).As<ResourceDictionary>();
+
     /// A cor de um estado como fundo de um `Border`. Nunca é o único sinal: vai sempre com o texto do estado.
     public static Style Tone(Tone tone) => Get($"Tone{tone}Style");
 

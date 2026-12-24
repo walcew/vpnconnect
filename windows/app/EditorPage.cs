@@ -26,12 +26,16 @@ sealed partial class EditorPage : Grid
     ProfileDraft draft;
     TrustedCertificate[] saved = [];
     bool busy;
-    /// O campo de onde saiu o Save.
+    /// O do último snapshot.
+    ProfileEditor shown;
+    /// O campo de onde saiu o Save, ou o Delete, se foi uma exclusão.
     Control? savedFrom;
     /// A última recusa mostrada.
     ulong attempt;
     /// O digest que não entrou, até ele mudar.
     string? refusedCertificate;
+    /// Falso numa página aberta para excluir, até algo nela receber o foco.
+    bool focused;
 
     readonly InfoBar notice = new() { Severity = InfoBarSeverity.Informational, IsClosable = false };
     readonly RadioButtons signIns = new() { MaxColumns = 2 };
@@ -57,7 +61,9 @@ sealed partial class EditorPage : Grid
     // Não é um InfoBar: o dele só quebra entre palavras, e o fim de uma lista colada sem espaços ficaria cortado.
     readonly TextBlock error = new() { Style = Styles.Get("BodyTextBlockStyle") };
     readonly ScrollViewer errorArea;
-    readonly Button delete = new() { IsEnabled = false };
+    /// Desabilitado, ainda recebe o foco: o leitor diz o motivo, e o foco não passa a um vizinho, onde um Enter
+    /// salvaria.
+    readonly Button delete = new() { AllowFocusWhenDisabled = true, Resources = Styles.Destructive() };
     readonly TextBlock deleteHint = Caption();
     readonly Button save = new() { Style = Styles.Get("AccentButtonStyle"), MinWidth = 96, AllowFocusWhenDisabled = true };
     readonly Button cancel = new() { MinWidth = 96 };
@@ -70,6 +76,7 @@ sealed partial class EditorPage : Grid
         this.facade = facade;
         Id = editor.Id;
         savedAuthType = editor.SavedAuthType;
+        shown = editor;
         draft = editor.Draft;
         var form = Form();
 
@@ -170,6 +177,7 @@ sealed partial class EditorPage : Grid
             Save();
         };
         cancel.Click += (_, _) => facade.CloseEditor(Id);
+        delete.Click += (_, _) => facade.AskDeleteProfile(Id);
         footer = new Grid
         {
             ColumnSpacing = 8,
@@ -216,8 +224,12 @@ sealed partial class EditorPage : Grid
             perform(new Command.ShowLog());
         };
         KeyboardAccelerators.Add(showLog);
+        GotFocus += (_, _) => focused = true;
         Loaded += (_, _) =>
         {
+            // Aberta para excluir, o foco é da confirmação: num campo daqui, um Enter salvaria.
+            if (editor.DeleteConfirmation is not null)
+                return;
             if (editor.FocusNetworks)
                 Reveal(networks);
             else
@@ -231,8 +243,13 @@ sealed partial class EditorPage : Grid
         notice.Message = editor.Notice ?? "";
         notice.Visibility = editor.Notice is null ? Visibility.Collapsed : Visibility.Visible;
         notice.IsOpen = editor.Notice is not null;
+        shown = editor;
         saved = editor.Certificates;
         RenderCertificates();
+        // Antes de devolver o foco a ele.
+        delete.IsEnabled = editor.Delete?.Enabled ?? false;
+        if (editor.DeleteConfirmation is not null)
+            savedFrom = delete;
 
         // Durante um Save os campos não mudam, e o foco espera no Save: no Cancel, um segundo Enter desistiria.
         if (editor.Busy && !busy)
@@ -261,6 +278,18 @@ sealed partial class EditorPage : Grid
             FrameworkElementAutomationPeer.CreatePeerForElement(error).RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
     }
+
+    /// A vaga de diálogo esvaziou. Se o Rust retirou a confirmação sem fechar uma página aberta para excluir, nada
+    /// nela tem o foco, e o Esc não chegaria aqui. Com a confirmação ainda no snapshot, foi a pessoa que respondeu.
+    public void TakeFocus()
+    {
+        // Atrás da devolução do foco que o diálogo faz ao fechar.
+        if (!focused && shown.DeleteConfirmation is null)
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => name.Focus(FocusState.Programmatic));
+    }
+
+    /// O que perguntar antes de sair, ou `null` se o Save não gravaria nada de novo.
+    public Confirmation? QuitQuestion() => VpnconnectCoreMethods.QuitConfirmation(shown, Typed(), password.Password);
 
     ProfileForm Form() => VpnconnectCoreMethods.ProfileForm(draft.Engine, draft.AuthType, savedAuthType);
 

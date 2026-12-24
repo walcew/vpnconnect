@@ -6,10 +6,6 @@ namespace VPNConnect;
 
 static class Commands
 {
-    /// O comando que abre uma tela que ainda não existe fica desabilitado: a tela que chega sai desta lista.
-    public static bool CanPerform(PanelButton button) => button.Enabled
-        && button.Command is not Command.DeleteProfile;
-
     public static StackPanel IconAndText(string glyph, string text, double spacing) => new()
     {
         Orientation = Orientation.Horizontal,
@@ -48,7 +44,7 @@ sealed partial class CommandButton : Button
         AutomationProperties.SetName(this, button.Label);
         if (glyph is null)
             Style = Styles.Get(button.Prominent ? "AccentButtonStyle" : "DefaultButtonStyle");
-        IsEnabled = Commands.CanPerform(button);
+        IsEnabled = button.Enabled;
         AllowFocusWhenDisabled = KeepsFocus;
     }
 
@@ -76,6 +72,6 @@ sealed partial class CommandMenuItem : MenuFlyoutItem
     {
         shown = button;
         Text = button.Label;
-        IsEnabled = Commands.CanPerform(button);
+        IsEnabled = button.Enabled;
     }
 }

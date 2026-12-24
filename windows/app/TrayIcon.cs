@@ -166,7 +166,7 @@ sealed unsafe partial class TrayIcon
         if (menu.Empty is not null)
             Item(menu.Empty);
         Separator();
-        Item(menu.Disconnect.Label, Commands.CanPerform(menu.Disconnect) ? () => perform(menu.Disconnect.Command) : null);
+        Item(menu.Disconnect.Label, menu.Disconnect.Enabled ? () => perform(menu.Disconnect.Command) : null);
         Separator();
         Item(menu.Open, open);
         SetMenuDefaultItem(popup, (uint)actions.Count, 0);

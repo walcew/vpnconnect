@@ -18,12 +18,20 @@ sealed class DialogSlot
     /// O que está, até o fim da animação de fechar.
     Entry? open;
 
+    /// O último diálogo saiu da tela e nenhum espera a vez.
+    public event Action? Emptied;
+
     /// `host` é o conteúdo da janela.
     public DialogSlot(FrameworkElement host)
     {
         this.host = host;
         // O primeiro snapshot já pode trazer um pedido, antes de a janela ter onde o pôr.
         host.Loaded += (_, _) => ShowNext();
+        host.ActualThemeChanged += (_, _) =>
+        {
+            if (open is not null)
+                open.Dialog.RequestedTheme = host.ActualTheme;
+        };
     }
 
     /// Uma pergunta da janela. Toma o lugar de outra confirmação, mas não abre por cima de um pedido de login.
@@ -67,6 +75,8 @@ sealed class DialogSlot
         var entry = open = wanted;
         entry.Dialog.XamlRoot = host.XamlRoot;
         entry.Dialog.Style = Styles.Get("DefaultContentDialogStyle");
+        // Sem o tema dito, depois de uma passagem pelo contraste alto o fundo dele sai de um tema e os botões de outro.
+        entry.Dialog.RequestedTheme = host.ActualTheme;
         // Volta com a animação de fechar já no fim.
         var answer = await entry.Dialog.ShowAsync();
         open = null;
@@ -74,6 +84,8 @@ sealed class DialogSlot
             wanted = null;
         entry.Answer.SetResult(answer);
         ShowNext();
+        if (open is null && wanted is null)
+            Emptied?.Invoke();
     }
 
     sealed class Entry(ContentDialog dialog, bool login)
