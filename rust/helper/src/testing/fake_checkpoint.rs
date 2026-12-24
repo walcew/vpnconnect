@@ -39,7 +39,8 @@ const SESSION_ID: &str = "5e55-0001";
 /// Chave da sessão que o login entrega (ofuscada) e que o `client_hello` precisa apresentar.
 pub const ACTIVE_KEY: &str = "fake-active-key-7f3a";
 pub const ASSIGNED_IP: Ipv4Addr = Ipv4Addr::new(10, 20, 30, 40);
-pub const DNS: [Ipv4Addr; 2] = [Ipv4Addr::new(10, 1, 0, 53), Ipv4Addr::new(10, 1, 0, 54)];
+/// De documentação, como o `XML_DNS` do gateway falso do Fortinet.
+pub const DNS: [Ipv4Addr; 2] = [Ipv4Addr::new(198, 51, 100, 53), Ipv4Addr::new(198, 51, 100, 54)];
 pub const DNS_SUFFIXES: [&str; 2] = ["corp.example", "lab.example"];
 /// O último intervalo não é um bloco CIDR: vira um /23 e um /24.
 pub const RANGES: [(&str, &str); 3] = [("10.1.0.0", "10.1.255.255"), ("192.168.50.0", "192.168.50.255"), ("172.16.4.0", "172.16.6.255")];

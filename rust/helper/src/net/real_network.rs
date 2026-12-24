@@ -25,9 +25,6 @@ const GATEWAY: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
 /// As Redes pela VPN dos testes, de documentação: nada real passa por elas.
 const NETWORKS: [&str; 2] = ["198.51.100.0/24", "203.0.113.0/24"];
 const INSIDE: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 9);
-/// Os servidores DNS que os dois gateways falsos anunciam. Só eles entram no túnel, e não a rede deles, que pode ser a
-/// da máquina.
-const DNS_ROUTES: [&str; 2] = ["10.1.0.53/32", "10.1.0.54/32"];
 /// O que o DNS da VPN responde a qualquer nome, menos ao `HIDDEN_NAME`.
 const VPN_ANSWER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 77);
 /// Um nome num domínio que os gateways falsos anunciam. O TLD `example` não existe no DNS público.
@@ -318,7 +315,7 @@ macro_rules! session_up_and_down {
         // O cache guarda que o nome não existe: a Sessão precisa esvaziá-lo.
         assert_normal_dns().await;
         let (mut c, _session) = system_session().await;
-        let log = connect(&mut c, $profile, $password, &[NETWORKS, DNS_ROUTES].concat()).await;
+        let log = connect(&mut c, $profile, $password, &NETWORKS).await;
         let up = Snapshot::take();
         let names = async { [resolve(VPN_NAME).await, resolve("corp.example").await, resolve("host").await, resolve(OUTSIDE_NAME).await] };
         let ([inside, domain, short, outside], asked) = with_vpn_dns!(gateway, names);
@@ -399,7 +396,7 @@ async fn full_tunnel_keeps_the_default_route_and_the_way_to_the_gateway() {
         let expected = if name == HIDDEN_NAME { vec![] } else { vec![IpAddr::V4(VPN_ANSWER)] };
         assert_eq!(addresses, expected, "{name}; the VPN was asked for {asked:?}");
     }
-    assert_eq!(up.adapter_dns, ("10.1.0.53,10.1.0.54".into(), "corp.example,lab.example".into()));
+    assert_eq!(up.adapter_dns, ("198.51.100.53,198.51.100.54".into(), "corp.example,lab.example".into()));
     assert_normal_dns().await;
     up.assert_applied(fake_gateway::ASSIGNED_IP, &FULL_TUNNEL);
     assert_eq!(up.default, before);
@@ -472,7 +469,7 @@ async fn full_tunnel_uses_the_vpn_dns_with_the_dns_rules_of_a_group_policy() {
     assert!(!log.iter().any(|l| l.contains("DNS setup failed")), "{log:?}");
     assert_eq!(found, [(); 3].map(|()| vec![IpAddr::V4(VPN_ANSWER)]), "the VPN was asked for {asked:?}");
     assert_eq!(rules, [] as [String; 0]);
-    assert_eq!(adapter, ("10.1.0.53,10.1.0.54".into(), "corp.example,lab.example".into()));
+    assert_eq!(adapter, ("198.51.100.53,198.51.100.54".into(), "corp.example,lab.example".into()));
     assert_normal_dns().await;
 }
 
@@ -484,7 +481,7 @@ async fn every_dns_domain_of_a_long_list_goes_to_the_vpn() {
     let mut profile = gw.profile();
     profile["dns_match_domains"] = json!((0..60).map(|i| format!("d{i}.example")).collect::<Vec<_>>());
     let (mut c, _session) = system_session().await;
-    connect(&mut c, profile, PASSWORD, &DNS_ROUTES).await;
+    connect(&mut c, profile, PASSWORD, &NETWORKS).await;
     let (found, asked) = with_vpn_dns!(&gw, async { [resolve("host.d0.example").await, resolve("host.d59.example").await] });
     disconnect(&mut c).await;
     assert_clean();
