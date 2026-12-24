@@ -503,7 +503,7 @@ impl Session {
     /// A resposta ao pedido `id`. Uma tentativa que espera o fim anda aqui, mesmo que um evento já
     /// tenha esquecido o pedido.
     #[must_use]
-    pub fn on_answer(&mut self, id: u64, result: Result<(), String>) -> Option<Step> {
+    pub fn on_answer(&mut self, id: u64, result: Result<bool, String>) -> Option<Step> {
         if result.is_err() {
             self.own.take_if(|own| own.request == id);
         }
@@ -513,14 +513,15 @@ impl Session {
         self.advance()
     }
 
-    fn answered(&mut self, p: Pending, result: Result<(), String>) {
+    fn answered(&mut self, p: Pending, result: Result<bool, String>) {
         match (p.kind, result) {
             // O estado da tentativa vem por evento: até lá, segue conectando.
-            (RequestKind::Connect { .. }, Ok(())) => self.pending = Some(Pending { kind: RequestKind::Connect { accepted: true }, ..p }),
+            (RequestKind::Connect { .. }, Ok(_)) => self.pending = Some(Pending { kind: RequestKind::Connect { accepted: true }, ..p }),
             (RequestKind::Connect { .. }, Err(reason)) => self.end = Some(EndReason::failed(p.profile_id, reason)),
-            // O Helper já disse, no pedido, que acabou; o evento pode chegar um pouco depois.
-            (RequestKind::Disconnect, Ok(())) => {
-                if self.helper.profile_id() == Some(&p.profile_id) {
+            // O Helper já disse, no pedido, que acabou; os eventos podem chegar um pouco depois, até todos os da
+            // Sessão que o pedido encerrou.
+            (RequestKind::Disconnect, Ok(ended)) => {
+                if ended || self.helper.profile_id() == Some(&p.profile_id) {
                     self.helper = ConnectionState::Disconnected;
                     self.leftover = Some(p.profile_id);
                 }

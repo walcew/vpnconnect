@@ -170,6 +170,14 @@ impl Shell {
         panic!("never got to {what}; showing {:#?}", self.shown.borrow());
     }
 
+    /// Espera a fachada tratar o que o canal de eventos já recebeu: uma linha de log mandada depois.
+    fn caught_up(&self, helper: &FakeHelper) {
+        helper.broadcast(event(json!({"event": "log", "line": "caught up"})));
+        self.log_changed();
+        // Só quem leu o log é avisado de novo.
+        self.facade.log_since(0);
+    }
+
     /// Espera o título do painel.
     fn until_title(&self, title: &str) -> Snapshot {
         self.until(title, |s| header(s).title == title)
@@ -1008,9 +1016,49 @@ fn a_cancel_racing_the_connect_never_leaves_a_login_behind() {
         shell.facade.perform(Command::Disconnect);
         shell.until_title("Connecting…");
         shell.until_title("Not connected");
+        // O Connect seguinte só vem com o canal em dia, como o clique de uma pessoa: um estado do login anterior que
+        // chegasse depois dele seria tomado como deste.
+        shell.caught_up(&helper);
     }
     let sent: Vec<_> = helper.commands().into_iter().filter(|c| c != "status").collect();
     assert!(sent.chunks(2).all(|pair| pair == ["connect", "disconnect"]), "{sent:?}");
+}
+
+/// O canal de eventos e os pedidos ao Helper são conexões diferentes: o fim de um login pode ser respondido antes de
+/// o canal entregar os estados dele, que atrasados não o trazem de volta.
+#[test]
+fn the_late_states_of_a_cancelled_login_do_not_bring_it_back() {
+    let dir = home(&[browser("alpha")]);
+    // O canal só recebe o que o teste manda; o `status` dos pedidos diz o estado de verdade.
+    let real = Mutex::new(idle());
+    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), move |r| {
+        let mut real = real.lock().unwrap();
+        match r["cmd"].as_str() {
+            Some("connect") => {
+                *real = connecting("alpha");
+                vec![response(json!({}))]
+            }
+            Some("disconnect") => {
+                *real = idle();
+                vec![vpnconnect_fake_helper::state(idle()), response(json!({}))]
+            }
+            _ => vec![response(real.clone())],
+        }
+    });
+    let shell = Shell::open_in(dir);
+    shell.next();
+    wait_for_requests(&helper, "status", 1);
+    shell.facade.perform(Command::Connect { profile_id: "alpha".into() });
+    wait_for_requests(&helper, "connect", 1);
+    shell.facade.perform(Command::Disconnect);
+    shell.until_title("Not connected");
+
+    helper.emit_to_watcher(connecting("alpha"));
+    helper.emit_to_watcher(idle());
+    shell.caught_up(&helper);
+
+    let titles: Vec<_> = shell.snapshots.try_iter().map(|s| header(&s).title.clone()).collect();
+    assert!(titles.iter().all(|title| title == "Not connected"), "{titles:?}");
 }
 
 #[test]
@@ -1556,14 +1604,20 @@ fn a_disconnect_that_finds_the_session_of_another_profile_leaves_it_alone() {
     let held = std::sync::Mutex::new(held);
     let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let armed = hold.clone();
+    let (answering, answered) = mpsc::channel();
     let helper = FakeHelper::start(&dir.join("helper.sock"), connected("alpha"), move |r| {
-        if r["cmd"] == "status" && armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            let _ = held.lock().unwrap().recv();
+        if r["cmd"] == "status" {
+            if armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let _ = held.lock().unwrap().recv();
+            }
+            let _ = answering.send(());
         }
         vec![current_state()]
     });
     let shell = Shell::open_in(dir);
     shell.until_title("Connected");
+    // O "Connected" sai do evento, antes de o `status` do canal ser respondido: armado agora, seria ele o retido.
+    answered.recv_timeout(Duration::from_secs(5)).expect("the event channel did not ask for the status");
     hold.store(true, std::sync::atomic::Ordering::SeqCst);
     shell.press("Disconnect");
     wait_for_requests(&helper, "status", 2);

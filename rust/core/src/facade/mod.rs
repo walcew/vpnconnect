@@ -107,7 +107,7 @@ enum Action {
     /// As credenciais de uma tentativa, lidas para o pedido `id`.
     Prepared { id: u64, result: Result<Credentials, String> },
     /// O fim do pedido `id` ao Helper.
-    Answer { id: u64, result: Result<(), String> },
+    Answer { id: u64, result: Result<bool, String> },
     /// O estado que o Helper informou à pergunta feita para a tentativa do pedido `id`.
     Status { id: u64, state: ConnectionState, cert_digest: Option<String>, cause: Option<Cause> },
     /// Venceu o prazo da dica do push `id`.
