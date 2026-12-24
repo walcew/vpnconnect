@@ -67,7 +67,7 @@ fn linked_agents(home: &Path) -> [(&'static str, PathBuf, PathBuf); 4] {
 fn link(canonical: &Path, dest: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dest.parent().unwrap_or(dest))?;
     if dest.is_symlink() {
-        std::fs::remove_file(dest)?;
+        system::unlink(dest)?;
     }
     if dest.exists() {
         return write_skill(dest);

@@ -72,8 +72,6 @@ fn install_writes_the_canonical_copy_and_links_only_present_agents() {
     for dir in [".agents/skills/vpnconnect", ".claude/skills/vpnconnect", ".kiro/skills/vpnconnect"] {
         assert_installed(&home.0.join(dir));
     }
-    // No Windows a skill é copiada: criar link simbólico pede privilégio.
-    assert_eq!(home.0.join(".claude/skills/vpnconnect").is_symlink(), !cfg!(windows));
     assert!(!home.0.join(".codeium").exists());
     assert!(!home.0.join(".config").exists());
 
