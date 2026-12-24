@@ -6,7 +6,7 @@ Cliente macOS, com o port para Windows em andamento, para VPNs FortiGate SSL-VPN
 
 - `macos/`: a casca SwiftUI ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)), um pacote SwiftPM, e o `build.sh`, que monta o app. O ícone é o `AppIcon.icon`, em camadas; `Assets.car` e `AppIcon.icns` são ele compilado. Para compilá-lo de novo, veja "Testes e build".
 - `rust/`: o workspace. `core` tem o estado e os textos da GUI, a CLI e a ponte UniFFI; `helper`, o Helper com os dois Engines; `fake-helper`, o Helper falso dos testes.
-- `windows/`: o que é do Windows fora do Rust. Hoje, o `vm.sh` e o `vm/`, a VM de validação.
+- `windows/`: o que é do Windows fora do Rust. `app/` é a casca WinUI 3 em C# ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)); `build.sh` a monta, com o que roda no contêiner em `container/`; `vm.sh` e `vm/` são a VM de validação.
 - Regra nova vai para o `rust/core`, para servir à CLI e à casca.
 
 ## Portabilidade
@@ -28,6 +28,16 @@ Hoje só o macOS é entregue. O port para o Windows ([ADR 0008](docs/adr/0008-wi
 - **Teclado e VoiceOver alcançam tudo.** Botão só com ícone leva rótulo de acessibilidade.
 - **Movimento curto e com propósito**, respeitando a opção Reduzir Movimento do sistema.
 - **Teste a tela com dados extremos**: nome longo, nenhum Profile, muitos Profiles, erro comprido do gateway.
+
+## Padrão da casca WinUI
+
+A casca não decide e controle do sistema vem primeiro, como na do macOS. O que é próprio dela:
+
+- **Sem arquivo `.xaml`.** O compilador de XAML só roda no Windows, e o app é montado em Linux. As telas são C#.
+- **Cor só por estilo.** Um pincel buscado em C# não acompanha a troca de tema. A cor entra num estilo do `Styles.cs`, com `{ThemeResource}`, que troca sozinho entre claro, escuro e contraste alto. O texto de lá é lido na execução, sem o compilador.
+- **`As<T>()` no lugar do cast** para o que uma API do WinRT devolve com um tipo mais geral (`Resources[…]`, `AppWindow.Presenter`): no Native AOT, o cast lança `InvalidCastException` e o `is` pode dar falso. Classe que herda de uma do WinUI é `partial`.
+- **O snapshot chega pela fila da thread da interface** (`DispatcherQueue`), e só redesenha o que mudou, para a lista não perder o foco nem a rolagem. Uma exceção ali, ou no `OnLaunched`, derruba o app com `0xc000027b`, sem a mensagem.
+- **Recurso novo é arquivo ao lado do executável**, aberto por caminho. Sem o MakePri, que só roda no Windows, `ms-appx` não funciona.
 
 ## Skills de agente
 
@@ -54,7 +64,9 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 - Wintun: `windows/wintun.sh aarch64|x86_64 <pasta>` baixa a `wintun.dll` oficial, na versão e no SHA-256 fixados nele. O Helper do Windows só a carrega da pasta do próprio executável: para o do cargo e para os testes, ela fica em `rust/target/debug`.
 - Rede real no Windows: `cargo test -p vpnconnect-helper -- --ignored real_network`, como administrador e com a `wintun.dll` em `rust/target/debug`. Os testes criam o adaptador e mexem nas rotas da máquina, um por vez, e desfazem tudo. Rodam na VM, pelo `ssh`, e no CI.
 - App: `macos/build.sh debug` gera os bindings e monta `macos/.build/app/debug/VPN Connect.app`. O `release` monta também o DMG e o `.app.tar.gz`, com o mesmo script que a release usa. O segundo argumento é a arquitetura (`aarch64` ou `x86_64`).
-- Para abrir o app com Profiles fictícios, crie-os com a CLI do bundle de debug e rode o `Contents/MacOS/vpnconnect` dele com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ele abre os seus Profiles.
+- App do Windows: `windows/build.sh debug` monta em contêiner Linux a pasta `windows/.build/app/debug/<arquitetura>`, com o `VPN Connect.exe` e tudo o que ele pede. O segundo argumento é a arquitetura, como no do macOS; as duas saem do mesmo contêiner. Pede um docker com uns 6 GB de memória. O SDK do Windows, os crates e o NuGet ficam em `~/.cache/vpnconnect-windows`.
+- A versão do `uniffi-bindgen-cs`, no `windows/container/Dockerfile`, acompanha a do UniFFI no `rust/core/Cargo.toml`: as duas mudam juntas.
+- Para abrir o app com Profiles fictícios, crie-os com a CLI do bundle de debug e rode o `Contents/MacOS/vpnconnect` dele com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ele abre os seus Profiles. No Windows, a mesma variável vale para o `VPN Connect.exe` de debug, aberto na VM.
 - O `build.sh` assina o Helper antes de compilar o `core` e lhe passa o SHA-256 dele em `VPNCONNECT_HELPER_SHA256`; o instalador só aceita esse Helper ([ADR 0002](docs/adr/0002-own-engine-replaces-openfortivpn.md)). Um executável feito só pelo cargo não tem o hash e não instala o Helper.
 - A versão do app, do Helper e da CLI sai do `rust/Cargo.toml`. A tag da release é `v` mais ela, e o workflow recusa outra.
 - Ícone: o `macos/AppIcon.icon` é um documento do Icon Composer. O fundo fica no `icon.json` e o escudo em `Assets/`, cada um na versão clara e na escura; o sistema troca entre elas e tira delas o ícone transparente e o tingido. Compilar o ícone é o único passo que pede o Xcode (26 ou mais novo). Por isso o resultado é versionado e o `build.sh` só o copia. Depois de mudar o ícone, compile-o a partir da raiz:
@@ -67,6 +79,8 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
     --errors --warnings
   cp "$out/Assets.car" "$out/AppIcon.icns" macos/
   ```
+
+  O ícone do Windows é o `windows/app/AppIcon.svg`, com o mesmo escudo; o `windows/build.sh` faz o `.ico` a cada build. Se o fundo mudar no `icon.json`, mude-o lá também.
 
   Confira cada aparência antes do commit. O `ictool`, em `Contents/Executables` do Icon Composer que vem no Xcode, desenha uma por vez (`--rendition Default`, `Dark`, `ClearLight`, `ClearDark`, `TintedLight` ou `TintedDark`).
 
