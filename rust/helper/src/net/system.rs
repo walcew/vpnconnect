@@ -327,7 +327,7 @@ pub fn write_dns_config(servers: &[String], suffixes: &[String], global: bool) -
         return Err("No DNS servers provided".to_string());
     }
     for server in servers {
-        if !validation::is_valid_ipv4(server) {
+        if !is_valid_ipv4(server) {
             return Err(format!("Invalid DNS server IP: {}", server));
         }
     }
@@ -396,10 +396,33 @@ pub fn private_file(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
+/// Validate that a string is a valid IPv4 address.
+fn is_valid_ipv4(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{save_state, Applied};
     use super::*;
+
+    #[test]
+    fn test_valid_ipv4() {
+        assert!(is_valid_ipv4("10.0.0.1"));
+        assert!(is_valid_ipv4("192.168.1.1"));
+        assert!(is_valid_ipv4("0.0.0.0"));
+        assert!(is_valid_ipv4("255.255.255.255"));
+    }
+
+    #[test]
+    fn test_invalid_ipv4() {
+        assert!(!is_valid_ipv4("256.0.0.1"));
+        assert!(!is_valid_ipv4("10.0.0"));
+        assert!(!is_valid_ipv4("10.0.0.1.2"));
+        assert!(!is_valid_ipv4("abc.def.ghi.jkl"));
+        assert!(!is_valid_ipv4(""));
+    }
 
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

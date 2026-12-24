@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose, SanType};
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose, SanType};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_rustls::rustls::crypto::ring;
@@ -38,6 +38,8 @@ impl TlsServer {
         let (der, key_pair, ca) = if options.ca_signed {
             let ca_key = KeyPair::generate().unwrap();
             let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+            // Com o nome padrão, o mesmo do certificado, este pareceria autoassinado, e o Windows recusaria a assinatura.
+            ca_params.distinguished_name.push(DnType::CommonName, "Test CA");
             ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
             ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
             let ca_cert = ca_params.self_signed(&ca_key).unwrap();

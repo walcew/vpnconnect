@@ -13,6 +13,7 @@ use crate::net::{self, SystemOs};
 use crate::protocol::{Frame, FrameKind, Request, Response, PROTOCOL_VERSION};
 use crate::session::{Event, Session};
 
+#[cfg_attr(windows, path = "server/windows.rs")]
 pub mod system;
 
 use system::Peer;

@@ -70,6 +70,12 @@ impl Connection for UnixStream {
     }
 }
 
+/// Um endereço livre para o teste `name`.
+#[cfg(test)]
+pub fn temp_address(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("{name}.sock"))
+}
+
 /// O lado do cliente, para os testes do servidor.
 #[cfg(test)]
 pub async fn connect(path: &Path) -> io::Result<UnixStream> {
