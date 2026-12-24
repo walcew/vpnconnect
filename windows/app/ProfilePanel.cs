@@ -40,6 +40,11 @@ sealed partial class ProfilePanel : Grid
         // O botão mostra o atalho no tooltip, e sem poder ser clicado o atalho também não vale.
         showLog.KeyboardAccelerators.Add(new KeyboardAccelerator { Key = VirtualKey.L, Modifiers = VirtualKeyModifiers.Control });
         delete = new CommandMenuItem(perform);
+        // Vale com o menu fechado, e não com o comando desabilitado, como com o editor ou um pedido no ar. Com Settings
+        // no lugar do painel nenhum Profile está marcado, e o acelerador de um painel escondido ainda dispara.
+        var deleteKey = new KeyboardAccelerator { Key = VirtualKey.Delete };
+        deleteKey.Invoked += (_, e) => e.Handled = Visibility == Visibility.Collapsed;
+        delete.KeyboardAccelerators.Add(deleteKey);
         var texts = VpnconnectCoreMethods.AppMenuTexts();
         var help = new MenuFlyoutItem { Text = texts.Help };
         help.Click += (_, _) => MainWindow.OpenUrl(texts.HelpUrl);

@@ -14,6 +14,7 @@ sealed partial class MainWindow : Window
     readonly ProfilePanel panel;
     readonly Facade facade;
     readonly LoginDialogs logins;
+    readonly Confirmations confirmations;
     /// O painel ou, com um editor aberto, a página dele.
     readonly Grid pages = new();
     EditorPage? editor;
@@ -61,7 +62,9 @@ sealed partial class MainWindow : Window
         facade = new Facade(new Observer(
             DispatcherQueue, Render, panel.RenderThroughput, Open, () => log?.Read(), readyToQuit, Leave));
         var slot = new DialogSlot(root);
+        slot.Emptied += () => editor?.TakeFocus();
         logins = new LoginDialogs(slot, facade);
+        confirmations = new Confirmations(slot, facade);
         SetUpSettings(slot);
         tray = new TrayIcon(Open, facade.Reload, Quit, EndSession, Perform, () =>
         {
@@ -105,9 +108,19 @@ sealed partial class MainWindow : Window
         this.ShowInFront();
     }
 
-    /// O Rust encerra a Sessão e diz quando sair. Se ele parou, ninguém vai dizer.
-    void Quit()
+    /// O Quit, do menu da área de notificação. Com algo no editor que o Save gravaria, pergunta antes. Com um
+    /// pedido de login na vaga, a pergunta não abre e o app fica, com o pedido à vista: respondido ou cancelado ele,
+    /// o Quit pergunta. O fim da sessão do Windows não passa por aqui.
+    ///
+    /// Depois, o Rust encerra a Sessão e diz quando sair. Se ele parou, ninguém vai dizer.
+    async void Quit()
     {
+        if (editor?.QuitQuestion() is { } question)
+        {
+            Open();
+            if (!await confirmations.MayQuit(question))
+                return;
+        }
         if (!facade.Quit())
             Leave();
     }
@@ -146,6 +159,7 @@ sealed partial class MainWindow : Window
         RenderEditor(snapshot.Editor);
         RenderSettings(snapshot.Settings);
         logins.Render(snapshot);
+        confirmations.Render(snapshot.Editor);
         tray.Render(snapshot.Menu);
     }
 
