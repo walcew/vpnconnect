@@ -1,13 +1,7 @@
-using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 using uniffi.vpnconnect_core;
-using Windows.Graphics;
-using WinRT;
 
 namespace VPNConnect;
 
@@ -20,22 +14,11 @@ sealed partial class MainWindow : Window
     readonly ProfilePanel panel;
     readonly Facade facade;
     readonly LoginDialogs logins;
+    LogWindow? log;
 
     public MainWindow()
     {
-        Title = "VPN Connect";
-        var icon = Path.Combine(AppContext.BaseDirectory, "AppIcon.ico");
-        AppWindow.SetIcon(icon);
-        var titleBar = new TitleBar
-        {
-            Title = Title,
-            IconSource = new ImageIconSource { ImageSource = new BitmapImage(new Uri(icon)) },
-        };
-        ExtendsContentIntoTitleBar = true;
-        SetTitleBar(titleBar);
-        // Sem isto, os botões da janela ficam na cor do tema em que ela abriu.
-        AppWindow.TitleBar.PreferredTheme = TitleBarTheme.UseDefaultAppMode;
-        SystemBackdrop = new MicaBackdrop();
+        var titleBar = this.DressUp("VPN Connect");
 
         sidebar = new Sidebar(id => facade!.SelectProfile(id), Perform);
         panel = new ProfilePanel(Perform);
@@ -53,17 +36,15 @@ sealed partial class MainWindow : Window
         root.Children.Add(layer);
         Content = root;
 
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
-        var (width, height) = (Math.Min(Pixels(1040), area.Width), Math.Min(Pixels(760), area.Height));
-        AppWindow.MoveAndResize(new RectInt32(
-            area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
-        SetMinimumSize();
-        // A escala muda quando a janela vai para outra tela.
-        root.Loaded += (_, _) => root.XamlRoot.Changed += (_, _) => SetMinimumSize();
+        this.Place(this, 1040, 760);
+        this.KeepMinimumSize(root, 720, 480);
 
-        facade = new Facade(new Observer(DispatcherQueue, Render, panel.RenderThroughput, ShowInFront));
+        facade = new Facade(new Observer(
+            DispatcherQueue, Render, panel.RenderThroughput, this.ShowInFront, () => log?.Read()));
         logins = new LoginDialogs(new DialogSlot(root), facade);
         facade.WindowOpened();
+        // O X ainda encerra o app, e a janela de Log aberta o deixaria no ar.
+        Closed += (_, _) => log?.Close();
         // A CLI também grava Profiles: relê quando a janela volta a ficar ativa.
         Activated += (_, e) =>
         {
@@ -72,22 +53,31 @@ sealed partial class MainWindow : Window
         };
     }
 
-    void Perform(Command command) => facade.Perform(command);
+    void Perform(Command command)
+    {
+        // A janela de Log é da casca: o Rust só diz quando o comando dela vale.
+        if (command is Command.ShowLog)
+            ShowLog();
+        else
+            facade.Perform(command);
+    }
+
+    /// Uma só: pedir de novo a traz para a frente.
+    void ShowLog()
+    {
+        if (log is null)
+        {
+            log = new LogWindow(facade, this);
+            log.Closed += (_, _) => log = null;
+        }
+        log.ShowInFront();
+    }
 
     void Render(Snapshot snapshot)
     {
         sidebar.Render(snapshot);
         panel.Render(snapshot);
         logins.Render(snapshot);
-    }
-
-    /// Também minimizada. Com a pessoa em outro app, o Windows pode só piscar o botão na barra de tarefas.
-    void ShowInFront()
-    {
-        var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
-        if (presenter.State == OverlappedPresenterState.Minimized)
-            presenter.Restore();
-        Activate();
     }
 
     /// O navegador padrão. Se ele não abrir, fica o Open Browser Again.
@@ -97,29 +87,19 @@ sealed partial class MainWindow : Window
             _ = Windows.System.Launcher.LaunchUriAsync(address);
     }
 
-    void SetMinimumSize()
-    {
-        var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
-        presenter.PreferredMinimumWidth = Pixels(720);
-        presenter.PreferredMinimumHeight = Pixels(480);
-    }
-
-    /// O `AppWindow` mede em pixels físicos.
-    int Pixels(int size) => (int)(size * GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96);
-
-    [LibraryImport("user32.dll")]
-    private static partial uint GetDpiForWindow(nint window);
-
     /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a da interface. Os outros avisos chegam
     /// às telas que ainda não existem.
-    sealed class Observer(DispatcherQueue ui, Action<Snapshot> render, Action<Throughput> renderThroughput, Action showWindow) : FacadeObserver
+    sealed class Observer(
+        DispatcherQueue ui, Action<Snapshot> render, Action<Throughput> renderThroughput, Action showWindow,
+        Action readLog) : FacadeObserver
     {
         public void OnSnapshot(Snapshot snapshot) => ui.TryEnqueue(() => render(snapshot));
         public void OnThroughput(Throughput throughput) => ui.TryEnqueue(() => renderThroughput(throughput));
         public void OnOpenUrl(string url) => ui.TryEnqueue(() => OpenUrl(url));
         public void OnShowWindow() => ui.TryEnqueue(() => showWindow());
         public void OnNotify(string title, string body) { }
-        public void OnLogChanged() { }
+        // Atrás do desenho e do teclado, para uma rajada de linhas não os atrasar.
+        public void OnLogChanged() => ui.TryEnqueue(DispatcherQueuePriority.Low, () => readLog());
         public void OnReadyToQuit() { }
     }
 }

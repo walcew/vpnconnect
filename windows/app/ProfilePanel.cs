@@ -3,7 +3,9 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using uniffi.vpnconnect_core;
+using Windows.System;
 using Panel = uniffi.vpnconnect_core.Panel;
 
 namespace VPNConnect;
@@ -35,6 +37,8 @@ sealed partial class ProfilePanel : Grid
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
         edit = new CommandButton(perform, "\uE70F") { Style = Styles.Get("ToolbarButtonStyle") };
         showLog = new CommandButton(perform, "\uE8E4") { Style = Styles.Get("ToolbarButtonStyle") };
+        // O botão mostra o atalho no tooltip, e sem poder ser clicado o atalho também não vale.
+        showLog.KeyboardAccelerators.Add(new KeyboardAccelerator { Key = VirtualKey.L, Modifiers = VirtualKeyModifiers.Control });
         delete = new CommandMenuItem(perform);
         var texts = VpnconnectCoreMethods.AppMenuTexts();
         var help = new MenuFlyoutItem { Text = texts.Help };
