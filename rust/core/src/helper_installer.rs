@@ -4,7 +4,8 @@
 use std::fmt;
 use std::path::Path;
 
-use crate::{helper_client, paths};
+use crate::helper_client::{self, HelperError};
+use crate::paths;
 
 #[cfg_attr(windows, path = "helper_installer/windows.rs")]
 mod system;
@@ -12,7 +13,7 @@ mod system;
 /// No modo de teste, "instalado" é este arquivo do diretório de teste.
 const FAKE_INSTALLED: &str = "helper-installed";
 /// Se existir, diz como o instalador falso responde: "cancel" é a recusa do diálogo, outro texto é o
-/// erro, vazio é sucesso.
+/// erro, vazio é sucesso. "denied" é a elevação que o Windows recusou.
 #[cfg(debug_assertions)]
 const FAKE_ANSWER: &str = "helper-answer";
 
@@ -20,6 +21,7 @@ const FAKE_ANSWER: &str = "helper-answer";
 pub struct HelperStatus {
     pub installed: bool,
     pub running: bool,
+    /// `None` com `running` é um Helper no ar que recusa este usuário.
     pub version: Option<String>,
     pub needs_update: bool,
 }
@@ -33,6 +35,7 @@ pub fn check_status() -> HelperStatus {
 
     let (running, version) = match helper_client::version(&helper_client::socket_path()) {
         Ok(v) => (true, Some(v)),
+        Err(HelperError::Unauthorized) => (true, None),
         Err(_) => (false, None),
     };
 
@@ -56,6 +59,8 @@ pub(crate) fn needs_update(installed_version: Option<&str>, expected_version: &s
 #[derive(Debug)]
 pub enum AdminError {
     Cancelled(String),
+    /// O Windows não deu a permissão de administrador: a pessoa a recusou, ou não há quem a responda.
+    ElevationDenied(String),
     Failed(String),
     /// Trocar o Helper derrubaria a Sessão ou o login que ele tem.
     SessionActive,
@@ -64,7 +69,7 @@ pub enum AdminError {
 impl fmt::Display for AdminError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Cancelled(m) | Self::Failed(m) => f.write_str(m),
+            Self::Cancelled(m) | Self::ElevationDenied(m) | Self::Failed(m) => f.write_str(m),
             Self::SessionActive => f.write_str("A session is active: disconnect before changing the Helper."),
         }
     }
@@ -95,12 +100,14 @@ impl Installer {
 
 #[cfg(debug_assertions)]
 fn fake_step(home: &Path, install: bool) -> Result<(), AdminError> {
+    refuse_in_session(&helper_client::socket_path())?;
     match std::fs::read_to_string(home.join(FAKE_ANSWER)).unwrap_or_default().trim() {
         "" => {}
         "cancel" => {
             let what = if install { "Installation" } else { "Uninstall" };
             return Err(AdminError::Cancelled(format!("{what} cancelled by user")));
         }
+        "denied" => return Err(AdminError::ElevationDenied("Administrator permission was refused".into())),
         reason => return Err(AdminError::Failed(reason.to_string())),
     }
     let marker = home.join(FAKE_INSTALLED);
@@ -108,8 +115,8 @@ fn fake_step(home: &Path, install: bool) -> Result<(), AdminError> {
     done.map_err(|e| AdminError::Failed(e.to_string()))
 }
 
-/// A segunda trava do modo de teste: nem quem chama o do sistema direto (a CLI) alcança o
-/// instalador do sistema, que mexeria no Helper de verdade.
+/// A segunda trava do modo de teste: nem quem chama o do sistema direto alcança o instalador do sistema, que
+/// mexeria no Helper de verdade.
 fn refuse_test_home() -> Result<(), AdminError> {
     match paths::test_home() {
         Some(_) => Err(AdminError::Failed("The Helper can't be installed or removed in test mode".into())),
@@ -118,7 +125,7 @@ fn refuse_test_home() -> Result<(), AdminError> {
 }
 
 /// A trava de Sessão de `install` e `uninstall`. Sem resposta do Helper não há o que conferir, e trocá-lo
-/// pode ser a única saída.
+/// pode ser a única saída. A um Helper que recusa este usuário, no Windows quem pergunta é o instalador, elevado.
 // shortcut: a CLI ainda pode conectar com o diálogo de senha aberto, e a troca derruba essa Sessão; fechar isso exige o Helper recusar o `connect` durante a troca.
 pub fn refuse_in_session(socket: &Path) -> Result<(), AdminError> {
     match helper_client::status_frame(socket) {
@@ -128,7 +135,7 @@ pub fn refuse_in_session(socket: &Path) -> Result<(), AdminError> {
 }
 
 /// Instala o Helper que vem com o app, com um pedido de administrador, e confere se ele responde.
-/// GUI e CLI chamam igual.
+/// GUI e CLI chamam igual, por [`Installer::current`].
 pub fn install() -> Result<(), AdminError> {
     refuse_in_session(&helper_client::socket_path())?;
     refuse_test_home()?;
@@ -143,6 +150,8 @@ pub fn install() -> Result<(), AdminError> {
             log::info!("Helper daemon installed and running (v{})", version);
             Ok(())
         }
+        // Um Helper que recusa este usuário está no ar.
+        Err(HelperError::Unauthorized) => Ok(()),
         Err(e) => Err(AdminError::Failed(format!(
             "Helper installed but not responding: {}. Check {}",
             e,

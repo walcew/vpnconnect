@@ -4,10 +4,13 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::Stream;
+use super::{HelperError, Stream};
 
 /// Socket do Helper; par de `SOCKET_PATH` em helper/src/server/system.rs.
 pub const SOCKET_PATH: &str = "/var/run/vpnconnect-helper.sock";
+
+/// Quem o Helper atende, para a mensagem da recusa.
+pub const WHO_CAN_USE: &str = "only root and the user logged in at the console can use it";
 
 /// Onde o Helper escuta; no diretório de teste, o `helper.sock` de lá.
 pub fn address(test_home: Option<PathBuf>) -> PathBuf {
@@ -15,12 +18,12 @@ pub fn address(test_home: Option<PathBuf>) -> PathBuf {
 }
 
 /// Conecta ao Helper; cada escrita espera até `write_timeout`.
-pub fn open(path: &Path, write_timeout: Duration) -> Result<Box<dyn Stream>, String> {
+pub fn open(path: &Path, write_timeout: Duration) -> Result<Box<dyn Stream>, HelperError> {
     let stream = UnixStream::connect(path)
-        .map_err(|e| format!("Failed to connect to helper socket: {}", e))?;
+        .map_err(|e| HelperError::Unavailable(format!("Failed to connect to helper socket: {}", e)))?;
     stream
         .set_write_timeout(Some(write_timeout))
-        .map_err(|e| format!("Failed to set timeout: {}", e))?;
+        .map_err(|e| HelperError::Unavailable(format!("Failed to set timeout: {}", e)))?;
     Ok(Box::new(stream))
 }
 

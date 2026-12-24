@@ -46,9 +46,9 @@ pub struct FakeOs {
 static STATE_FILE_SEQ: AtomicU32 = AtomicU32::new(0);
 
 impl Default for FakeOs {
-    /// Arquivo de estado próprio no diretório temporário, para os testes não se cruzarem.
+    /// Arquivo de estado num diretório próprio, para os testes não se cruzarem: o Helper restringe quem o abre.
     fn default() -> Self {
-        let name = format!("ovg-state-{}-{}.json", std::process::id(), STATE_FILE_SEQ.fetch_add(1, Ordering::Relaxed));
+        let name = format!("ovg-state-{}-{}", std::process::id(), STATE_FILE_SEQ.fetch_add(1, Ordering::Relaxed));
         Self {
             calls: Mutex::default(),
             packets: Mutex::default(),
@@ -56,7 +56,7 @@ impl Default for FakeOs {
             add_gateway_route: Failure::None,
             set_dns: Failure::None,
             fail_next_move: AtomicBool::new(false),
-            state_file: std::env::temp_dir().join(name),
+            state_file: std::env::temp_dir().join(name).join("state.json"),
         }
     }
 }
@@ -188,8 +188,9 @@ impl Os for FakeOs {
 }
 
 impl Drop for FakeOs {
-    /// O arquivo de estado de um teste que falhou no meio não fica no diretório temporário.
+    /// O arquivo de estado de um teste que falhou no meio e o diretório dele não ficam no temporário.
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.state_file);
+        let _ = std::fs::remove_dir(self.state_file.parent().unwrap());
     }
 }

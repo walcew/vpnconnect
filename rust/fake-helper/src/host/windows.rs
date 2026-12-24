@@ -43,7 +43,8 @@ pub fn unlock(path: &Path) {
     if path.is_dir() { icacls(path, ["/remove:d", "*S-1-1-0"]) } else { set_read_only(path, false) }
 }
 
-/// O arquivo que o falso do pedido de administrador criaria. Ainda não há pedido no Windows, então nada o cria.
+/// No Windows não há o que falsear: o pedido não sai de um comando do `PATH`, e sim de uma chamada ao sistema com o
+/// caminho do Helper. Nada cria este arquivo; quem segura o instalador é a trava do modo de teste.
 pub fn fake_admin_prompt(dir: &Path) -> PathBuf {
     dir.join("admin-prompt-ran")
 }

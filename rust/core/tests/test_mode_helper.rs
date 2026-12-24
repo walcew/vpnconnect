@@ -4,7 +4,7 @@
 // No release o test home é ignorado, e o instalador seria o de verdade.
 #![cfg(debug_assertions)]
 
-use vpnconnect_core::helper_installer::{self, Installer};
+use vpnconnect_core::helper_installer::{self, AdminError, Installer};
 use vpnconnect_fake_helper::host;
 
 #[test]
@@ -30,6 +30,8 @@ fn in_test_mode_nothing_reaches_the_system_installer() {
 
     std::fs::write(home.join("helper-answer"), "cancel").unwrap();
     assert_eq!((installer.install)().unwrap_err().to_string(), "Installation cancelled by user");
+    std::fs::write(home.join("helper-answer"), "denied").unwrap();
+    assert!(matches!((installer.install)().unwrap_err(), AdminError::ElevationDenied(_)));
     std::fs::write(home.join("helper-answer"), "boom").unwrap();
     assert_eq!((installer.uninstall)().unwrap_err().to_string(), "boom");
     assert!(!(installer.status)().installed);

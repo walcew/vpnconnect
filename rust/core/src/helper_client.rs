@@ -79,7 +79,7 @@ pub struct Totals {
 pub enum HelperError {
     /// Socket ausente ou inacessível, ou conexão que caiu sem resposta: o Helper não está rodando.
     Unavailable(String),
-    /// O Helper recusou o uid: só root e o usuário logado no console usam o socket.
+    /// O Helper recusou quem conectou; quem ele atende é o `system::WHO_CAN_USE`.
     Unauthorized,
     /// O Helper recebeu o comando e respondeu com erro.
     Refused(String),
@@ -89,7 +89,7 @@ impl std::fmt::Display for HelperError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable(m) | Self::Refused(m) => f.write_str(m),
-            Self::Unauthorized => f.write_str("Helper refused this user: only root and the user logged in at the console can use it"),
+            Self::Unauthorized => write!(f, "Helper refused this user: {}", system::WHO_CAN_USE),
         }
     }
 }
@@ -154,7 +154,7 @@ pub(crate) trait Stream: Read + Write + Send {
     fn set_read_timeout(&self, wait: Duration);
 }
 
-fn open(path: &Path) -> Result<Box<dyn Stream>, String> {
+fn open(path: &Path) -> Result<Box<dyn Stream>, HelperError> {
     system::open(path, TIMEOUT)
 }
 
@@ -171,7 +171,7 @@ pub struct Channel {
 
 impl Channel {
     pub fn open(path: &Path) -> Result<Self, HelperError> {
-        Ok(Self { reader: BufReader::new(open(path).map_err(HelperError::Unavailable)?), line: String::new() })
+        Ok(Self { reader: BufReader::new(open(path)?), line: String::new() })
     }
 
     /// Envia `cmd` sem esperar a resposta; quem quer os eventos lê com [`Channel::next`].

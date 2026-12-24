@@ -1674,8 +1674,8 @@ fn helper_status_json_shows_the_running_helper_version_and_no_update() {
     assert_eq!(status["running"], true);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(status["needs_update"], false);
-    // `installed` vem de /Library, fora do socket: o teste só confere que é um booleano.
-    assert!(status["installed"].is_boolean(), "{status}");
+    // No diretório de teste, só o instalador falso diz que há um instalado.
+    assert_eq!(status["installed"], false, "{status}");
     assert_eq!(helper.commands(), ["version"]);
 }
 
@@ -1723,22 +1723,31 @@ fn helper_status_without_a_helper_reports_it_not_running_and_exits_0() {
     assert_eq!(helper_field(&text(&text_out.stdout), "running:"), "false");
 }
 
-/// Roda `helper install` ou `uninstall` com um falso do pedido de administrador no PATH, que nem um erro no
-/// código deixa para trás: devolve a saída, o `code` e a mensagem, e confere que ele não foi chamado.
-fn change_helper(home: &Home, cmd: &str) -> (Option<i32>, String, String) {
+/// Roda `helper install` ou `uninstall`, que no diretório de teste vão ao instalador falso, com um falso do pedido de
+/// administrador no PATH, e confere que ele não foi chamado.
+#[cfg(debug_assertions)]
+fn change_helper(home: &Home, cmd: &str) -> Output {
     let asked = host::fake_admin_prompt(&home.0);
     let out = home.command(&["helper", cmd, "--json"]).env("PATH", &home.0).output().unwrap();
     assert!(!asked.exists(), "the administrator prompt ran");
+    out
+}
+
+/// Como [`change_helper`], para uma falha: a saída, o `code` e a mensagem.
+#[cfg(debug_assertions)]
+fn refused_change(home: &Home, cmd: &str) -> (Option<i32>, String, String) {
+    let out = change_helper(home, cmd);
     let error = json_err(&out)["error"].clone();
     (out.status.code(), error["code"].as_str().unwrap().to_string(), error["message"].as_str().unwrap().to_string())
 }
 
-/// Sem Sessão, os dois comandos chegam à trava do modo de teste.
-fn assert_stopped_only_by_test_mode(home: &Home) {
-    for cmd in ["install", "uninstall"] {
-        let (exit, code, message) = change_helper(home, cmd);
-        assert_eq!((exit, code.as_str()), (Some(1), "HELPER_INSTALL_FAILED"), "{cmd}: {message}");
-        assert!(message.contains("test mode"), "{message}");
+/// Sem Sessão, os dois comandos fazem o que dizem e imprimem o estado que ficou.
+#[cfg(debug_assertions)]
+fn assert_installs_and_uninstalls(home: &Home) {
+    for (cmd, installed) in [("install", true), ("uninstall", false)] {
+        let out = change_helper(home, cmd);
+        assert_eq!(out.status.code(), Some(0), "{cmd}: {}", text(&out.stderr));
+        assert_eq!(json_out(&out)["installed"], installed, "{cmd}");
     }
 }
 
@@ -1746,7 +1755,58 @@ fn assert_stopped_only_by_test_mode(home: &Home) {
 #[cfg(debug_assertions)]
 #[test]
 fn helper_install_and_uninstall_go_on_when_the_helper_does_not_answer() {
-    assert_stopped_only_by_test_mode(&Home::new());
+    assert_installs_and_uninstalls(&Home::new());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn helper_status_tells_the_four_states_apart() {
+    let home = Home::new();
+    let state = || {
+        let status = json_out(&home.run(&["helper", "status", "--json"]));
+        (status["installed"] == true, status["running"] == true, status["version"].as_str().map(str::to_string), status["needs_update"] == true)
+    };
+    assert_eq!(state(), (false, false, None, false));
+
+    assert_eq!(change_helper(&home, "install").status.code(), Some(0));
+    assert_eq!(state(), (true, false, None, false));
+
+    let app = env!("CARGO_PKG_VERSION");
+    let helper = FakeHelper::with_state(&home.socket(), json!({"state": "disconnected"}));
+    assert_eq!(state(), (true, true, Some(app.into()), false));
+    helper.vanish();
+
+    let _other = FakeHelper::start(&home.socket(), json!({"state": "disconnected"}), |_| vec![response(json!({"version": "0.0.1"}))]);
+    assert_eq!(state(), (true, true, Some("0.0.1".into()), true));
+}
+
+#[test]
+fn helper_status_of_a_helper_that_refuses_this_user_is_running_without_a_version() {
+    let home = Home::new();
+    let _helper = FakeHelper::start(&home.socket(), json!({"state": "disconnected"}), |_| vec![unauthorized()]);
+    let out = home.run(&["helper", "status", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let status = json_out(&out);
+    assert_eq!((&status["running"], &status["version"], &status["needs_update"]), (&json!(true), &Value::Null, &json!(false)));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_refused_or_failed_helper_change_has_its_code_and_changes_nothing() {
+    let home = Home::new();
+    let answer = home.0.join("helper-answer");
+    for (cmd, installed) in [("install", false), ("uninstall", true)] {
+        if installed {
+            std::fs::remove_file(&answer).unwrap();
+            assert_eq!(change_helper(&home, "install").status.code(), Some(0));
+        }
+        for (said, code) in [("cancel", "HELPER_INSTALL_CANCELLED"), ("denied", "ELEVATION_DENIED"), ("boom", "HELPER_INSTALL_FAILED")] {
+            std::fs::write(&answer, said).unwrap();
+            let (exit, got, message) = refused_change(&home, cmd);
+            assert_eq!((exit, got.as_str()), (Some(1), code), "{cmd}: {message}");
+            assert_eq!(json_out(&home.run(&["helper", "status", "--json"]))["installed"], installed, "{cmd}: {said}");
+        }
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -1762,12 +1822,12 @@ fn helper_install_and_uninstall_keep_a_session_until_it_is_disconnected() {
     });
 
     for cmd in ["install", "uninstall"] {
-        let (exit, code, message) = change_helper(&home, cmd);
+        let (exit, code, message) = refused_change(&home, cmd);
         assert_eq!((exit, code.as_str()), (Some(1), "SESSION_ACTIVE"), "{cmd}: {message}");
         assert!(message.contains("vpnconnect disconnect"), "{message}");
     }
 
     let out = home.run(&["disconnect"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_stopped_only_by_test_mode(&home);
+    assert_installs_and_uninstalls(&home);
 }

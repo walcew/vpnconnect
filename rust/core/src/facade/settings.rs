@@ -3,6 +3,7 @@
 
 use super::editor::{shortened, Confirmation};
 use super::snapshot::{Command, Notice, PanelButton, Tone};
+use crate::helper_client::HelperError;
 use crate::helper_installer::HelperStatus;
 use crate::settings_store::{AppSettings, SettingsStore};
 
@@ -78,6 +79,8 @@ enum Health<'a> {
     /// Responde em outra versão: a de antes, na atualização, ou uma mais nova que a do app.
     Outdated(&'a str),
     Newer(&'a str),
+    /// No ar, mas não atende este usuário.
+    Refusing,
     /// Instalado, mas sem responder.
     Stopped,
     Missing,
@@ -106,7 +109,7 @@ impl Health<'_> {
     fn action(&self) -> Option<&'static str> {
         match self {
             Self::Unknown => None,
-            Self::Running(_) | Self::Newer(_) | Self::Stopped => Some("Reinstall"),
+            Self::Running(_) | Self::Newer(_) | Self::Refusing | Self::Stopped => Some("Reinstall"),
             Self::Outdated(_) => Some("Update"),
             Self::Missing => Some("Install"),
         }
@@ -176,6 +179,7 @@ impl Settings {
             Some(v) if status.needs_update && release(v) > release(APP) => Health::Newer(v),
             Some(v) if status.needs_update => Health::Outdated(v),
             Some(v) => Health::Running(v),
+            None if status.running => Health::Refusing,
             None if status.installed => Health::Stopped,
             None => Health::Missing,
         }
@@ -261,6 +265,8 @@ impl Settings {
                 "The Helper doesn’t match this app",
                 format!("{}. Reinstalling replaces it with this app’s older version and asks for an administrator password.", versions(v)),
             ),
+            // Reinstalar não muda quem ele atende.
+            (None, Health::Refusing) => ("VPN Connect can’t use the Helper", format!("{}.", HelperError::Unauthorized)),
             (None, Health::Stopped) => (
                 "The Helper isn’t running",
                 "It is installed, but not answering. Reinstalling usually fixes it.".into(),
@@ -313,6 +319,7 @@ impl Settings {
             Health::Newer(v) => {
                 (Tone::Busy, "Different version", Some(format!("{}. Reinstalling goes back to the older version", versions(v))))
             }
+            Health::Refusing => (Tone::Failed, "Running, but not for this user", Some(HelperError::Unauthorized.to_string())),
             Health::Stopped => (Tone::Failed, "Installed, but not running", Some("Reinstalling usually fixes it".into())),
             Health::Missing => (Tone::Off, "Not installed", Some("VPN Connect can’t connect without it".into())),
         };

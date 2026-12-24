@@ -134,9 +134,11 @@ pub enum Cmd {
     Settings(SettingsCmd),
     /// Show, install or uninstall the Helper, the root daemon the VPN runs in
     #[command(subcommand, long_about = "Show, install or uninstall the Helper. The same installer as the app. \
-        `install` and `uninstall` open the macOS administrator dialog: the password is typed there, never \
-        in the terminal. Cancelling the dialog exits 1 with HELPER_INSTALL_CANCELLED; other failures exit 1 \
-        with HELPER_INSTALL_FAILED.")]
+        On macOS, `install` and `uninstall` open the administrator dialog: the password is typed there, never \
+        in the terminal, and cancelling it exits 1 with HELPER_INSTALL_CANCELLED. On Windows they open the \
+        administrator permission prompt, or run directly in an elevated terminal; a refused prompt, or nobody \
+        there to answer it, exits 1 with ELEVATION_DENIED and changes nothing. Other failures exit 1 with \
+        HELPER_INSTALL_FAILED.")]
     Helper(HelperCmd),
     /// Print the agent skill that teaches this CLI, or install it for the agents on this Mac
     #[command(long_about = "Print the agent skill (SKILL.md) embedded in this binary, so it always \
@@ -161,11 +163,11 @@ pub enum HelperCmd {
     #[command(long_about = "Show whether the Helper is installed and running, its version and whether it needs \
         an update (running with another version than this app's). With --json, prints \
         {\"installed\", \"running\", \"version\", \"needs_update\"}; version is null when the Helper is not \
-        running. Exits 0 even when the Helper is not running.")]
+        running, or is running but refuses this user. Exits 0 even when the Helper is not running.")]
     Status,
     /// Install the Helper, or update it to this app's version
-    #[command(long_about = "Install the Helper, or update it to this app's version, from the app bundle. \
-        A Helper other than the one the app was built with is refused, and the installed one stays. Prints the \
+    #[command(long_about = "Install the Helper, or update it to this app's version, from the app. \
+        On macOS a Helper other than the one the app was built with is refused, and the installed one stays. Prints the \
         status after the install. Refused with SESSION_ACTIVE while a session is up or signing in, because \
         replacing the Helper ends it: run `vpnconnect disconnect` first. A Helper that does not answer does not \
         block it.")]

@@ -11,10 +11,10 @@ Cliente macOS, com o port para Windows em andamento, para VPNs FortiGate SSL-VPN
 
 ## Portabilidade
 
-Hoje só o macOS é entregue. O port para o Windows ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)) está em andamento: o workspace compila e passa nos testes nele, mas o túnel e a instalação do Helper ainda respondem com um erro. O Linux vem depois. O código novo mantém esse caminho aberto:
+Hoje só o macOS é entregue. O port para o Windows ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)) está em andamento: o workspace compila e passa nos testes nele, mas o túnel ainda responde com um erro, e o Helper, que roda como serviço, só atende o SYSTEM e administradores elevados. O Linux vem depois. O código novo mantém esse caminho aberto:
 
 - **O comum não conhece o sistema.** Engines, protocolo do Helper, Profiles, estado da GUI, validação e textos usam só Rust portável. Caminho, comando ou API de um sistema fica atrás de uma interface.
-- **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`rust/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes. O canal do Helper, o cofre de senhas, os diretórios, os sinais, o navegador, a skill, o DNS, a observação da rede e o instalador seguem o mesmo par: a interface em `x.rs`, o macOS em `x/system.rs` e o Windows em `x/windows.rs`. Quem escolhe é uma linha só em `x.rs`, `#[cfg_attr(windows, path = "x/windows.rs")] mod system;`; o resto do código não leva `cfg` de sistema.
+- **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`rust/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes. O canal do Helper, o cofre de senhas, os diretórios, os sinais, a entrada do processo do Helper, o navegador, a skill, o DNS, a observação da rede e o instalador seguem o mesmo par: a interface em `x.rs`, o macOS em `x/system.rs` e o Windows em `x/windows.rs`. Quem escolhe é uma linha só em `x.rs`, `#[cfg_attr(windows, path = "x/windows.rs")] mod system;`; o resto do código não leva `cfg` de sistema.
 - **Cada sistema terá a sua casca nativa** sobre o mesmo Rust. O contrato da ponte (snapshot e ações) fala do domínio; tipo ou conceito de SwiftUI e AppKit fica na casca.
 - **Mudou a interface, mudam os dois sistemas**, no mesmo PR: o CI roda os testes no macOS e no Windows. O que o port ainda não faz falha com um erro claro, sem fingir que deu certo.
 - **O Linux entra com o port dele**, junto de quem o compile e teste. Até lá, basta a separação: nada de `cfg` ou implementação vazia para ele.
@@ -76,6 +76,7 @@ Teste que derruba a rede ou sobe uma VPN no Windows roda só dentro da VM `vpnco
 - `start` e `stop` ligam e desligam. `ssh '<comando>'` roda em PowerShell como administrador; `put` e `get` copiam arquivos e pastas.
 - Programa de janela só abre na sessão do usuário: `windows/vm.sh open <programa> [argumentos]`, seguido de `shot <arquivo.png>` para a captura. Na VM, o Mac responde em `10.0.2.2`.
 - Para os testes, copie a árvore sem `rust/target` nem `macos/.build` e rode o `cargo` pelo `open`, com a saída num arquivo: `windows/vm.sh open cmd.exe '/c cd /d C:\Users\vpn\vpnconnect\rust && cargo test --workspace > C:\Users\vpn\test.log 2>&1'`. Pelo `ssh`, o teste do cofre de senhas falha, porque o logon por chave não tem acesso ao Credential Manager.
+- `helper install` só registra o serviço a partir de `Program Files`: copie o `vpnconnect.exe` e o `vpnconnect-helper.exe` para `C:\Program Files\VPN Connect` antes.
 - Para refazer do zero, rode `stop`, apague o `.qcow2` e rode `create` de novo.
 
 ## Idioma
