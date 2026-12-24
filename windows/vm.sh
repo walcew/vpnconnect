@@ -25,7 +25,7 @@ DISK="$DIR/$NAME.qcow2"
 ISO="$DIR/$NAME-win11-arm64.iso"
 TOOLS="$DIR/$NAME-utm-guest-tools.iso"
 PORT=2223
-SSHO=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$DIR/known_hosts" -o LogLevel=ERROR -o ConnectTimeout=5)
+SSHO=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$DIR/known_hosts" -o LogLevel=ERROR -o ConnectTimeout=5 -o ServerAliveInterval=15)
 
 die() { echo "vm.sh: $*" >&2; exit 1; }
 usage() { sed -n '/^# Uso:/,/^set /p' "$0" | sed '$d' >&2; exit 2; }
