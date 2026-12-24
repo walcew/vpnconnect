@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
@@ -7,9 +8,12 @@ namespace VPNConnect;
 /// As notificações do sistema que o Rust pede, pelo Windows App SDK. Sem pacote, o `Register` grava em HKCU o nome, o
 /// ícone e quem o clique chama. Com o app aberto como administrador, o Windows não notifica. Nenhuma falha daqui pode
 /// derrubar o app.
-static class Notifications
+static partial class Notifications
 {
     static AppNotificationManager? manager;
+
+    /// Encerrando, a janela some logo: o aviso tem de aparecer na tela.
+    public static volatile bool Quitting;
 
     /// `clicked` chega numa thread do Windows. Com o app fechado ele não é chamado: o clique abre o app, já com a janela.
     public static void Register(Action clicked)
@@ -31,10 +35,21 @@ static class Notifications
     {
         try
         {
-            manager?.Show(new AppNotificationBuilder().AddText(title).AddText(body).BuildNotification());
+            var notification = new AppNotificationBuilder().AddText(title).AddText(body).BuildNotification();
+            // Com uma janela do app à frente, o aviso vai só para a Central, como no macOS.
+            notification.SuppressDisplay = !Quitting && InFront();
+            manager?.Show(notification);
         }
         // Na thread do Rust, a exceção viraria um pânico dele.
         catch (Exception) { }
+    }
+
+    /// Só conta janela visível: a do ícone, que nunca aparece, fica à frente depois do menu dele.
+    static bool InFront()
+    {
+        var front = GetForegroundWindow();
+        GetWindowThreadProcessId(front, out var process);
+        return process == Environment.ProcessId && IsWindowVisible(front) != 0;
     }
 
     /// Antes de sair: o clique seguinte abre o app de novo.
@@ -64,4 +79,11 @@ static class Notifications
         classes.DeleteSubKeyTree(@"AppUserModelId\" + id, false);
         classes.DeleteSubKeyTree(byPath, false);
     }
+
+    [LibraryImport("user32.dll")]
+    private static partial nint GetForegroundWindow();
+    [LibraryImport("user32.dll")]
+    private static partial uint GetWindowThreadProcessId(nint window, out uint process);
+    [LibraryImport("user32.dll")]
+    private static partial int IsWindowVisible(nint window);
 }
