@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::keychain;
+use crate::wording::the_vault;
 use crate::models::{AuthType, Engine, VpnProfile};
 
 pub struct ProfileStore {
@@ -92,7 +93,7 @@ impl ProfileStore {
         keychain::delete_password(profile_id).map_err(DeleteProfileError::Failed)?;
         // O Keychain pode ter esperado a pessoa num diálogo, e outro cliente pode ter conectado.
         let deleted = if in_session() { Err(DeleteProfileError::SessionActive.into()) } else { self.delete(profile_id).map_err(|e| format!("{e}.")) };
-        deleted.map_err(|e| DeleteProfileError::Failed(format!("{e} Its saved password was already removed from the Keychain.")))
+        deleted.map_err(|e| DeleteProfileError::Failed(format!("{e} Its saved password was already removed from {}.", the_vault!())))
     }
 
     fn upsert(&self, mut profile: VpnProfile) -> Result<VpnProfile, String> {

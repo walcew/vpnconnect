@@ -3,6 +3,7 @@
 
 use crate::models::{AuthType, Engine, VpnProfile};
 use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, ProfileStore};
+use crate::wording::the_vault;
 
 use super::snapshot::{browser_label, engine_label, fingerprint};
 
@@ -187,7 +188,7 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
     let option = |engine| EngineOption { engine, label: engine_label(engine).into() };
     let password_hint = match saved_auth_type {
         Some(AuthType::Password) => "Leave empty to keep the current one",
-        Some(AuthType::Saml) | None => "Stored in the Keychain",
+        Some(AuthType::Saml) | None => concat!("Stored in ", the_vault!()),
     };
     ProfileForm {
         engine_label: "Engine".into(),
@@ -504,7 +505,7 @@ impl Editor {
         let delete_confirmation = matches!(self.phase, Phase::Confirming { .. }).then(|| Confirmation {
             // O nome gravado agora, que a CLI pode ter mudado.
             title: format!("Delete “{}”?", shortened(profile.map_or(&self.base.name, |p| &p.name))),
-            message: "Its saved password is removed from the Keychain too. You can’t undo this.".into(),
+            message: concat!("Its saved password is removed from ", the_vault!(), " too. You can’t undo this.").into(),
             cancel: "Cancel".into(),
             confirm: "Delete".into(),
         });

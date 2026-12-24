@@ -5,8 +5,9 @@ use chrono::{DateTime, TimeZone};
 
 use crate::helper_client::Cause;
 use crate::models::{ConnectionState, FULL_TUNNEL_NOTICE};
+use crate::wording::{this_computer, tray};
 
-const RECONNECT_HINT: &str = "Use Connect in the app or the menu bar to reconnect.";
+const RECONNECT_HINT: &str = concat!("Use Connect in the app or ", tray!(), " to reconnect.");
 
 /// Notificação: título e corpo.
 pub type Notice = (&'static str, &'static str);
@@ -45,7 +46,7 @@ impl SessionNotices {
             ConnectionState::Connected { .. } => {
                 let notice = (state.is_full_tunnel() && !self.full_tunnel).then_some((
                     FULL_TUNNEL_NOTICE,
-                    "The organization behind the VPN can see all of this Mac's traffic. To limit it, set the networks in the Profile.",
+                    concat!("The organization behind the VPN can see all of ", this_computer!(), "'s traffic. To limit it, set the networks in the Profile."),
                 ));
                 (self.up, self.full_tunnel) = (true, state.is_full_tunnel());
                 notice.into_iter().collect()

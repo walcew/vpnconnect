@@ -6,6 +6,7 @@ use super::snapshot::{Command, Notice, PanelButton, Tone};
 use crate::helper_client::HelperError;
 use crate::helper_installer::HelperStatus;
 use crate::settings_store::{AppSettings, SettingsStore};
+use crate::wording::{admin, admin_prompt};
 
 const APP: &str = env!("CARGO_PKG_VERSION");
 
@@ -253,17 +254,16 @@ impl Settings {
 
     /// O aviso do painel; `holder` é a Sessão no ar.
     pub fn notice(&self, holder: Option<Holder>) -> Option<Notice> {
-        let dialog = "Type your administrator password in the system dialog.";
         let (title, mut text) = match (self.job, self.health()) {
-            (Some(job), _) => (job.progress(), dialog.into()),
+            (Some(job), _) => (job.progress(), admin_prompt!().into()),
             (None, Health::Unknown | Health::Running(_)) => return None,
             (None, Health::Outdated(v)) => (
                 "The Helper is out of date",
-                format!("{}. Updating asks for an administrator password.", versions(v)),
+                format!("{}. Updating asks for {}.", versions(v), admin!()),
             ),
             (None, Health::Newer(v)) => (
                 "The Helper doesn’t match this app",
-                format!("{}. Reinstalling replaces it with this app’s older version and asks for an administrator password.", versions(v)),
+                format!("{}. Reinstalling replaces it with this app’s older version and asks for {}.", versions(v), admin!()),
             ),
             // Reinstalar não muda quem ele atende.
             (None, Health::Refusing) => ("VPN Connect can’t use the Helper", format!("{}.", HelperError::Unauthorized)),
@@ -273,7 +273,7 @@ impl Settings {
             ),
             (None, Health::Missing) => (
                 "The Helper isn’t installed",
-                "VPN Connect needs it to create the tunnel. Installing asks for an administrator password.".into(),
+                concat!("VPN Connect needs it to create the tunnel. Installing asks for ", admin!(), ".").into(),
             ),
         };
         // O nome do botão é o da ação, também enquanto ela corre.
@@ -335,9 +335,13 @@ impl Settings {
             tone,
             state: state.into(),
             detail,
-            help: "The Helper is the background service that creates the tunnel and sets routes and DNS. \
-                   Installing, updating or removing it asks for an administrator password."
-                .into(),
+            help: concat!(
+                "The Helper is the background service that creates the tunnel and sets routes and DNS. \
+                 Installing, updating or removing it asks for ",
+                admin!(),
+                "."
+            )
+            .into(),
             buttons,
             progress: self.job.map(|job| job.progress().into()),
             announcement: self.job.map(HelperJob::progress).or(self.succeeded).map(Into::into),

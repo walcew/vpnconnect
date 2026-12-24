@@ -2,17 +2,19 @@
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use crate::wording::{helper_access, helper_admin_help, helper_install_check, helper_kind, the_vault, this_computer};
+
 #[derive(Parser)]
 #[command(
     name = "vpnconnect",
     version,
     about = "Control the VPN Connect VPN session from the terminal",
-    long_about = "Control the VPN Connect VPN session from the terminal.\n\n\
+    long_about = format!("Control the VPN Connect VPN session from the terminal.\n\n\
         The session lives in the Helper, so the app window and this CLI see and control the same \
-        session. Only root and the user logged in at the console can talk to the Helper.\n\n\
+        session. {}\n\n\
         Exit codes: 0 success; 1 refused by the Helper or the gateway, or the Helper install was \
         cancelled or failed; 255 CLI failure (bad argument, Helper unavailable); 130 interrupted \
-        (Ctrl-C).",
+        (Ctrl-C).", helper_access()),
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -26,7 +28,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Cmd {
     /// Show the VPN session: state, IP, connected since, expiry, DNS and Profile
-    #[command(long_about = "Show the VPN session: state, IP, connected since, expiry, DNS servers and \
+    #[command(long_about = concat!("Show the VPN session: state, IP, connected since, expiry, DNS servers and \
         suffixes, and the Profile. After a disconnect, shows the reason and the cause (tunnel-dropped, \
         expired, login-failed).\n\n\
         Full tunnel: when the session sends all of this machine's traffic through the VPN, the text says \
@@ -41,13 +43,13 @@ pub enum Cmd {
         With --json, prints the Helper's state as-is (state, profile_id, resuming, ip, since, expires_at, \
         dns_servers, dns_suffixes, full_tunnel, url, prompt, reason, cause, cert_digest; only the fields of the current \
         state) plus \"profile\": {\"id\", \"name\"}, or null when no session is active. \"name\" is \
-        null when the Profile no longer exists on this Mac.")]
+        null when the Profile no longer exists on ", this_computer!(), "."))]
     Status,
     /// Connect a Profile and wait until the session is up or has failed
-    #[command(long_about = "Connect a Profile and wait until the session is up (exit 0, prints the \
+    #[command(long_about = concat!("Connect a Profile and wait until the session is up (exit 0, prints the \
         status, same format as `status`) or has failed (exit 1 and the error code). The session \
         lives in the Helper: it stays up after this command returns or the terminal closes.\n\n\
-        Runs the same checks as the app: the password comes from the Keychain (no prompt, there is \
+        Runs the same checks as the app: the password comes from ", the_vault!(), " (no prompt, there is \
         no password flag), an OTP Profile needs --otp (else OTP_REQUIRED), --otp on a Check Point \
         Profile is refused with INVALID_ARGUMENT, extra_args only print a warning, and the DNS fallback setting applies. Refused with SESSION_ACTIVE when a session \
         is already active.\n\n\
@@ -61,7 +63,7 @@ pub enum Cmd {
         --no-browser only prints it. The login at the identity provider is a human step. FortiToken push: stderr says it waits for the approval on the phone.\n\n\
         After --timeout seconds without a session, or on Ctrl-C, the pending login is cancelled \
         (exit 1 TIMEOUT, or 130). An untrusted certificate fails with CERT_UNTRUSTED and the \
-        digest in the error JSON (\"cert_digest\"); only a human may decide to trust it.")]
+        digest in the error JSON (\"cert_digest\"); only a human may decide to trust it."))]
     Connect {
         /// Profile id or exact name; partial or ambiguous names are refused
         profile: String,
@@ -132,16 +134,17 @@ pub enum Cmd {
         \"disconnected\" with the reason and cause \"expired\", and you connect again. The setting applies from the next \
         connection, not to a session already up.")]
     Settings(SettingsCmd),
-    /// Show, install or uninstall the Helper, the root daemon the VPN runs in
-    #[command(subcommand, long_about = "Show, install or uninstall the Helper. The same installer as the app. \
-        On macOS, `install` and `uninstall` open the administrator dialog: the password is typed there, never \
-        in the terminal, and cancelling it exits 1 with HELPER_INSTALL_CANCELLED. On Windows they open the \
-        administrator permission prompt, or run directly in an elevated terminal; a refused prompt, or nobody \
-        there to answer it, exits 1 with ELEVATION_DENIED and changes nothing. Other failures exit 1 with \
-        HELPER_INSTALL_FAILED.")]
+    #[command(
+        subcommand,
+        about = concat!("Show, install or uninstall the Helper, ", helper_kind!(), " the VPN runs in"),
+        long_about = concat!(
+            "Show, install or uninstall the Helper. The same installer as the app. ",
+            helper_admin_help!(),
+            " Other failures exit 1 with HELPER_INSTALL_FAILED."
+        )
+    )]
     Helper(HelperCmd),
-    /// Print the agent skill that teaches this CLI, or install it for the agents on this Mac
-    #[command(long_about = "Print the agent skill (SKILL.md) embedded in this binary, so it always \
+    #[command(about = concat!("Print the agent skill that teaches this CLI, or install it for the agents on ", this_computer!()), long_about = "Print the agent skill (SKILL.md) embedded in this binary, so it always \
         matches the installed version. `skill install` writes it to ~/.agents/skills/vpnconnect/ and \
         links it from the skills folder of Claude Code ($CLAUDE_CONFIG_DIR or ~/.claude), Windsurf, \
         Goose and Kiro, only for the agents whose folder exists. Run it again after updating the app.")]
@@ -166,11 +169,10 @@ pub enum HelperCmd {
         running, or is running but refuses this user. Exits 0 even when the Helper is not running.")]
     Status,
     /// Install the Helper, or update it to this app's version
-    #[command(long_about = "Install the Helper, or update it to this app's version, from the app. \
-        On macOS a Helper other than the one the app was built with is refused, and the installed one stays. Prints the \
+    #[command(long_about = concat!("Install the Helper, or update it to this app's version, from the app. ", helper_install_check!(), "Prints the \
         status after the install. Refused with SESSION_ACTIVE while a session is up or signing in, because \
         replacing the Helper ends it: run `vpnconnect disconnect` first. A Helper that does not answer does not \
-        block it.")]
+        block it."))]
     Install,
     /// Remove the Helper, and what the 0.3.0 Helper left behind
     #[command(long_about = "Remove the Helper and the files of the 0.3.0 Helper. Prints the status after the removal. \
@@ -232,19 +234,19 @@ pub enum ProfileCmd {
         fields: Fields,
     },
     /// Delete a Profile and its saved password; asks nothing
-    #[command(long_about = "Delete a Profile and its saved password; asks nothing. Refused with SESSION_ACTIVE \
+    #[command(long_about = concat!("Delete a Profile and its saved password; asks nothing. Refused with SESSION_ACTIVE \
         while that Profile has the session, connected, signing in or reconnecting: run `vpnconnect disconnect` first. Other \
         Profiles can be deleted during a session. If the Helper does not answer or refuses this user, no session \
-        is known and the Profile is deleted. If the Keychain refuses to delete the password, the Profile stays.")]
+        is known and the Profile is deleted. If ", the_vault!(), " refuses to delete the password, the Profile stays."))]
     Rm {
         /// Profile id or exact name
         profile: String,
     },
     /// Save the password read from stdin
-    #[command(long_about = "Save the Profile's password in the Keychain. It is read from stdin only (there is no \
+    #[command(long_about = concat!("Save the Profile's password in ", the_vault!(), ". It is read from stdin only (there is no \
         password argument, so it never reaches `ps` or the shell history): one trailing newline is \
         dropped and an empty password is refused. Never prompts: with a terminal on stdin it fails \
-        instead of waiting.\n\nExample: printf '%s' \"$PASSWORD\" | vpnconnect profile set-password Corp --password-stdin")]
+        instead of waiting.\n\nExample: printf '%s' \"$PASSWORD\" | vpnconnect profile set-password Corp --password-stdin"))]
     SetPassword {
         /// Profile id or exact name
         profile: String,

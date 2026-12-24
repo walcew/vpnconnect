@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use serde_json::{json, Value};
+use vpnconnect_fake_helper::host::per_system;
 use vpnconnect_fake_helper::{change_to, current_state, event, hang_up, host, refusal, response, state, unauthorized, FakeHelper};
 
 const BIN: &str = env!("CARGO_BIN_EXE_vpnconnect");
@@ -131,20 +132,43 @@ fn no_arguments_print_the_same_as_help() {
 #[test]
 fn help_names_the_system() {
     let home = Home::new();
+    let access = per_system(
+        "Only root and the user logged in at the console can talk to the Helper.",
+        "Access to the Helper is restricted: only the system",
+    );
+    let elevation = per_system(
+        "On macOS, `install` and `uninstall` open the administrator dialog: the password is typed there, never in \
+         the terminal, and cancelling it exits 1 with HELPER_INSTALL_CANCELLED. On Windows they open the administrator \
+         permission prompt, or run directly in an elevated terminal; a refused prompt, or nobody there to answer it, exits \
+         1 with ELEVATION_DENIED and changes nothing. Other failures exit 1 with HELPER_INSTALL_FAILED.",
+        "The same installer as the app. `install` and `uninstall` open the administrator permission prompt, or run \
+         directly in an elevated terminal; a refused prompt, or nobody there to answer it, exits 1 with ELEVATION_DENIED \
+         and changes nothing. Other failures exit 1 with HELPER_INSTALL_FAILED.",
+    );
+    let install = per_system(
+        "from the app. On macOS a Helper other than the one the app was built with is refused, and the installed one \
+         stays. Prints the status after the install.",
+        "from the app. Prints the status after the install.",
+    );
     let phrases: &[(&[&str], &str)] = &[
-        (&[], "Only root and the user logged in at the console can talk to the Helper."),
-        (&[], "Show, install or uninstall the Helper, the root daemon the VPN runs in"),
-        (&[], "Print the agent skill that teaches this CLI, or install it for the agents on this Mac"),
-        (&["status"], "null when the Profile no longer exists on this Mac."),
-        (&["connect"], "the password comes from the Keychain (no prompt, there is no password flag)"),
-        (&["profile", "rm"], "If the Keychain refuses to delete the password, the Profile stays."),
-        (&["profile", "set-password"], "Save the Profile's password in the Keychain. It is read from stdin only"),
-        (&["helper"], "On macOS, `install` and `uninstall` open the administrator dialog: the password is typed there, never in \
-            the terminal, and cancelling it exits 1 with HELPER_INSTALL_CANCELLED. On Windows they open the administrator \
-            permission prompt, or run directly in an elevated terminal; a refused prompt, or nobody there to answer it, exits \
-            1 with ELEVATION_DENIED and changes nothing. Other failures exit 1 with HELPER_INSTALL_FAILED."),
-        (&["helper", "install"], "from the app. On macOS a Helper other than the one the app was built with is refused, and the \
-            installed one stays. Prints the status after the install."),
+        (&[], access),
+        (&[], per_system("Helper, the root daemon the VPN runs in", "Helper, the Windows service the VPN runs in")),
+        (&[], per_system("install it for the agents on this Mac", "install it for the agents on this PC")),
+        (&["status"], per_system("no longer exists on this Mac.", "no longer exists on this PC.")),
+        (&["connect"], per_system("the password comes from the Keychain (no prompt,", "the password comes from Windows Credential Manager (no prompt,")),
+        (
+            &["profile", "rm"],
+            per_system(
+                "If the Keychain refuses to delete the password, the Profile stays.",
+                "If Windows Credential Manager refuses to delete the password, the Profile stays.",
+            ),
+        ),
+        (
+            &["profile", "set-password"],
+            per_system("Save the Profile's password in the Keychain. It is read", "Save the Profile's password in Windows Credential Manager. It is read"),
+        ),
+        (&["helper"], elevation),
+        (&["helper", "install"], install),
     ];
     for (command, phrase) in phrases {
         let out = home.run(&[command, &["--help"][..]].concat());
@@ -152,8 +176,32 @@ fn help_names_the_system() {
     }
 }
 
+/// No Windows, o help de nenhum comando cita o que é do macOS.
 #[test]
-fn password_failures_name_the_keychain() {
+fn no_help_names_another_system() {
+    let home = Home::new();
+    let others: &[&str] = per_system(&[], &["Mac", "macOS", "Keychain", "menu bar", "root"]);
+    let mut commands = vec![Vec::new()];
+    let mut seen = 0;
+    while let Some(command) = commands.pop() {
+        let args: Vec<&str> = command.iter().map(String::as_str).chain(["--help"]).collect();
+        let out = home.run(&args);
+        assert_eq!(out.status.code(), Some(0), "{command:?}: {}", text(&out.stderr));
+        let help = text(&out.stdout);
+        for other in others {
+            assert!(!help.contains(other), "{command:?} names {other}: {help}");
+        }
+        let subcommands = help.lines().skip_while(|line| *line != "Commands:").skip(1).take_while(|line| !line.is_empty());
+        for name in subcommands.filter_map(|line| line.split_whitespace().next()) {
+            commands.push(command.iter().cloned().chain([name.to_string()]).collect());
+        }
+        seen += 1;
+    }
+    assert!(seen > 20, "only {seen} commands read");
+}
+
+#[test]
+fn password_failures_name_the_vault() {
     let home = home_with_corp(&[]);
     // Um diretório no lugar do item: ler e gravar a senha falham.
     let item = home.0.join("keychain/vpn-p1");
@@ -164,9 +212,10 @@ fn password_failures_name_the_keychain() {
     let set = home.run_with_stdin(&["profile", "set-password", "Corp", "--password-stdin", "--json"], "new");
     let get = home.run(&["connect", "Corp", "--json"]);
 
-    for (out, start) in [(set, "Failed to save password to Keychain: "), (get, "Failed to retrieve password from Keychain: ")] {
+    let vault = per_system("Keychain", "Windows Credential Manager");
+    for (out, start) in [(set, format!("Failed to save password to {vault}: ")), (get, format!("Failed to retrieve password from {vault}: "))] {
         let message = json_err(&out)["error"]["message"].as_str().unwrap().to_string();
-        assert!(message.starts_with(start), "{message}");
+        assert!(message.starts_with(&start), "{message}");
     }
 }
 
@@ -1301,7 +1350,8 @@ fn profile_rm_keeps_the_profile_when_the_keychain_refuses() {
 
     assert_refused(&out, 255, "CLI_ERROR");
     let message = json_err(&out)["error"]["message"].as_str().unwrap().to_string();
-    assert!(message.starts_with("Failed to delete password from Keychain: "), "{message}");
+    let start = per_system("Failed to delete password from Keychain: ", "Failed to delete password from Windows Credential Manager: ");
+    assert!(message.starts_with(start), "{message}");
     assert_eq!(home.stored_profiles()[0]["id"], "p1");
 }
 
@@ -1331,7 +1381,11 @@ fn profile_rm_keeps_the_profile_whose_session_starts_meanwhile() {
 
     assert_refused(&out, 255, "CLI_ERROR");
     let message = json_err(&out)["error"]["message"].as_str().unwrap().to_string();
-    assert!(message.ends_with("Its saved password was already removed from the Keychain."), "{message}");
+    let end = per_system(
+        "Its saved password was already removed from the Keychain.",
+        "Its saved password was already removed from Windows Credential Manager.",
+    );
+    assert!(message.ends_with(end), "{message}");
     assert_eq!(home.stored_profiles()[0]["id"], "p1");
 }
 

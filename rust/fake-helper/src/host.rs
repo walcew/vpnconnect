@@ -3,4 +3,4 @@
 #[cfg_attr(windows, path = "host/windows.rs")]
 mod system;
 
-pub use system::{fake_admin_prompt, interrupt, interruptible, lock, shown_dns, unlock};
+pub use system::{fake_admin_prompt, interrupt, interruptible, lock, per_system, shown_dns, unlock};

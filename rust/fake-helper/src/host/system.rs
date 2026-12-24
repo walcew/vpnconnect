@@ -44,3 +44,8 @@ pub fn fake_admin_prompt(dir: &Path) -> PathBuf {
 pub fn shown_dns() -> String {
     String::from_utf8_lossy(&Command::new("scutil").arg("--dns").output().unwrap().stdout).into_owned()
 }
+
+/// O valor esperado neste sistema, o macOS.
+pub fn per_system<T>(macos: T, _windows: T) -> T {
+    macos
+}
