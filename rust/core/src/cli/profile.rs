@@ -159,7 +159,7 @@ fn digest_of(input: &str) -> Result<String, CliError> {
     normalize_cert_digest(input).map_err(|m| CliError::refused("INVALID_CERT_DIGEST", m))
 }
 
-/// A senha da stdin, sem o `\n` final. Nunca pergunta: com um terminal na stdin, falha.
+/// A senha da stdin, sem a quebra de linha final (o PowerShell manda `\r\n`). Nunca pergunta: com um terminal na stdin, falha.
 fn read_password() -> Result<String, CliError> {
     let usage = |m: &str| CliError::failure("INVALID_ARGUMENT", m);
     if std::io::stdin().is_terminal() {
@@ -167,7 +167,7 @@ fn read_password() -> Result<String, CliError> {
     }
     let mut password = String::new();
     std::io::stdin().read_to_string(&mut password).map_err(|e| usage(&format!("Cannot read the password from stdin: {e}")))?;
-    let password = password.strip_suffix('\n').unwrap_or(&password);
+    let password = password.strip_suffix("\r\n").or(password.strip_suffix('\n')).unwrap_or(&password);
     if password.is_empty() {
         return Err(usage("The password on stdin is empty"));
     }

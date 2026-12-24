@@ -1,6 +1,5 @@
 //! Settings: o DNS fallback e o Helper.
 
-use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 use crate::helper_installer::{AdminError, HelperStatus};
@@ -87,9 +86,9 @@ fn a_setting_that_cannot_be_written_goes_back_with_the_reason() {
     let shell = Shell::open(&[]);
     shell.next();
     // Sem escrita no diretório o temporário não nasce; a leitura continua.
-    std::fs::set_permissions(&shell.dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    host::lock(&shell.dir);
     let s = set_dns(&shell, false);
-    std::fs::set_permissions(&shell.dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    host::unlock(&shell.dir);
     let (on, error) = dns(&s);
     assert!(on && error.is_some_and(|e| e.starts_with("Failed to write settings")), "{on} {error:?}");
 
@@ -490,8 +489,7 @@ fn the_helper_is_checked_again_when_it_comes_and_goes_outside_the_app() {
     // Desinstalado pela CLI: o canal cai e não reabre.
     wait_for_requests(&helper, "status", 2);
     mac.set(missing());
-    std::fs::remove_file(&socket).unwrap();
-    helper.drop_connections();
+    helper.vanish();
     until_helper(&shell, "Not installed");
 }
 

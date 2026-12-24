@@ -1,5 +1,5 @@
 //! A skill embutida: `skill` imprime o `SKILL.md`, `skill install` o grava em `~/.agents/skills`
-//! e liga só os agentes cujas pastas existem (com o `HOME` num diretório temporário), e o texto
+//! e liga (no Windows, copia) só para os agentes cujas pastas existem (com a pasta do usuário temporária), e o texto
 //! da skill não deriva da CLI: todo código da tabela de saída e todo comando citado existem.
 
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ impl Home {
 
     fn run(&self, env: &[(&str, &Path)], args: &[&str]) -> Output {
         let mut cmd = Command::new(BIN);
-        cmd.args(args).env("HOME", &self.0).env_remove("CLAUDE_CONFIG_DIR").env_remove("XDG_CONFIG_HOME");
+        cmd.args(args).env("HOME", &self.0).env("USERPROFILE", &self.0).env_remove("CLAUDE_CONFIG_DIR").env_remove("XDG_CONFIG_HOME");
         for (key, value) in env {
             cmd.env(key, value);
         }
@@ -72,7 +72,8 @@ fn install_writes_the_canonical_copy_and_links_only_present_agents() {
     for dir in [".agents/skills/vpnconnect", ".claude/skills/vpnconnect", ".kiro/skills/vpnconnect"] {
         assert_installed(&home.0.join(dir));
     }
-    assert!(home.0.join(".claude/skills/vpnconnect").is_symlink());
+    // No Windows a skill é copiada: criar link simbólico pede privilégio.
+    assert_eq!(home.0.join(".claude/skills/vpnconnect").is_symlink(), !cfg!(windows));
     assert!(!home.0.join(".codeium").exists());
     assert!(!home.0.join(".config").exists());
 

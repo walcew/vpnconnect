@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use crate::models::*;
 
+#[cfg_attr(windows, path = "helper_client/windows.rs")]
 pub(crate) mod system;
 
 const TIMEOUT: Duration = Duration::from_secs(5);

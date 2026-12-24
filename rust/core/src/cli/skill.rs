@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::{CliError, Out};
 
+#[cfg_attr(windows, path = "skill/windows.rs")]
 mod system;
 
 /// A skill da versão instalada da CLI.

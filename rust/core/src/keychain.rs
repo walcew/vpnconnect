@@ -1,6 +1,7 @@
 //! O cofre de senhas, com um item por Profile. O do sistema fica em `system`; com `VPNCONNECT_TEST_HOME`,
 //! a senha fica num arquivo por conta em `keychain/`.
 
+#[cfg_attr(windows, path = "keychain/windows.rs")]
 mod system;
 
 fn account_for(profile_id: &str) -> String {

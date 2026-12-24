@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset};
 use serde_json::{json, Value};
-use vpnconnect_fake_helper::{change_to, current_state, event, refusal, response, FakeHelper};
+use vpnconnect_fake_helper::{change_to, current_state, event, host, refusal, response, FakeHelper};
 
 use super::snapshot::time_text_at;
 use super::*;
@@ -1023,15 +1023,12 @@ fn a_helper_that_is_gone_ends_the_session_and_the_login() {
     for (state, title, tone, buttons) in cases {
         let (shell, helper) = Shell::with_helper(&[browser("alpha")], state);
         shell.until("the session", |s| status(s, "alpha").is_some());
-        // Sem o socket, a reabertura do canal falha.
-        let socket = shell.dir.join("helper.sock");
-        std::fs::remove_file(&socket).unwrap();
-        helper.drop_connections();
+        helper.vanish();
         let s = shell.next();
         assert_eq!((face(&s), header(&s).subtitle.as_str()), ((title, tone, buttons), "The Helper stopped responding, so the session ended."));
 
         // O Helper que volta não tem Sessão: o motivo fica, e dá para conectar.
-        let helper = FakeHelper::with_state(&socket, idle());
+        let helper = FakeHelper::with_state(&shell.dir.join("helper.sock"), idle());
         shell.press("Connect");
         helper.wait_for("connect");
         helper.emit(connected("alpha"));
@@ -1603,9 +1600,7 @@ fn the_reason_of_a_switch_goes_with_the_session_that_did_not_end() {
 #[test]
 fn a_helper_that_dies_during_a_switch_ends_both() {
     let (shell, helper) = switching_with_a_dying_helper();
-    // Sem o socket, a reabertura do canal falha.
-    std::fs::remove_file(shell.dir.join("helper.sock")).unwrap();
-    helper.drop_connections();
+    helper.vanish();
     let s = shell.until("the Helper gone", |s| status(s, "alpha").is_none());
     assert_eq!((status(&s, "mike"), header(&s).subtitle.as_str()), (None, "Ready to connect."));
     let s = select(&shell, "alpha");
@@ -2645,8 +2640,7 @@ fn the_otp_request_goes_away_with_a_session_from_elsewhere_or_with_the_helper() 
     shell.until("the end", |s| status(s, "alpha").is_none());
     shell.connect("mike");
     shell.until_request();
-    std::fs::remove_file(shell.dir.join("helper.sock")).unwrap();
-    helper.drop_connections();
+    helper.vanish();
     let s = shell.until("no request", |s| s.request.is_none());
     assert_eq!((face(&s).0, header(&s).subtitle.as_str()), ("Couldn’t connect", "The Helper stopped responding."));
     assert!(sent(&helper).is_empty(), "{:?}", sent(&helper));
@@ -2838,8 +2832,7 @@ fn the_code_request_ends_with_the_login_or_with_an_answer_from_elsewhere() {
 
     let (shell, helper) = asked_for_a_code(accepts_the_code());
     shell.until_request();
-    std::fs::remove_file(shell.dir.join("helper.sock")).unwrap();
-    helper.drop_connections();
+    helper.vanish();
     assert_eq!(shell.next().request, None);
 }
 
@@ -3028,14 +3021,12 @@ fn another_certificate_after_trusting_is_asked_again() {
 
 #[test]
 fn a_certificate_the_profile_cannot_keep_is_a_failure() {
-    use std::os::unix::fs::PermissionsExt;
     let (shell, helper) = refused_certificate(&[browser("alpha")], &digest("aa"));
     let request = shell.until_request();
-    let mode = |m| std::fs::set_permissions(&shell.dir, std::fs::Permissions::from_mode(m)).unwrap();
-    mode(0o500);
+    host::lock(&shell.dir);
     shell.facade.trust_certificate(request.id);
     let s = shell.next();
-    mode(0o700);
+    host::unlock(&shell.dir);
     assert_eq!((&s.request, face(&s).0), (&None, "Couldn’t connect"));
     assert!(header(&s).subtitle.starts_with("Couldn’t save the certificate: "), "{}", header(&s).subtitle);
     assert_eq!(connects(&helper).len(), 1);
@@ -3079,8 +3070,7 @@ fn the_certificate_request_goes_away_with_a_new_login_or_the_helper() {
 
     let (shell, helper) = refused_certificate(&[browser("alpha")], &digest("aa"));
     let request = shell.until_request();
-    std::fs::remove_file(shell.dir.join("helper.sock")).unwrap();
-    helper.drop_connections();
+    helper.vanish();
     assert_eq!(shell.next().request, None);
     shell.facade.trust_certificate(request.id);
     shell.next();
