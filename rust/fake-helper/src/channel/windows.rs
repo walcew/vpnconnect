@@ -4,6 +4,7 @@
 use std::io::{ErrorKind, Read, Result, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::runtime::Runtime;
@@ -27,11 +28,20 @@ fn instance(name: &str, first: bool) -> Result<NamedPipeServer> {
     ServerOptions::new().first_pipe_instance(first).create(name)
 }
 
-/// Escuta no pipe de `path`, que ainda não existe.
+/// Escuta no pipe de `path`. O de um Helper falso que acabou de sumir ainda existe até a última thread dele soltar
+/// a conexão, e o Windows recusa o novo: tenta de novo por até 5 s.
 pub fn listen(path: &Path) -> Result<Box<dyn Listener>> {
     let name = pipe_name(path);
-    let next = Mutex::new(instance(&name, true)?);
-    Ok(Box::new(Pipes { name, next }))
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let first = loop {
+        match instance(&name, true) {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            r => break r?,
+        }
+    };
+    Ok(Box::new(Pipes { name, next: Mutex::new(first) }))
 }
 
 /// Solta o `accept` de quem escuta em `path`, com uma conexão que não diz nada.
