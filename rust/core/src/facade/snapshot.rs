@@ -23,6 +23,9 @@ pub struct Snapshot {
     pub edit: PanelButton,
     /// Só existe um por vez, e é do login em curso.
     pub request: Option<LoginRequest>,
+    /// O código do último pedido está no gateway, que pode recusá-lo e pedir outro: a casca que não quer fechar
+    /// o pedido até lá mostra este texto nele. O Cancel dele ainda vale.
+    pub checking_code: Option<String>,
     /// A sheet de Profile aberta. Um login pode pedir algo com ela aberta: o pedido vai por cima.
     pub editor: Option<ProfileEditor>,
     /// Por que o Connect está desligado pelo Helper, com o que fazer; vai no topo do painel.
@@ -332,6 +335,7 @@ pub(super) fn snapshot(
         sidebar_title: "Profiles".into(),
         profiles: rows,
         request: session.asking().map(|asking| login_request(asking, list)),
+        checking_code: session.checking_code().map(|_| "Checking the code…".into()),
         editor: editor.map(|e| e.view(list.iter().find(|p| p.id == e.profile_id), session.uses(&e.profile_id))),
         selected_id: selected.map(|p| p.id.clone()),
         panel,

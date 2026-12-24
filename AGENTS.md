@@ -38,6 +38,7 @@ A casca não decide e controle do sistema vem primeiro, como na do macOS. O que 
 - **`As<T>()` no lugar do cast** para o que uma API do WinRT devolve com um tipo mais geral (`Resources[…]`, `AppWindow.Presenter`): no Native AOT, o cast lança `InvalidCastException` e o `is` pode dar falso. Classe que herda de uma do WinUI é `partial`.
 - **Herde só dos controles básicos** (`Grid`, `Button`, `ListViewItem`, `MenuFlyoutItem`). Os que têm `TargetType="controls:…"` no `generic.xaml` do pacote (`InfoBar`, `NavigationView`, `Expander`) recusam o próprio estilo numa classe derivada, e o app cai quando o controle aparece: ponha o controle dentro da classe.
 - **O snapshot chega pela fila da thread da interface** (`DispatcherQueue`), e só redesenha o que mudou, para a lista não perder o foco nem a rolagem. Uma exceção ali, ou no `OnLaunched`, derruba o app com `0xc000027b`, sem a mensagem; para lê-la, grave num arquivo, por um momento, o `Message` do `Application.UnhandledException`.
+- **Diálogo só pela vaga da janela** (`DialogSlot`): um segundo `ContentDialog` aberto na janela lança uma exceção. Ninguém mais chama `ShowAsync`.
 - **Recurso novo é arquivo ao lado do executável**, aberto por caminho. Sem o MakePri, que só roda no Windows, `ms-appx` não funciona.
 
 ## Skills de agente

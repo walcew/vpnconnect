@@ -2870,6 +2870,46 @@ fn a_second_code_of_the_same_login_opens_a_new_request() {
     assert_ne!(first, second);
 }
 
+const CHECKING: Option<&str> = Some("Checking the code…");
+
+#[test]
+fn the_code_is_being_checked_until_the_gateway_asks_again_or_the_login_ends() {
+    for (state, asks_again) in [
+        (waiting_otp("alpha", "Wrong code. Enter the new one."), true),
+        (failed("Login failed: wrong code"), false),
+        (connected("alpha"), false),
+        (json!({"state": "waiting-push", "profile_id": "alpha"}), false),
+    ] {
+        let (shell, helper) = asked_for_a_code(accepts_the_code());
+        let s = shell.until("a request", |s| s.request.is_some());
+        assert_eq!(s.checking_code, None);
+        shell.facade.submit_code(s.request.unwrap().id, "0000".into());
+        let s = shell.next();
+        assert_eq!((s.request, s.checking_code.as_deref()), (None, CHECKING));
+        wait_for_requests(&helper, "otp", 1);
+        helper.emit(state);
+        let s = shell.until("the verdict", |s| s.checking_code.is_none());
+        assert_eq!(s.request.is_some(), asks_again);
+
+        // O login seguinte não herda o código deste.
+        helper.emit(idle());
+        helper.emit(connecting("alpha"));
+        let s = shell.until("the next login", |s| status(s, "alpha") == Some(("Connecting…", Tone::Busy)));
+        assert_eq!(s.checking_code, None);
+    }
+}
+
+#[test]
+fn cancel_while_the_code_is_checked_cancels_the_login() {
+    let (shell, helper) = asked_for_a_code(accepts_the_code());
+    let request = shell.until_request();
+    shell.facade.submit_code(request.id, "0000".into());
+    wait_for_requests(&helper, "otp", 1);
+    shell.facade.cancel_request(request.id);
+    shell.until("the cancel", |s| s.checking_code.is_none());
+    wait_for_requests(&helper, "disconnect", 1);
+}
+
 #[test]
 fn a_second_code_is_asked_even_if_the_channel_lost_what_came_between() {
     // O Helper aceita o código, e o `connecting` não chega à janela.
