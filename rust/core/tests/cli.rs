@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use serde_json::{json, Value};
-use vpnconnect_fake_helper::{change_to, current_state, event, hang_up, refusal, response, state, unauthorized, FakeHelper};
+use vpnconnect_fake_helper::{change_to, current_state, event, hang_up, host, refusal, response, state, unauthorized, FakeHelper};
 
 const BIN: &str = env!("CARGO_BIN_EXE_vpnconnect");
 
@@ -117,6 +117,14 @@ fn help_exits_zero() {
     let out = Home::new().run(&["--help"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(text(&out.stdout).contains("status"), "{}", text(&out.stdout));
+}
+
+#[test]
+fn no_arguments_print_the_same_as_help() {
+    let home = Home::new();
+    let out = home.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), text(&home.run(&["--help"]).stdout));
 }
 
 #[test]
@@ -583,11 +591,10 @@ fn connect_timeout_cancels_the_login() {
 fn ctrl_c_during_connect_cancels_the_login_and_exits_130() {
     let home = home_with_corp(&[]);
     let helper = FakeHelper::idle(&home.socket(), vec![state(json!({"state": "connecting", "profile_id": "p1"}))]);
-    let child = home.command(&["connect", "Corp"]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let child = host::interruptible(&mut home.command(&["connect", "Corp"])).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
 
     helper.wait_for("connect");
-    // SAFETY: SIGINT ao filho que este teste criou.
-    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    host::interrupt(&child);
     let out = child.wait_with_output().unwrap();
 
     assert_eq!(out.status.code(), Some(130), "{}", text(&out.stderr));
@@ -655,11 +662,11 @@ fn connect_sends_the_system_dns_when_the_fallback_is_on() {
 
     assert_eq!(home.run(&["connect", "Corp"]).status.code(), Some(0));
 
-    // O DNS do sistema varia por máquina: confere que veio o que o `scutil --dns` mostra.
-    let scutil = text(&Command::new("scutil").arg("--dns").output().unwrap().stdout);
+    // O DNS do sistema varia por máquina: confere que veio o que ele mostra.
+    let shown = host::shown_dns();
     let servers = connect_request(&helper)["profile"]["dns_fallback_servers"].clone();
     for server in servers.as_array().unwrap() {
-        assert!(scutil.contains(server.as_str().unwrap()), "{server} not in scutil --dns");
+        assert!(shown.contains(server.as_str().unwrap()), "{server} not in {shown}");
     }
 }
 
@@ -786,7 +793,7 @@ struct Watch {
 
 impl Watch {
     fn spawn(home: &Home, args: &[&str]) -> Self {
-        let mut child = home.command(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut child = host::interruptible(&mut home.command(args)).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
         let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -808,8 +815,7 @@ impl Watch {
 
     /// Ctrl-C no filho e o código de saída dele.
     fn interrupt(mut self) -> Option<i32> {
-        // SAFETY: SIGINT ao filho que este teste criou.
-        unsafe { libc::kill(self.child.id() as i32, libc::SIGINT) };
+        host::interrupt(&self.child);
         self.child.wait().unwrap().code()
     }
 }
@@ -1257,16 +1263,14 @@ fn profile_rm_keeps_the_profile_when_the_keychain_refuses() {
 
 #[test]
 fn profile_rm_keeps_the_password_when_the_profiles_cannot_be_written() {
-    use std::os::unix::fs::PermissionsExt;
     // O diretório ou o próprio arquivo, que o Finder também bloqueia.
-    for (locked, mode, restored) in [("", 0o500, 0o700), ("profiles.json", 0o400, 0o600)] {
+    for locked in ["", "profiles.json"] {
         let home = home_with_corp(&[]);
-        let chmod = |m| std::fs::set_permissions(home.0.join(locked), std::fs::Permissions::from_mode(m)).unwrap();
-        chmod(mode);
+        host::lock(&home.0.join(locked));
 
         let out = home.run(&["profile", "rm", "Corp", "--json"]);
 
-        chmod(restored);
+        host::unlock(&home.0.join(locked));
         assert_refused(&out, 255, "CLI_ERROR");
         assert_eq!(home.stored_profiles()[0]["id"], "p1", "{locked}");
         assert_eq!(home.stored_password("p1").as_deref(), Some("s3cret"), "{locked}");
@@ -1346,18 +1350,21 @@ fn set_password_reads_stdin_and_strips_one_trailing_newline() {
     let home = Home::new();
     home.profiles(json!([profile("p1", "Corp")]));
 
-    let out = home.run_with_stdin(&["profile", "set-password", "Corp", "--password-stdin", "--json"], "s3 cret\n");
+    // A quebra do Unix e a que o PowerShell acrescenta.
+    for (input, stored) in [("s3 cret\n", "s3 cret"), ("s3 cret2\r\n", "s3 cret2")] {
+        let out = home.run_with_stdin(&["profile", "set-password", "Corp", "--password-stdin", "--json"], input);
 
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(home.stored_password("p1").as_deref(), Some("s3 cret"));
-    assert_eq!(json_out(&out)["has_password"], true);
-    assert!(!text(&out.stdout).contains("s3 cret") && !text(&out.stderr).contains("s3 cret"));
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(home.stored_password("p1").as_deref(), Some(stored));
+        assert_eq!(json_out(&out)["has_password"], true);
+        assert!(!text(&out.stdout).contains("s3 cret") && !text(&out.stderr).contains("s3 cret"));
+    }
 }
 
 #[test]
 fn set_password_refuses_an_empty_password_and_keeps_the_old_one() {
     let home = home_with_corp(&[]);
-    for input in ["", "\n"] {
+    for input in ["", "\n", "\r\n"] {
         let out = home.run_with_stdin(&["profile", "set-password", "Corp", "--password-stdin", "--json"], input);
         assert_refused(&out, 255, "INVALID_ARGUMENT");
     }
@@ -1716,17 +1723,12 @@ fn helper_status_without_a_helper_reports_it_not_running_and_exits_0() {
     assert_eq!(helper_field(&text(&text_out.stdout), "running:"), "false");
 }
 
-/// Roda `helper install` ou `uninstall` com um `osascript` falso no PATH, que nem um erro no código deixa
-/// para trás: devolve a saída, o `code` e a mensagem, e confere que ele não foi chamado.
+/// Roda `helper install` ou `uninstall` com um falso do pedido de administrador no PATH, que nem um erro no
+/// código deixa para trás: devolve a saída, o `code` e a mensagem, e confere que ele não foi chamado.
 fn change_helper(home: &Home, cmd: &str) -> (Option<i32>, String, String) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let (osascript, called) = (home.0.join("osascript"), home.0.join("osascript-called"));
-    std::fs::write(&osascript, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", called.display())).unwrap();
-    std::fs::set_permissions(&osascript, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:/usr/bin:/bin", home.0.display());
-    let out = home.command(&["helper", cmd, "--json"]).env("PATH", path).output().unwrap();
-    assert!(!called.exists(), "osascript ran");
+    let asked = host::fake_admin_prompt(&home.0);
+    let out = home.command(&["helper", cmd, "--json"]).env("PATH", &home.0).output().unwrap();
+    assert!(!asked.exists(), "the administrator prompt ran");
     let error = json_err(&out)["error"].clone();
     (out.status.code(), error["code"].as_str().unwrap().to_string(), error["message"].as_str().unwrap().to_string())
 }

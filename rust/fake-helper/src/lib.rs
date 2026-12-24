@@ -10,12 +10,14 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use serde_json::{json, Value};
 
 use channel::Connection;
 
 pub mod channel;
+pub mod host;
 
 type Script = dyn Fn(&Value) -> Vec<Value> + Send + Sync;
 
@@ -24,6 +26,9 @@ pub struct FakeHelper {
     socket: PathBuf,
     requests: Arc<Mutex<Vec<Value>>>,
     live: Arc<Mutex<Live>>,
+    /// A thread do `accept`, dona do canal. Só o [`FakeHelper::vanish`] a espera: num fim de teste o diretório
+    /// pode já ter sumido, e com ele o jeito de a acordar.
+    listening: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// O estado atual e as conexões que já o receberam, sob o mesmo lock: nenhuma perde uma mudança.
@@ -44,10 +49,8 @@ impl Live {
 
 impl Drop for FakeHelper {
     fn drop(&mut self) {
-        self.live.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.close();
         self.drop_connections();
-        // Acorda o `accept`, que então vê o fim.
-        channel::wake(&self.socket);
     }
 }
 
@@ -59,13 +62,13 @@ impl FakeHelper {
         let live = Arc::new(Mutex::new(Live { state, streams: Vec::new(), closed: false }));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let script: Arc<Script> = Arc::new(script);
-        let helper = Self { socket: socket.to_path_buf(), requests: requests.clone(), live: live.clone() };
-        std::thread::spawn(move || {
+        let (all_live, all_requests) = (live.clone(), requests.clone());
+        let listening = std::thread::spawn(move || {
             while let Ok(mut stream) = listener.accept() {
-                if live.lock().unwrap().closed {
+                if all_live.lock().unwrap().closed {
                     break;
                 }
-                let (live, script, log) = (live.clone(), script.clone(), requests.clone());
+                let (live, script, log) = (all_live.clone(), script.clone(), all_requests.clone());
                 std::thread::spawn(move || {
                     let reader = BufReader::new(stream.try_clone().unwrap());
                     let mut greeted = false;
@@ -103,7 +106,7 @@ impl FakeHelper {
                 });
             }
         });
-        helper
+        Self { socket: socket.to_path_buf(), requests, live, listening: Mutex::new(Some(listening)) }
     }
 
     /// Helper que responde `status` com o estado atual, `version` com a versão e o resto com ok.
@@ -142,6 +145,22 @@ impl FakeHelper {
         for stream in self.live.lock().unwrap_or_else(|e| e.into_inner()).streams.drain(..) {
             stream.close();
         }
+    }
+
+    /// Some como um Helper que morreu: ninguém mais conecta, e as conexões abertas caem. O endereço fica livre
+    /// para outro.
+    pub fn vanish(&self) {
+        self.close();
+        if let Some(listening) = self.listening.lock().unwrap().take() {
+            listening.join().unwrap();
+        }
+        self.drop_connections();
+    }
+
+    fn close(&self) {
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        // Acorda o `accept`, que então vê o fim e solta o canal.
+        channel::wake(&self.socket);
     }
 
     /// Helper sem sessão, na versão do app: `status` responde `disconnected` e o `connect`

@@ -1,5 +1,6 @@
 //! A CLI `vpnconnect`: um modo do executável do app (ADR 0003). Com argumentos, o ponto
-//! de entrada roda [`main`] e a GUI nem inicializa; sem argumentos, abre a GUI.
+//! de entrada roda [`main`] e a GUI nem inicializa; sem argumentos, abre a GUI. No Windows a CLI é um executável
+//! próprio (ADR 0008), que chama [`main`] sempre.
 //!
 //! Comando novo: a variante em [`args::Cmd`] e um módulo aqui que recebe o [`Out`], fala com o
 //! Helper por `helper_client` e imprime por [`Out::emit`]. Erros voltam como [`CliError`], que
@@ -34,7 +35,9 @@ pub fn wants_cli() -> bool {
 /// Roda o comando e devolve o código de saída, que quem chama entrega ao sistema.
 pub fn main() -> u8 {
     interrupt::exits_130();
-    let cli = match Cli::try_parse() {
+    // Sem argumentos só chega aqui a CLI que é um executável próprio, como no Windows (ADR 0008): mostra a ajuda.
+    let args = std::env::args_os().chain((std::env::args_os().len() < 2).then(|| "--help".into()));
+    let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(e) => return output::usage_error(e),
     };

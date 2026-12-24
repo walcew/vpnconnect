@@ -1,3 +1,4 @@
+#[cfg_attr(windows, path = "dns_manager/windows.rs")]
 mod system;
 
 /// Os servidores DNS IPv4 configurados no sistema (por DHCP ou à mão), sem repetição e na ordem dele.

@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+#[cfg_attr(windows, path = "paths/windows.rs")]
 mod system;
 
 /// Só em build de debug: `VPNCONNECT_TEST_HOME` isola os testes de ponta a ponta da CLI.

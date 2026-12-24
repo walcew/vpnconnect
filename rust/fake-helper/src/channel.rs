@@ -2,11 +2,12 @@
 
 use std::io::{Read, Result, Write};
 
+#[cfg_attr(windows, path = "channel/windows.rs")]
 mod system;
 
 pub use system::{listen, wake};
 
-/// Onde o Helper falso escuta, aberto por [`listen`].
+/// Onde o Helper falso escuta, aberto por [`listen`]. Solto, ninguém mais conecta.
 pub trait Listener: Send {
     /// Espera o próximo cliente.
     fn accept(&self) -> Result<Box<dyn Connection>>;

@@ -604,19 +604,17 @@ fn a_cancelled_creation_leaves_no_password_behind() {
 
 #[test]
 fn a_profile_that_cannot_be_written_puts_the_old_password_back() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = home(&[profile("alpha")]);
     std::fs::write(dir.join("vpn-alpha"), "old").unwrap();
     let (keychain, answer, asked) = slow_writes(&dir);
     let shell = Shell::open_with_keychain(dir, keychain);
     shell.next();
     let editor = shell.edit("alpha");
-    let mode = |m| std::fs::set_permissions(&shell.dir, std::fs::Permissions::from_mode(m)).unwrap();
-    mode(0o500);
+    host::lock(&shell.dir);
     shell.facade.save_profile(editor.id, editor.draft, "new".into());
     answer.send(true).unwrap();
     let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
-    mode(0o700);
+    host::unlock(&shell.dir);
     assert!(error(&s).starts_with("Failed to write profiles: "), "{}", error(&s));
     assert_eq!([asked_to_save(&asked), asked_to_save(&asked)], ["new", "old"]);
 }
@@ -1122,17 +1120,15 @@ fn a_session_that_starts_while_the_password_is_deleted_keeps_the_profile_and_war
 
 #[test]
 fn a_file_that_does_not_take_writes_is_refused_before_the_keychain() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = home(&[profile("alpha")]);
     let (keychain, _answer, asked) = slow_deletes(&dir);
     let shell = Shell::open_with_keychain(dir, keychain);
     shell.next();
     let editor = asking_to_delete(&shell, "alpha");
-    let mode = |m| std::fs::set_permissions(&shell.dir, std::fs::Permissions::from_mode(m)).unwrap();
-    mode(0o500);
+    host::lock(&shell.dir);
     shell.facade.delete_profile(editor.id);
     let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
-    mode(0o700);
+    host::unlock(&shell.dir);
     assert!(error(&s).starts_with("Failed to write profiles: "), "{}", error(&s));
     assert!(asked.try_recv().is_err(), "the password was sent to the Keychain");
     assert_eq!(saved_names(&shell), ["alpha"]);

@@ -3,6 +3,7 @@
 use crate::models::is_web_url;
 use crate::paths;
 
+#[cfg_attr(windows, path = "browser/windows.rs")]
 mod system;
 
 /// Abre a URL do login SAML no navegador padrão. No test home só a registra em `opened-urls`:

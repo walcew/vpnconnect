@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::{helper_client, paths};
 
+#[cfg_attr(windows, path = "helper_installer/windows.rs")]
 mod system;
 
 /// No modo de teste, "instalado" é este arquivo do diretório de teste.

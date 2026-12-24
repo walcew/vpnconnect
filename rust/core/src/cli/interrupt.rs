@@ -2,6 +2,7 @@
 
 use super::output::EXIT_INTERRUPTED;
 
+#[cfg_attr(windows, path = "interrupt/windows.rs")]
 mod system;
 
 /// Ctrl-C sai com 130 em qualquer ponto. Comando que precisa desfazer algo antes (ex.: cancelar
