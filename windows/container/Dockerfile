@@ -8,9 +8,11 @@ RUN cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-
 
 # A versão completa: o Native AOT cruzado depende de partes internas do SDK, e ele traz o ILCompiler e o runtime.
 FROM mcr.microsoft.com/dotnet/sdk:10.0.405
-# gcc: os build scripts do Rust. librsvg2-bin e icoutils: o ícone.
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev lld llvm librsvg2-bin icoutils \
-  && rm -rf /var/lib/apt/lists/*
+# gcc: os build scripts do Rust. clang: o C e o assembly do ring, que o Helper usa; com o nome clang-cl, que o
+# Ubuntu não cria, ele aceita as opções do cl.exe. librsvg2-bin e icoutils: o ícone. unzip: o Wintun. wixl e
+# msitools: o MSI.
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev clang lld llvm librsvg2-bin icoutils unzip wixl msitools \
+  && ln -s clang /usr/bin/clang-cl && rm -rf /var/lib/apt/lists/*
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 COPY --from=rust /usr/local/cargo/bin /usr/local/cargo/bin
 ENV RUSTUP_HOME=/usr/local/rustup PATH="/usr/local/cargo/bin:$PATH" \

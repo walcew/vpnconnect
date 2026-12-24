@@ -11,9 +11,15 @@ manifest=/src/rust/Cargo.toml
 
 # O runtime do C vai dentro da DLL: o VCRUNTIME140.dll não vem com o Windows. O 4099 é o aviso de que o SDK
 # não traz os símbolos de depuração dele.
-RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" \
-  cargo xwin rustc --locked --manifest-path "$manifest" --profile "$profile" --target "$target" -p vpnconnect-core --lib --crate-type cdylib
-core="$CARGO_TARGET_DIR/$target/$config/vpnconnect_core.dll"
+export RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099"
+cargo xwin rustc --locked --manifest-path "$manifest" --profile "$profile" --target "$target" -p vpnconnect-core --lib --crate-type cdylib
+# No ARM64 o ring troca o clang-cl por clang, que não conhece o /imsvc com que o cargo-xwin lhe diz onde está o SDK. O
+# clang troca as próprias opções pelo que esta variável manda.
+[ "$arch" != aarch64 ] || export CCC_OVERRIDE_OPTIONS='# s/^.imsvc$/-isystem/'
+cargo xwin build --locked --manifest-path "$manifest" --profile "$profile" --target "$target" -p vpnconnect-core -p vpnconnect-helper \
+  --bin vpnconnect --bin vpnconnect-helper
+built="$CARGO_TARGET_DIR/$target/$config"
+core="$built/vpnconnect_core.dll"
 
 # Fora do virtiofs do colima, e descartado com o contêiner.
 shell=/tmp/shell
@@ -33,17 +39,25 @@ done
 icotool --create --output AppIcon.ico 16.png 20.png 24.png 32.png 40.png 48.png 64.png --raw=256.png
 
 version="$(cargo pkgid --manifest-path "$manifest" -p vpnconnect-core)"
+version="${version##*[#@]}"
 out="/build/app/$config/$arch"
 rm -rf "$out"
 # O .NET só liga o Native AOT no próprio sistema; o link.sh faz as vezes do link.exe, e o mt.sh, do mt.exe.
-XWIN_ARCH="$arch" dotnet publish -c Release -r "$rid" -o "$out" -p:Version="${version##*[#@]}" \
+XWIN_ARCH="$arch" dotnet publish -c Release -r "$rid" -o "$out" -p:Version="$version" \
   -p:DisableUnsupportedError=true -p:IlcUseEnvironmentalTools=true \
   -p:CppLinker=/src/windows/container/link.sh -p:ManifestTool=/src/windows/container/mt.sh
-cp "$core" AppIcon.ico "$out/"
+cp "$core" "$built/vpnconnect.exe" "$built/vpnconnect-helper.exe" AppIcon.ico "$out/"
+/src/windows/wintun.sh "$arch" "$out"
 rm -f "$out"/*.pdb
 # Sem o MakePri, que só roda no Windows: a PRI dos controles do WinUI faz as vezes da do app.
 cp "$out/Microsoft.UI.Xaml.Controls.pri" "$out/resources.pri"
-if llvm-objdump -p "$out/vpnconnect_core.dll" "$out/VPN Connect.exe" | grep -i 'DLL Name: vcruntime'; then
+if llvm-objdump -p "$out/vpnconnect_core.dll" "$out"/*.exe | grep -i 'DLL Name: vcruntime'; then
   echo "build.sh: the app depends on the VC++ runtime" >&2
   exit 1
 fi
+
+[ "$config" = release ] || exit 0
+# Os nomes seguem os do DMG.
+case "$arch" in x86_64) asset_arch=x64 ;; *) asset_arch="$arch" ;; esac
+rm -f "/build/app/$config"/*_"$asset_arch".msi
+/src/windows/container/msi.sh "$out" "$arch" "$version" "/build/app/$config/VPN.Connect_${version}_$asset_arch.msi"
