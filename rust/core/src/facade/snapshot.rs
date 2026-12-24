@@ -319,7 +319,7 @@ pub(super) fn snapshot(
         (None, Ok(_)) => Panel::Message {
             title: NO_PROFILES.into(),
             text: "A Profile keeps the gateway address and how you sign in. Add one to connect.".into(),
-            button: Some(new_profile.clone()),
+            button: Some(PanelButton { prominent: true, ..new_profile.clone() }),
         },
     };
     // Só onde há um Connect a explicar: sobre o dono da Sessão, o aviso não ajuda em nada.

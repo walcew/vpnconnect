@@ -747,13 +747,14 @@ fn what_opens_a_sheet_is_disabled_while_a_sheet_or_a_request_is_open() {
     let s = shell.until("the code request", |s| s.request.is_some());
     assert_eq!(enabled(&s), [Some(false), Some(false), None]);
 
-    // Sem nenhum Profile, o convite do painel é o mesmo botão.
+    // Sem nenhum Profile, o convite do painel é o mesmo botão, em destaque.
     let shell = Shell::open(&[]);
     shell.next();
     shell.facade.perform(Command::NewProfile);
     let s = shell.next();
     let Panel::Message { button, .. } = &s.panel else { panic!("{:?}", s.panel) };
-    assert_eq!((button.as_ref(), s.new_profile.enabled), (Some(&s.new_profile), false));
+    let invite = PanelButton { prominent: true, ..s.new_profile.clone() };
+    assert_eq!((button.as_ref(), s.new_profile.enabled), (Some(&invite), false));
 }
 
 /// Abre a sheet do Profile e a confirmação da exclusão.

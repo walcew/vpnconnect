@@ -404,7 +404,7 @@ fn without_profiles_the_panel_explains_what_one_is() {
         Panel::Message {
             title: "No Profiles yet".into(),
             text: "A Profile keeps the gateway address and how you sign in. Add one to connect.".into(),
-            button: Some(s.new_profile.clone()),
+            button: Some(PanelButton { prominent: true, ..s.new_profile.clone() }),
         }
     );
     assert_eq!((s.new_profile.label.as_str(), s.new_profile.command, s.edit.enabled), ("New Profile", Command::NewProfile, false));

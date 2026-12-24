@@ -46,6 +46,15 @@ sealed partial class CommandButton : Button
         if (glyph is null)
             Style = Styles.Get(button.Prominent ? "AccentButtonStyle" : "DefaultButtonStyle");
         IsEnabled = Commands.CanPerform(button);
+        AllowFocusWhenDisabled = false;
+    }
+
+    /// Sem comando até o próximo `Render`, mas ainda com o foco.
+    public void Suspend()
+    {
+        shown = null;
+        AllowFocusWhenDisabled = true;
+        IsEnabled = false;
     }
 }
 
