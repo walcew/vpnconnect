@@ -925,8 +925,8 @@ async fn keepalive_goes_out_at_the_interval_the_gateway_announces() {
 async fn healthy_session_stays_connected_past_three_keepalive_intervals() {
     let _ports = SAML_PORTS.lock().await;
     let (gw, mut c, os, _, _session) = connected(CheckpointOptions::default(), fast(), |s| s).await;
-    tokio::time::sleep(KEEPALIVE * 6).await;
-    assert!(gw.keepalives() >= 4, "only {} keepalives", gw.keepalives());
+    // O 6º keepalive prova que ela passou de três intervalos, sem contar os que cabem num tempo fixo.
+    wait_for_keepalives(&gw, 6, Duration::from_secs(5)).await;
     assert_still_connected(&mut c).await;
     assert!(!os.applied().is_empty());
 }
