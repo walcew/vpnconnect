@@ -6,7 +6,8 @@ RUN cargo install --locked cargo-xwin --version 0.25.0
 # A versão depois do "+" é a do UniFFI do rust/core/Cargo.toml: as duas mudam juntas.
 RUN cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.11.1+v0.31.0 uniffi-bindgen-cs
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0
+# A versão completa: o Native AOT cruzado depende de partes internas do SDK, e ele traz o ILCompiler e o runtime.
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405
 # gcc: os build scripts do Rust. librsvg2-bin e icoutils: o ícone.
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev lld llvm librsvg2-bin icoutils \
   && rm -rf /var/lib/apt/lists/*
