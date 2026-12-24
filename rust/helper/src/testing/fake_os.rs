@@ -36,6 +36,8 @@ pub struct FakeOs {
     calls: Mutex<Vec<OsCall>>,
     packets: Mutex<Option<Packets>>,
     add_route: Failure,
+    /// O servidor que o `add_dns_route` recusa, como o macOS com o roteador da rede local.
+    refused_dns_route: Option<Ipv4Addr>,
     add_gateway_route: Failure,
     set_dns: Failure,
     /// O próximo `move_gateway_route` falha (default ainda ausente na troca de Wi-Fi).
@@ -53,6 +55,7 @@ impl Default for FakeOs {
             calls: Mutex::default(),
             packets: Mutex::default(),
             add_route: Failure::None,
+            refused_dns_route: None,
             add_gateway_route: Failure::None,
             set_dns: Failure::None,
             fail_next_move: AtomicBool::new(false),
@@ -83,6 +86,13 @@ impl FakeOs {
     pub fn failing_add_route(failure: Failure) -> Self {
         let mut os = Self::default();
         os.add_route = failure;
+        os
+    }
+
+    /// Fake cujo `add_dns_route` recusa só este servidor.
+    pub fn refusing_dns_route(server: Ipv4Addr) -> Self {
+        let mut os = Self::default();
+        os.refused_dns_route = Some(server);
         os
     }
 
@@ -140,6 +150,12 @@ impl Os for FakeOs {
         self.record(OsCall::Up { ip, peer, mtu });
         *self.packets.lock().unwrap() = Some(packets);
         Ok(())
+    }
+    fn add_dns_route(&self, server: Ipv4Addr) -> Result<(), String> {
+        if self.refused_dns_route == Some(server) {
+            return Err("fake add_dns_route refusal".into());
+        }
+        self.add_route(Route { addr: server, mask: Ipv4Addr::BROADCAST })
     }
     fn add_route(&self, route: Route) -> Result<(), String> {
         self.record(OsCall::AddRoute(route));

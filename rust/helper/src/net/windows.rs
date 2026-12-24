@@ -86,6 +86,10 @@ impl Os for SystemOs {
         }
     }
 
+    fn add_dns_route(&self, server: Ipv4Addr) -> Result<(), String> {
+        self.add_route(host(server))
+    }
+
     fn add_gateway_route(&self, gateway: IpAddr) -> Result<IpAddr, String> {
         let gateway = ipv4(gateway)?;
         let (luid, via) = default_route(self.tunnel_luid())?;

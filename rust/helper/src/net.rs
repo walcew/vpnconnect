@@ -116,6 +116,9 @@ pub trait Os: Send + Sync {
     fn up(&self, ip: Ipv4Addr, peer: Ipv4Addr, mtu: u16, packets: Packets) -> Result<(), String>;
     /// Rota pela interface do túnel.
     fn add_route(&self, route: Route) -> Result<(), String>;
+    /// Dá ao servidor DNS da VPN um /32 pela interface do túnel; Ok também se ele já sai por ela. Erro se a rota dele
+    /// é de outra interface.
+    fn add_dns_route(&self, server: Ipv4Addr) -> Result<(), String>;
     /// /32 do gateway pelo default atual; devolve o next-hop usado.
     fn add_gateway_route(&self, gateway: IpAddr) -> Result<IpAddr, String>;
     /// Leva o /32 do gateway para o default atual sem removê-lo antes (o tráfego do gateway nunca
@@ -212,16 +215,20 @@ fn remove_state(path: &Path) {
 
 /// Aplica a config, marcando em `applied` cada passo que deu certo. Em erro (ou pânico),
 /// o chamador faz `teardown` para desfazer o que entrou. A falha do DNS não é fatal: o túnel
-/// sobe sem DNS e `Ok(Some(aviso))` diz por quê.
-pub fn apply(os: &dyn Os, config: &TunnelConfig, packets: Packets, applied: &Mutex<Applied>) -> Result<Option<String>, String> {
+/// sobe sem ele, ou só com os servidores que deram certo, a config fica com o que foi aplicado e
+/// `Ok(Some(aviso))` diz por quê. `vpn_dns`: os servidores DNS são os da VPN, e não os do fallback, que
+/// podem ser da rede local e continuam por fora do túnel.
+pub fn apply(os: &dyn Os, config: &mut TunnelConfig, vpn_dns: bool, packets: Packets, applied: &Mutex<Applied>) -> Result<Option<String>, String> {
     // O /32 entra antes das rotas do túnel para o gateway nunca ser roteado por dentro dele.
     let via = os.add_gateway_route(config.gateway)?;
     record(os, applied, |a| (a.gateway_route, a.gateway_via) = (Some(config.gateway), Some(via)));
     os.up(config.ip, config.peer, config.mtu, packets)?;
     applied.lock().unwrap().interface = true;
-    for route in tunnel_routes(config) {
-        os.add_route(route)?;
+    let routes = tunnel_routes(config);
+    for route in &routes {
+        os.add_route(*route)?;
     }
+    let left_out = if vpn_dns { add_dns_routes(os, config, &routes) } else { None };
     if !config.dns_servers.is_empty() {
         // Em full tunnel o DNS do sistema também sai pelo túnel, e o gateway pode bloquear DNS
         // externo: o da VPN resolve todos os nomes. Restringir aos sufixos só vale em split tunnel.
@@ -229,10 +236,39 @@ pub fn apply(os: &dyn Os, config: &TunnelConfig, packets: Packets, applied: &Mut
         record(os, applied, |a| a.dns = true);
         if let Err(e) = os.set_dns(&config.dns_servers, &config.dns_suffixes, is_full_tunnel(config)) {
             record(os, applied, |a| a.dns = false);
-            return Ok(Some(format!("DNS setup failed, tunnel stays up without DNS: {}", e)));
+            return Ok(Some(without_dns(config, e)));
         }
+    } else if let Some(e) = left_out {
+        return Ok(Some(without_dns(config, e)));
     }
-    Ok(None)
+    Ok(left_out)
+}
+
+/// Tira o DNS da config, para o estado não anunciar o que não foi aplicado, e devolve o aviso.
+fn without_dns(config: &mut TunnelConfig, reason: String) -> String {
+    config.dns_servers.clear();
+    config.dns_suffixes.clear();
+    format!("DNS setup failed, tunnel stays up without DNS: {}", reason)
+}
+
+/// Dá um /32 pelo túnel a cada servidor DNS que as `routes` já levam: se o endereço dele existe também na rede local, a
+/// rota dela é mais específica que as do túnel, e a pergunta sairia por ela. O gateway fica de fora, porque o /32 dele é
+/// o da interface física. Tira da config o servidor cuja rota o sistema recusa e devolve o aviso.
+fn add_dns_routes(os: &dyn Os, config: &mut TunnelConfig, routes: &[Route]) -> Option<String> {
+    let mut left_out = Vec::new();
+    config.dns_servers.retain(|&server| {
+        let address = u64::from(u32::from(server));
+        let in_tunnel = routes.iter().filter_map(Route::range).any(|(start, end)| (start..end).contains(&address));
+        if !in_tunnel || config.gateway == server {
+            return true;
+        }
+        let added = os.add_dns_route(server);
+        if let Err(e) = &added {
+            left_out.push(format!("VPN DNS server {} left out, it is not reachable through the tunnel: {}", server, e));
+        }
+        added.is_ok()
+    });
+    (!left_out.is_empty()).then(|| left_out.join("; "))
 }
 
 /// Tira de `config.routes` a rota anunciada que é exatamente o /32 do gateway: ela colidiria com o
@@ -321,7 +357,7 @@ pub fn rehome_gateway_route(os: &dyn Os, gateway: IpAddr, applied: &Mutex<Applie
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::fake_os::{Failure, FakeOs};
+    use crate::testing::fake_os::{Failure, FakeOs, OsCall};
 
     fn cidr(text: &str) -> Route {
         Route::parse_cidr(text).unwrap()
@@ -349,9 +385,59 @@ mod tests {
         config.dns_servers = vec![Ipv4Addr::new(10, 1, 0, 53)];
         let (_gateway, rx) = mpsc::channel(1);
         let packets = Packets { tx: mpsc::channel(1).0, rx };
-        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(&os, &config, packets, &Mutex::default())));
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(&os, &mut config, true, packets, &Mutex::default())));
         assert!(died.is_err());
         assert_eq!(os.saved_state().unwrap()["dns"], true);
+    }
+
+    /// Aplica a config com estes servidores DNS, da VPN ou do fallback. Devolve as rotas pelo túnel, os servidores que
+    /// ficaram e o aviso.
+    fn apply_dns(os: &FakeOs, mut config: TunnelConfig, servers: &[&str], from_vpn: bool) -> (Vec<String>, Vec<String>, Option<String>) {
+        config.dns_servers = servers.iter().map(|s| s.parse().unwrap()).collect();
+        let (_gateway, rx) = mpsc::channel(1);
+        let warning = apply(os, &mut config, from_vpn, Packets { tx: mpsc::channel(1).0, rx }, &Mutex::default()).unwrap();
+        let routes = os.calls().iter().filter_map(|c| if let OsCall::AddRoute(r) = c { Some(r.to_string()) } else { None }).collect();
+        let set = os.calls().into_iter().find_map(|c| if let OsCall::SetDns { servers, .. } = c { Some(servers) } else { None });
+        assert_eq!(set.unwrap_or_default(), config.dns_servers);
+        (routes, config.dns_servers.iter().map(Ipv4Addr::to_string).collect(), warning)
+    }
+
+    #[test]
+    fn vpn_dns_servers_inside_the_tunnel_get_their_own_route() {
+        // Em full tunnel, todos.
+        let (routes, servers, _) = apply_dns(&FakeOs::default(), config_with(&[], true), &["192.168.1.53", "10.1.0.53"], true);
+        assert_eq!(routes, ["0.0.0.0/1", "128.0.0.0/1", "192.168.1.53/32", "10.1.0.53/32"]);
+        assert_eq!(servers, ["192.168.1.53", "10.1.0.53"]);
+        // Em split, só o que as Redes pela VPN já levam: um DNS público segue por fora.
+        let (routes, servers, _) = apply_dns(&FakeOs::default(), config_with(&["10.0.0.0/8"], false), &["10.1.0.53", "198.51.100.53"], true);
+        assert_eq!(routes, ["10.0.0.0/8", "10.1.0.53/32"]);
+        assert_eq!(servers, ["10.1.0.53", "198.51.100.53"]);
+    }
+
+    #[test]
+    fn the_gateway_and_the_system_dns_servers_stay_out_of_the_tunnel() {
+        let (routes, servers, _) = apply_dns(&FakeOs::default(), config_with(&[], true), &["203.0.113.5", "10.1.0.53"], true);
+        assert_eq!(routes, ["0.0.0.0/1", "128.0.0.0/1", "10.1.0.53/32"]);
+        assert_eq!(servers, ["203.0.113.5", "10.1.0.53"]);
+        let (routes, servers, _) = apply_dns(&FakeOs::default(), config_with(&[], true), &["192.168.1.1", "8.8.8.8"], false);
+        assert_eq!(routes, ["0.0.0.0/1", "128.0.0.0/1"]);
+        assert_eq!(servers, ["192.168.1.1", "8.8.8.8"]);
+    }
+
+    /// Perguntar a ele levaria os nomes da VPN para a rede local.
+    #[test]
+    fn a_vpn_dns_server_that_the_tunnel_cannot_reach_is_left_out() {
+        let refusing = || FakeOs::refusing_dns_route(Ipv4Addr::new(192, 168, 1, 1));
+        let (_, servers, warning) = apply_dns(&refusing(), config_with(&[], true), &["192.168.1.1", "10.1.0.53"], true);
+        assert_eq!(servers, ["10.1.0.53"]);
+        let warning = warning.unwrap();
+        assert!(warning.contains("VPN DNS server 192.168.1.1 left out") && !warning.contains("DNS setup failed"), "{warning}");
+        // Ser uma das redes pela VPN não basta: o `add_route` do macOS não acusa a recusa.
+        let (_, servers, _) = apply_dns(&refusing(), config_with(&["192.168.1.1/32"], false), &["192.168.1.1"], true);
+        assert!(servers.is_empty());
+        let (_, servers, warning) = apply_dns(&refusing(), config_with(&[], true), &["192.168.1.1"], true);
+        assert!(servers.is_empty());
+        assert!(warning.unwrap().contains("DNS setup failed"));
     }
 
     #[test]

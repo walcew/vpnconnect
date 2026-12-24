@@ -8,7 +8,7 @@ use std::sync::Once;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::net::UdpSocket;
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Mutex, MutexGuard};
 use windows_sys::Win32::NetworkManagement::IpHelper::{ConvertInterfaceAliasToLuid, DeleteUnicastIpAddressEntry, GetUnicastIpAddressTable, SetIpForwardEntry2};
 
@@ -143,8 +143,8 @@ impl Snapshot {
     fn assert_applied(&self, ip: Ipv4Addr, networks: &[Route]) {
         assert_eq!(self.addresses, [(ip, 32)]);
         assert!((576..=1500).contains(&self.mtu), "MTU {}", self.mtu);
-        for network in networks {
-            assert!(self.has(*network, self.tunnel, Ipv4Addr::UNSPECIFIED), "{network} is not in the tunnel");
+        for network in networks.iter().copied().chain(fake_gateway::XML_DNS.map(host)) {
+            assert!(self.has(network, self.tunnel, Ipv4Addr::UNSPECIFIED), "{network} is not in the tunnel");
         }
         let (luid, via) = self.default;
         assert_ne!(luid, self.tunnel);
@@ -264,7 +264,7 @@ fn assert_clean() {
     assert_eq!(dns::our_rules(), [] as [String; 0], "DNS rules are still there");
     assert_eq!(adapter_dns(), Default::default(), "the DNS of the tunnel adapter is still there");
     assert_eq!(adapter_luid(), None, "the tunnel adapter is still there");
-    for route in networks().into_iter().chain(FULL_TUNNEL) {
+    for route in networks().into_iter().chain(FULL_TUNNEL).chain(fake_gateway::XML_DNS.map(host)) {
         assert!(!routes().unwrap().iter().any(|r| is_route(r, route)), "{route} is still there");
     }
     assert_eq!(gateway_routes().len(), 1, "the route to the gateway is still there");
@@ -401,6 +401,56 @@ async fn full_tunnel_keeps_the_default_route_and_the_way_to_the_gateway() {
     up.assert_applied(fake_gateway::ASSIGNED_IP, &FULL_TUNNEL);
     assert_eq!(up.default, before);
     assert_eq!(default_route(None).unwrap(), before);
+}
+
+/// A rede local da máquina: a rota dela, mais específica que as do túnel, e um endereço livre nela.
+fn local_network() -> (Route, Ipv4Addr) {
+    let (luid, via) = default_route(None).unwrap();
+    let all = routes().unwrap();
+    let row = all
+        .iter()
+        .filter(|r| luid_of(r) == luid && next_hop(r).is_unspecified() && (2..=30).contains(&r.DestinationPrefix.PrefixLength))
+        .find(|r| u32::from(via) >> (32 - r.DestinationPrefix.PrefixLength) == u32::from(ip_of(&r.DestinationPrefix.Prefix)) >> (32 - r.DestinationPrefix.PrefixLength))
+        .expect("no local network");
+    let network = Route { addr: ip_of(&row.DestinationPrefix.Prefix), mask: Ipv4Addr::from(u32::MAX << (32 - row.DestinationPrefix.PrefixLength)) };
+    // Os últimos endereços da rede, menos o de broadcast, o roteador e os desta máquina, que têm um /32.
+    let last = u32::from(network.addr) | !u32::from(network.mask);
+    let free = (1..).map(|i| Ipv4Addr::from(last - i)).find(|ip| *ip != via && !all.iter().any(|r| is_route(r, host(*ip)))).unwrap();
+    (network, free)
+}
+
+/// Um servidor DNS da VPN com o endereço do roteador da rede local, ou com um dela em que ninguém responde.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "changes the network of the machine; needs an administrator and wintun.dll"]
+async fn vpn_dns_with_an_address_of_the_local_network_is_asked_through_the_tunnel() {
+    let _machine = Machine::take().await;
+    let (luid, router) = default_route(None).unwrap();
+    let (local, free) = local_network();
+    // Uma rede pela VPN que contém a local: em split, a rota da local ganha dela do mesmo jeito.
+    let wider = Route { addr: local.addr, mask: Ipv4Addr::from(u32::from(local.mask) << 1) };
+    let wider = Route::parse_cidr(&wider.to_string()).unwrap().to_string();
+    let IpAddr::V4(outside) = resolve(OUTSIDE_NAME).await[0] else { unreachable!() };
+    for (server, networks) in [(router, vec![]), (free, vec![]), (free, vec![wider.as_str()])] {
+        let gw = FakeGateway::start(GatewayOptions { host: Some(GATEWAY), full_tunnel: true, dns_servers: Some(vec![server]), ..Default::default() }).await;
+        let (mut c, _session) = system_session().await;
+        connect(&mut c, gw.profile(), PASSWORD, &networks).await;
+        let up = Snapshot::take();
+        let (found, asked) = with_vpn_dns!(&gw, resolve(VPN_NAME));
+        // Um /32 como o do gateway segue por fora do túnel, mesmo que o DNS da VPN tenha o endereço do roteador.
+        let way_out = route_row(luid, host(outside), router).unwrap();
+        create_route(&way_out).unwrap();
+        let reached = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((outside, 80))).await;
+        delete_route(&way_out).unwrap();
+        disconnect(&mut c).await;
+        assert_clean();
+        let left = routes().unwrap().iter().any(|r| is_route(r, host(server)) && luid_of(r) == up.tunnel);
+        assert_eq!(found, [IpAddr::V4(VPN_ANSWER)], "{server} through {networks:?}; the VPN was asked for {asked:?}");
+        assert!(up.has(host(server), up.tunnel, Ipv4Addr::UNSPECIFIED), "{server} is not in the tunnel");
+        assert!(!left, "the route to {server} is still there");
+        assert!(matches!(reached, Ok(Ok(_))), "{server} through {networks:?}: {reached:?}");
+        assert_eq!(default_route(None).unwrap(), (luid, router));
+        assert_normal_dns().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
