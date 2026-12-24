@@ -2116,8 +2116,9 @@ mod tests {
         for auth_timeout in [None, Some(0)] {
             let (gw, mut c, os, state) = connected_with_keepalive(GatewayOptions { auth_timeout, ..Default::default() }).await;
             assert_eq!(state["expires_at"].is_null(), auth_timeout == Some(0), "{}", state);
-            tokio::time::sleep(KEEPALIVE * 6).await;
-            assert!(gw.echo_requests() >= 4, "only {} echo requests", gw.echo_requests());
+            // Os echos saem a cada intervalo ou mais: o 6º prova que ele passou de três. Contar os que cabem num
+            // tempo fixo falharia com o relógio do Windows, que atrasa cada um em até 16 ms.
+            wait_for_echoes(&gw, 6).await;
             c.send(json!({"v": 2, "cmd": "status"})).await;
             // Nem `expiring` nem `disconnected` antes da resposta.
             let resp = c.recv_skipping_logs().await;
