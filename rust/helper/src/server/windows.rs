@@ -5,9 +5,14 @@ use std::io;
 use std::mem;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::ptr;
 use std::sync::Arc;
 
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use windows_sys::core::w;
+use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
 use super::{Authorizer, Connection, Listener};
@@ -23,17 +28,57 @@ impl fmt::Display for Peer {
     }
 }
 
-/// Quem chega aqui já passou pela ACL padrão do pipe, a de [`bind`].
+/// Quem chega aqui já passou pela ACL do pipe, a de [`Private`].
 // shortcut: o Usuário presente sem elevação fica de fora; evoluir com a regra de quem usa o Helper (#133).
 pub fn authorizer() -> Authorizer {
     Arc::new(|_| true)
 }
 
-/// Abre o pipe, sem aceitar clientes de outra máquina. Falha se outro processo já tem um com este nome. Sem
-/// ACL própria vale a padrão, em que só o SYSTEM, um administrador elevado e quem roda o Helper escrevem.
+/// A permissão do que é só do Helper, o pipe e o diretório de estado: o SYSTEM, um administrador elevado e o dono.
+/// O dono é quem roda o Helper; no serviço, os próprios administradores. Um diretório a passa ao que nasce nele.
+pub struct Private(PSECURITY_DESCRIPTOR);
+
+impl Private {
+    pub fn new() -> io::Result<Self> {
+        // Sem herdar nada (P), acesso total (FA) ao SYSTEM (SY), aos administradores (BA) e ao dono (OW).
+        let rules = w!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)");
+        let mut descriptor = ptr::null_mut();
+        // SAFETY: `descriptor` recebe um bloco que fica deste valor até o `drop`.
+        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(rules, SDDL_REVISION_1, &mut descriptor, ptr::null_mut()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(descriptor))
+    }
+
+    /// O descritor, válido enquanto `self` viver.
+    pub fn descriptor(&self) -> PSECURITY_DESCRIPTOR {
+        self.0
+    }
+
+    /// Para criar um objeto já com a permissão; vale enquanto `self` viver.
+    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: self.0, bInheritHandle: 0 }
+    }
+}
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        // SAFETY: o bloco veio do sistema em `new` e ninguém mais o usa.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// Uma instância do pipe, sem aceitar clientes de outra máquina.
+fn instance(path: &Path, first: bool) -> io::Result<NamedPipeServer> {
+    let private = Private::new()?;
+    let mut attributes = private.attributes();
+    // SAFETY: os atributos e o descritor deles vivem até o fim da chamada, que só os lê.
+    unsafe { ServerOptions::new().first_pipe_instance(first).create_with_security_attributes_raw(path, (&raw mut attributes).cast()) }
+}
+
+/// Abre o pipe. Falha se outro processo já tem um com este nome.
 pub fn bind(path: &Path) -> io::Result<impl Listener> {
-    let next = ServerOptions::new().first_pipe_instance(true).create(path)?;
-    Ok(Pipe { path: path.to_path_buf(), next })
+    Ok(Pipe { path: path.to_path_buf(), next: instance(path, true)? })
 }
 
 /// Nada a fazer: o pipe some com o processo.
@@ -50,7 +95,7 @@ impl Listener for Pipe {
 
     async fn accept(&mut self) -> io::Result<NamedPipeServer> {
         self.next.connect().await?;
-        let next = ServerOptions::new().create(&self.path)?;
+        let next = instance(&self.path, false)?;
         Ok(mem::replace(&mut self.next, next))
     }
 }
@@ -63,6 +108,23 @@ impl Connection for NamedPipeServer {
             return Err(io::Error::last_os_error());
         }
         Ok(Peer(pid))
+    }
+}
+
+/// A ACL do descritor como o Windows a escreve: `D:`, `P` se não herda nada, e um item por permissão. Libera
+/// `descriptor`, que veio do sistema.
+#[cfg(test)]
+pub fn describe_acl(descriptor: PSECURITY_DESCRIPTOR) -> String {
+    use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+    let (mut text, mut len) = (ptr::null_mut(), 0);
+    // SAFETY: `descriptor` e `text`, com `len` caracteres, são deste processo até o `LocalFree`.
+    unsafe {
+        assert_ne!(ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut text, &mut len), 0);
+        let acl = String::from_utf16_lossy(std::slice::from_raw_parts(text, len as usize)).trim_end_matches('\0').to_string();
+        LocalFree(text.cast());
+        LocalFree(descriptor);
+        acl
     }
 }
 
@@ -103,6 +165,28 @@ mod tests {
         c.send(json!({"v": 2, "cmd": "status"})).await;
         c.recv().await.unwrap();
         assert_eq!(*seen.lock().unwrap(), Some(std::process::id()));
+    }
+
+    #[tokio::test]
+    async fn the_pipe_is_only_for_the_system_administrators_and_its_owner() {
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+        use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+        let path = temp_address(&format!("ovg-pipe-acl-{}", std::process::id()));
+        // A segunda instância é a que atende depois do primeiro cliente.
+        for pipe in [instance(&path, true).unwrap(), instance(&path, false).unwrap()] {
+            let mut current = ptr::null_mut();
+            // SAFETY: o handle é o do pipe, aberto até o fim da chamada, e `current` recebe o descritor.
+            let read = unsafe {
+                GetSecurityInfo(
+                    pipe.as_raw_handle(), SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), &mut current,
+                )
+            };
+            assert_eq!(read, 0);
+            let acl = describe_acl(current);
+            let mut who: Vec<&str> = acl.split('(').skip(1).map(|rule| rule.trim_end_matches(')').rsplit(';').next().unwrap()).collect();
+            who.sort_unstable();
+            assert_eq!(who, ["BA", "OW", "SY"], "{acl}");
+        }
     }
 
     #[tokio::test]

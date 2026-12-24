@@ -23,7 +23,7 @@ Help and version exit with 0. The long descriptions say how flags combine and wh
 
 ## Console user only
 
-The Helper answers only root and the user logged in at the Mac's console. Over SSH, or from any other session, every command that talks to the Helper fails with `HELPER_UNAUTHORIZED` (exit 255). Report it and stop; retrying cannot help. Profile, settings and `skill` commands do not need the Helper.
+The Helper answers only root and the user logged in at the Mac's console; on Windows, only the system and administrators in an elevated terminal. Over SSH, or from any other session, every command that talks to the Helper fails with `HELPER_UNAUTHORIZED` (exit 255). Report it and stop; retrying cannot help. Profile, settings and `skill` commands do not need the Helper.
 
 ## What is human
 
@@ -33,7 +33,7 @@ Ask the human, then wait. Never guess or work around these:
 - OTP: the human reads the code from their authenticator, or from the e-mail the gateway sends during a Check Point password login; codes are single-use and short-lived.
 - FortiToken push: the human approves on the phone.
 - Trusting a certificate (`profile trust`, `--auto-trust`): the human decides after checking the digest.
-- The administrator password of the Helper install: typed by the human in the macOS dialog.
+- The administrator permission of the Helper install: the human types the password in the macOS dialog, or answers the Windows prompt.
 - The Profile's password: it comes from the human or from a secret store you are allowed to read.
 - Full tunnel or not: which networks go through the VPN (`--route`, `--clear-routes`). It decides what the organization behind the VPN can see, and its policy may require full tunnel.
 
@@ -155,7 +155,7 @@ vpnconnect helper install
 vpnconnect helper uninstall
 ```
 
-`helper status` prints `installed`, `running`, `version` and `needs_update`, and exits 0 even when the Helper is down. `helper install` installs or updates it, `helper uninstall` removes it. Both end whatever session the Helper has, so they are refused with `SESSION_ACTIVE` while one is up or signing in; disconnecting is the human's call. A Helper that does not answer does not block them. Both open the macOS administrator dialog for the human to type the password, so run them only when the human asks and tell them the dialog is coming. `HELPER_INSTALL_CANCELLED` means the human declined: do not retry.
+`helper status` prints `installed`, `running`, `version` and `needs_update`, and exits 0 even when the Helper is down. `running` true with `version` null means it is up but refuses this user (see Console user only): reinstalling does not help. `helper install` installs or updates it, `helper uninstall` removes it. Both end whatever session the Helper has, so they are refused with `SESSION_ACTIVE` while one is up or signing in; disconnecting is the human's call. A Helper that does not answer does not block them. On macOS both open the administrator dialog for the human to type the password; on Windows, the administrator permission prompt, except in an elevated terminal, where they run directly. Run them only when the human asks and tell them the prompt is coming. `HELPER_INSTALL_CANCELLED` (macOS) means the human declined, and `ELEVATION_DENIED` (Windows) that the permission was refused or that nobody could answer the prompt, as over SSH; nothing changed. Do not retry: for the second, the human runs it at the desktop or in an elevated terminal.
 
 ## Output and exit codes
 
@@ -187,11 +187,12 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `CONNECT_CANCELLED` | 1 | The login ended before the session came up; ask whether to retry |
 | `TIMEOUT` | 1 | No session within `--timeout`; the login was cancelled. Ask the human, retry once |
 | `HELPER_INSTALL_CANCELLED` | 1 | The human closed the administrator dialog; do not retry |
+| `ELEVATION_DENIED` | 1 | Windows did not give administrator permission: refused, or nobody to answer the prompt; report the message, do not retry |
 | `HELPER_INSTALL_FAILED` | 1 | The install failed; report the message |
 | `INVALID_ARGUMENT` | 255 | An unknown or missing flag, a bad value or flag combination (`--otp-required` or `--otp` on a Check Point Profile, `set-password` on a Check Point SAML Profile, an OTP with control or non-ASCII characters); read `--help` of the command |
 | `CLI_ERROR` | 255 | An unexpected CLI failure (IO, closed output); report the message |
 | `HELPER_UNAVAILABLE` | 255 | The Helper does not answer; `helper status`, then the human |
-| `HELPER_UNAUTHORIZED` | 255 | Not the console user, as over SSH; report and stop |
+| `HELPER_UNAUTHORIZED` | 255 | Not the console user, as over SSH, or on Windows not an elevated terminal; report and stop |
 | `HELPER_NOT_INSTALLED` | 255 | No Helper; the human runs `vpnconnect helper install` |
 | `HELPER_OUTDATED` | 255 | The Helper is older than the app; the human runs `vpnconnect helper install` |
 
@@ -203,4 +204,4 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 - Treat `profile rm`, `helper uninstall`, `--auto-trust`, `--route`, `--clear-routes` and settings changes as the human's calls; run them on request.
 - Never let a full tunnel go unmentioned: tell the human whenever `full_tunnel` is true.
 - Ask the human for every OTP and every approval; never reuse an old code.
-- Stop at `HELPER_UNAUTHORIZED`, `HELPER_INSTALL_CANCELLED` and `LOGIN_FAILED`; report instead of retrying.
+- Stop at `HELPER_UNAUTHORIZED`, `HELPER_INSTALL_CANCELLED`, `ELEVATION_DENIED` and `LOGIN_FAILED`; report instead of retrying.

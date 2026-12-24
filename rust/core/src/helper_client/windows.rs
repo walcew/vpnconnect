@@ -18,10 +18,13 @@ use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVE
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
 
-use super::Stream;
+use super::{HelperError, Stream};
 
 /// Pipe do Helper; par de `SOCKET_PATH` em helper/src/server/windows.rs.
 const SOCKET_PATH: &str = r"\\.\pipe\vpnconnect-helper";
+
+/// Quem o Helper atende, para a mensagem da recusa; par da permissão do pipe em helper/src/server/windows.rs.
+pub const WHO_CAN_USE: &str = "only the system and administrators in an elevated terminal can use it";
 
 /// Onde o Helper escuta; no diretório de teste, o pipe com o nome tirado do `helper.sock` de lá.
 pub fn address(test_home: Option<PathBuf>) -> PathBuf {
@@ -39,7 +42,7 @@ fn pipe_name(path: &Path) -> OsString {
 
 /// Conecta ao Helper; cada escrita espera até `write_timeout`, e a abertura também, se todas as instâncias do
 /// pipe estiverem ocupadas.
-pub fn open(path: &Path, write_timeout: Duration) -> Result<Box<dyn Stream>, String> {
+pub fn open(path: &Path, write_timeout: Duration) -> Result<Box<dyn Stream>, HelperError> {
     let name = pipe_name(path);
     let deadline = Instant::now() + write_timeout;
     loop {
@@ -48,7 +51,9 @@ pub fn open(path: &Path, write_timeout: Duration) -> Result<Box<dyn Stream>, Str
         match opened {
             Ok(pipe) => return Ok(Box::new(Pipe { pipe, read_timeout: AtomicU32::new(INFINITE), write_timeout: millis(write_timeout) })),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            Err(e) => return Err(format!("Failed to connect to helper socket: {}", e)),
+            // O pipe existe, mas a permissão dele não inclui este usuário.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(HelperError::Unauthorized),
+            Err(e) => return Err(HelperError::Unavailable(format!("Failed to connect to helper socket: {}", e))),
         }
     }
 }

@@ -2214,7 +2214,9 @@ mod tests {
 
     /// Sobe o Helper sobre um arquivo de estado com este conteúdo e devolve o fake e se o arquivo sobrou.
     async fn start_over_state_file(name: &str, contents: &str) -> (std::sync::Arc<FakeOs>, bool) {
-        let file = std::env::temp_dir().join(format!("ovg-crash-{}-{}.json", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ovg-crash-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("state.json");
         std::fs::write(&file, contents).unwrap();
         let (_path, _session, os) = start_with_os(FakeOs::with_state_file(file.clone())).await;
         (os, file.exists())

@@ -282,6 +282,15 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
     assert_eq!(notice(&s), Some(("The Helper isn’t running", text, "Reinstall Helper…", true)));
     assert!(!connect_button(&s));
 
+    // No ar, mas recusa este usuário: não está parado, e o texto não manda reinstalar.
+    let s = check(HelperStatus { running: true, ..stopped() });
+    let helper = &s.settings.helper;
+    assert_eq!((helper.state.as_str(), helper.tone), ("Running, but not for this user", Tone::Failed));
+    let refusal = crate::helper_client::HelperError::Unauthorized.to_string();
+    assert_eq!(helper.detail.as_deref(), Some(refusal.as_str()));
+    assert_eq!(notice(&s), Some(("VPN Connect can’t use the Helper", format!("{refusal}.").as_str(), "Reinstall Helper…", true)));
+    assert!(!connect_button(&s));
+
     let s = check(missing());
     let helper = &s.settings.helper;
     assert_eq!((helper.state.as_str(), helper.tone, helper.buttons[0].prominent), ("Not installed", Tone::Off, true));
@@ -416,6 +425,17 @@ fn a_cancelled_dialog_changes_nothing_and_says_so_until_the_next_try() {
     mac.set(running());
     shell.facade.reload();
     assert_eq!(until_helper(&shell, "Running").settings.helper.error, None);
+}
+
+#[test]
+fn a_denied_elevation_changes_nothing_and_says_why() {
+    let (shell, mac) = open_on(home(&[profile("alpha")]), missing());
+    perform(&shell, Command::InstallHelper);
+    mac.answer(Err(AdminError::ElevationDenied("Installation needs administrator permission, and it was refused".into())), missing());
+    let s = shell.until("the line", |s| s.settings.helper.error.is_some());
+    assert_eq!(s.settings.helper.state, "Not installed");
+    assert_eq!(s.settings.helper.error.as_deref(), Some("Installation needs administrator permission, and it was refused"));
+    assert_eq!((notice(&s).is_some_and(|n| n.3), connect_button(&s)), (true, false));
 }
 
 #[test]
