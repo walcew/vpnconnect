@@ -138,6 +138,36 @@ static class Styles
             <Setter Property="LineHeight" Value="20"/>
             <Setter Property="IsTextSelectionEnabled" Value="True"/>
           </Style>
+          <Style x:Key="LogBoxStyle" TargetType="Border">
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}"/>
+            <Setter Property="Margin" Value="16,0,16,16"/>
+          </Style>
+          <Style x:Key="LogItemStyle" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Padding" Value="12,0"/>
+            <!-- A linha não tem folga em cima: ali o anel de foco vai para fora, sem passar sobre o texto. -->
+            <Setter Property="FocusVisualMargin" Value="1,-2,1,1"/>
+          </Style>
+          <Style x:Key="LogLineStyle" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="LineHeight" Value="20"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="IsTextSelectionEnabled" Value="True"/>
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}"/>
+          </Style>
+          <!-- O peso marca o aviso onde a cor não chega, como no contraste alto. -->
+          <Style x:Key="LogWarningStyle" TargetType="TextBlock" BasedOn="{StaticResource LogLineStyle}">
+            <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+          </Style>
+          <!-- A hora e o texto da linha. A cor da hora está aqui porque um Run não tem estilo. -->
+          <DataTemplate x:Key="LogLineTemplate">
+            <TextBlock><Run Foreground="{ThemeResource TextFillColorSecondaryBrush}"/><Run/></TextBlock>
+          </DataTemplate>
           <Style x:Key="EmptyIconStyle" TargetType="FontIcon">
             <Setter Property="Foreground" Value="{ThemeResource TextFillColorTertiaryBrush}"/>
             <Setter Property="FontSize" Value="48"/>
