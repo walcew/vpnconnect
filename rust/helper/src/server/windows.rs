@@ -178,6 +178,10 @@ impl Listener for Pipe {
 
 impl Connection for NamedPipeServer {
     /// Lê o token do cliente, e não o processo dele: um número de processo pode já ser de outro.
+    ///
+    /// Um cliente aberto com SECURITY_CONTEXT_TRACKING é quem a thread dele era ao escrever, e não ao abrir. Isso não o
+    /// deixa passar por outro: o Windows recusa a escrita com um token que ele só pode identificar, como o elevado de um
+    /// administrador sem elevação.
     fn peer(&self) -> io::Result<Peer> {
         let (mut token, mut logon, mut administrator) = (ptr::null_mut(), 0u32, 0);
         let mut administrators = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
@@ -336,6 +340,34 @@ mod tests {
             // Sem o FILE_CREATE_PIPE_INSTANCE (0x4) para o IU.
             assert_eq!(rules, ["A;;0x12008b;;;IU", "A;;FA;;;BA", "A;;FA;;;OW", "A;;FA;;;SY"], "{acl}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_client_cannot_pass_for_someone_it_can_only_identify() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Foundation::ERROR_BAD_IMPERSONATION_LEVEL;
+        use windows_sys::Win32::Security::{ImpersonateSelf, SecurityIdentification};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_WRITE_DATA, SECURITY_CONTEXT_TRACKING, SECURITY_IDENTIFICATION};
+        let path = temp_address(&format!("ovg-pipe-tracking-{}", std::process::id()));
+        let mut listener = bind(&path).unwrap();
+        let mut client = std::fs::OpenOptions::new()
+            .access_mode(FILE_GENERIC_READ | FILE_WRITE_DATA)
+            .security_qos_flags(SECURITY_IDENTIFICATION | SECURITY_CONTEXT_TRACKING)
+            .open(&path)
+            .unwrap();
+        client.write_all(b"{").unwrap();
+        // SAFETY: não recebe ponteiro; a thread volta a ser ela mesma antes de qualquer `assert`.
+        let (borrowed, written) = unsafe {
+            let borrowed = check(ImpersonateSelf(SecurityIdentification));
+            let written = client.write_all(b"}");
+            assert_ne!(RevertToSelf(), 0);
+            (borrowed, written)
+        };
+        borrowed.unwrap();
+        assert_eq!(written.unwrap_err().raw_os_error(), Some(ERROR_BAD_IMPERSONATION_LEVEL as i32));
+        let connection = listener.accept().await.unwrap();
+        assert_eq!(connection.peer().unwrap().user, me().0);
     }
 
     #[tokio::test]

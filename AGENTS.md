@@ -11,7 +11,7 @@ Cliente macOS, com o port para Windows em andamento, para VPNs FortiGate SSL-VPN
 
 ## Portabilidade
 
-Hoje só o macOS é entregue. O port para o Windows ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)) está em andamento: o workspace compila e passa nos testes nele, mas o Helper, que roda como serviço, só atende o SYSTEM e administradores elevados, e num PC com regras de DNS de política de grupo o split DNS não é aplicado: a Sessão sobe sem o DNS da VPN, com um aviso no log. O Linux vem depois. O código novo mantém esse caminho aberto:
+Hoje só o macOS é entregue. O port para o Windows ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)) está em andamento: o workspace compila e passa nos testes nele, mas num PC com regras de DNS de política de grupo o split DNS não é aplicado: a Sessão sobe sem o DNS da VPN, com um aviso no log. O Linux vem depois. O código novo mantém esse caminho aberto:
 
 - **O comum não conhece o sistema.** Engines, protocolo do Helper, Profiles, estado da GUI, validação e textos usam só Rust portável. Caminho, comando ou API de um sistema fica atrás de uma interface.
 - **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`rust/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes. O canal do Helper, o cofre de senhas, os diretórios, os sinais, a entrada do processo do Helper, o navegador, a skill, o DNS, a observação da rede, o instalador e as expressões da GUI e da CLI que citam o sistema (`wording`) seguem o mesmo par: a interface em `x.rs`, o macOS em `x/system.rs` e o Windows em `x/windows.rs`. Quem escolhe é uma linha só em `x.rs`, `#[cfg_attr(windows, path = "x/windows.rs")] mod system;`; o resto do código não leva `cfg` de sistema.
