@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use tokio::io::unix::AsyncFd;
 use tokio::task::{block_in_place, JoinHandle};
 
-use super::{Os, Packets, Route};
+use super::{ipv4, Os, Packets, Route};
 use crate::validation;
 
 const IFCONFIG: &str = "/sbin/ifconfig";
@@ -131,14 +131,6 @@ impl Os for SystemOs {
             utun.bridge.abort();
             log::info!("{} closed", utun.name);
         }
-    }
-}
-
-// shortcut: só IPv4 (rota e default via `route -n get default`), evoluir quando houver gateway IPv6.
-fn ipv4(ip: IpAddr) -> Result<Ipv4Addr, String> {
-    match ip {
-        IpAddr::V4(ip) => Ok(ip),
-        IpAddr::V6(ip) => Err(format!("IPv6 VPN gateway not supported: {}", ip)),
     }
 }
 

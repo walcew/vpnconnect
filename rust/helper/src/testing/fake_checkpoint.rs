@@ -83,6 +83,8 @@ pub struct CheckpointOptions {
     pub settings_ranges: Option<Vec<(&'static str, &'static str)>>,
     /// O login por senha termina sem o desafio do OTP; `require_otp()` volta a pedi-lo.
     pub no_otp: bool,
+    /// Endereço desta máquina em que ele escuta; None é 127.0.0.1.
+    pub host: Option<Ipv4Addr>,
 }
 
 struct Shared {
@@ -127,7 +129,7 @@ impl FakeCheckpoint {
     pub async fn start(options: CheckpointOptions) -> Self {
         let tls = TlsServer::new(CertOptions::default());
         let acceptor = tls.acceptor.clone();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind((options.host.unwrap_or(Ipv4Addr::LOCALHOST), 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (from_tx, from_rx) = mpsc::unbounded_channel();
         let (to_tx, to_rx) = mpsc::unbounded_channel();
@@ -170,7 +172,7 @@ impl FakeCheckpoint {
         json!({
             "id": PROFILE_ID,
             "engine": "checkpoint",
-            "host": "127.0.0.1",
+            "host": self.shared.options.host.unwrap_or(Ipv4Addr::LOCALHOST),
             "port": self.port,
             "auth": "saml",
             "trusted_certs": [self.digest],
