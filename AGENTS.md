@@ -40,6 +40,7 @@ A casca não decide e controle do sistema vem primeiro, como na do macOS. O que 
 - **Janela nova sai do `WindowFrame.cs`** (`DressUp`, `Place`, `KeepMinimumSize`). Não ligue o `AppWindow.TitleBar.PreferredTheme`: ele repinta os botões numa thread do pool e derruba o app numa troca do contraste alto. O `DressUp` os pinta na thread da interface.
 - **O snapshot chega pela fila da thread da interface** (`DispatcherQueue`), e só redesenha o que mudou, para a lista não perder o foco nem a rolagem. Uma exceção ali, ou no `OnLaunched`, derruba o app com `0xc000027b`, sem a mensagem; para lê-la, grave num arquivo, por um momento, o `Message` do `Application.UnhandledException`.
 - **Diálogo só pela vaga da janela** (`DialogSlot`): um segundo `ContentDialog` aberto na janela lança uma exceção. Ninguém mais chama `ShowAsync`.
+- **Leia o campo na hora de usar.** O `TextChanged` chega depois da tecla: guardar o texto por ele perde a última letra de quem digita e tecla Enter. O redesenho não escreve no que a pessoa edita.
 - **Recurso novo é arquivo ao lado do executável**, aberto por caminho. Sem o MakePri, que só roda no Windows, `ms-appx` não funciona.
 
 ## Skills de agente

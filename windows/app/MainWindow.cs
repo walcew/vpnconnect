@@ -14,6 +14,9 @@ sealed partial class MainWindow : Window
     readonly ProfilePanel panel;
     readonly Facade facade;
     readonly LoginDialogs logins;
+    /// O painel ou, com um editor aberto, a página dele.
+    readonly Grid pages = new();
+    EditorPage? editor;
     LogWindow? log;
 
     public MainWindow()
@@ -22,7 +25,8 @@ sealed partial class MainWindow : Window
 
         sidebar = new Sidebar(id => facade!.SelectProfile(id), Perform);
         panel = new ProfilePanel(Perform);
-        var layer = new Border { Style = Styles.Get("PanelStyle"), Child = panel };
+        var layer = new Border { Style = Styles.Get("PanelStyle"), Child = pages };
+        pages.Children.Add(panel);
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition());
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
@@ -77,7 +81,26 @@ sealed partial class MainWindow : Window
     {
         sidebar.Render(snapshot);
         panel.Render(snapshot);
+        RenderEditor(snapshot.Editor);
         logins.Render(snapshot);
+    }
+
+    void RenderEditor(ProfileEditor? shown)
+    {
+        if (shown?.Id != editor?.Id)
+        {
+            var closed = editor;
+            editor = shown is null ? null : new EditorPage(shown, facade, Perform);
+            panel.Visibility = editor is null ? Visibility.Visible : Visibility.Collapsed;
+            if (editor is not null)
+                pages.Children.Add(editor);
+            else if (!panel.FocusEdit())
+                sidebar.FocusNewProfile();
+            if (closed is not null)
+                pages.Children.Remove(closed);
+        }
+        if (shown is not null)
+            editor!.Render(shown);
     }
 
     /// O navegador padrão. Se ele não abrir, fica o Open Browser Again.

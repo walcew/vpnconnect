@@ -108,5 +108,8 @@ sealed partial class ProfilePanel : Grid
             message.Render(empty);
     }
 
+    /// `false` sem um Profile selecionado, ou com o Edit desabilitado.
+    public bool FocusEdit() => edit.Focus(FocusState.Programmatic);
+
     public void RenderThroughput(Throughput reading) => throughput.Render(reading);
 }

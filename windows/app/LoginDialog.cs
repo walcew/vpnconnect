@@ -166,7 +166,7 @@ sealed class LoginDialog
     }
 
     /// Troca o texto, e o Narrator o diz sem o foco sair do campo.
-    static void Tell(TextBlock block, string text)
+    public static void Tell(TextBlock block, string text)
     {
         if (block.Text == text)
             return;

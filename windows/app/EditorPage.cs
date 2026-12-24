@@ -1,0 +1,560 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using uniffi.vpnconnect_core;
+using Windows.System;
+using WinRT;
+using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
+
+namespace VPNConnect;
+
+/// Criar ou editar um Profile, numa página no lugar do painel. Os campos que valem e os textos vêm do Rust. O que
+/// a pessoa digita fica nos controles até o Save e some com a página: cada editor do snapshot tem a sua, e o
+/// `Render` nunca mexe nos campos.
+sealed partial class EditorPage : Grid
+{
+    /// Onde os campos param de crescer com a janela.
+    const double FormWidth = 560;
+
+    readonly Facade facade;
+    readonly AuthType? savedAuthType;
+    /// Como o editor abriu e, daí em diante, o que não é texto: o Engine, o sign-in e os certificados. O resto sai
+    /// do `Typed`.
+    ProfileDraft draft;
+    TrustedCertificate[] saved = [];
+    bool busy;
+    /// O campo de onde saiu o Save.
+    Control? savedFrom;
+    /// A última recusa mostrada.
+    ulong attempt;
+    /// O digest que não entrou, até ele mudar.
+    string? refusedCertificate;
+
+    readonly InfoBar notice = new() { Severity = InfoBarSeverity.Informational, IsClosable = false };
+    readonly RadioButtons signIns = new() { MaxColumns = 2 };
+    readonly TextBlock signInHelp = Caption();
+    readonly TextBox name;
+    readonly TextBox host;
+    readonly TextBox port;
+    readonly TextBox username;
+    readonly PasswordBox password = new();
+    readonly Grid credentials;
+    readonly CheckBox otp = new();
+    readonly Expander advanced;
+    readonly TextBox loginOption;
+    readonly TextBox dnsDomains;
+    readonly TextBox networks;
+    readonly TextBlock noCertificates = new() { Style = Styles.Get("SecondaryBodyStyle") };
+    readonly StackPanel certificates = new() { Spacing = 4 };
+    readonly List<string> listed = [];
+    readonly TextBox certificate;
+    readonly TextBlock certificateNote = new() { Style = Styles.Get("CriticalCaptionStyle"), Visibility = Visibility.Collapsed };
+    /// A margem tira a folga que ele guarda para o próprio texto, que aqui vai à esquerda.
+    readonly ToggleSwitch autoTrust = new() { MinWidth = 0, Margin = new Thickness(0, 0, -12, 0), VerticalAlignment = VerticalAlignment.Center };
+    readonly ScrollViewer scroller;
+    // Não é um InfoBar: o dele só quebra entre palavras, e o fim de uma lista colada sem espaços ficaria cortado.
+    readonly TextBlock error = new() { Style = Styles.Get("BodyTextBlockStyle") };
+    readonly ScrollViewer errorArea;
+    readonly Button delete = new() { IsEnabled = false };
+    readonly TextBlock deleteHint = Caption();
+    readonly Button save = new() { Style = Styles.Get("AccentButtonStyle"), MinWidth = 96, AllowFocusWhenDisabled = true };
+    readonly Button cancel = new() { MinWidth = 96 };
+    readonly Grid footer;
+
+    public ulong Id { get; }
+
+    public EditorPage(ProfileEditor editor, Facade facade, Action<Command> perform)
+    {
+        this.facade = facade;
+        Id = editor.Id;
+        savedAuthType = editor.SavedAuthType;
+        draft = editor.Draft;
+        var form = Form();
+
+        name = Box(draft.Name, Save);
+        host = Box(draft.Host, Save);
+        port = Box(draft.Port, Save);
+        username = Box(draft.Username, Save);
+        loginOption = Box(draft.LoginOption, Save);
+        dnsDomains = ListBox(draft.DnsDomains, Save);
+        networks = ListBox(draft.Networks, Save);
+        certificate = ListBox("", () => AddTyped());
+        OnEnter(password, Save);
+        otp.IsChecked = draft.OtpRequired;
+        autoTrust.IsOn = draft.AutoTrust;
+
+        signIns.Header = form.SignInLabel;
+        foreach (var option in form.SignIns)
+            signIns.Items.Add(Option(option.Label));
+        signIns.SelectedIndex = Array.FindIndex(form.SignIns, option => option.AuthType == draft.AuthType);
+        signIns.SelectionChanged += (_, _) =>
+        {
+            if (signIns.SelectedIndex < 0)
+                return;
+            draft = draft with { AuthType = form.SignIns[signIns.SelectedIndex].AuthType };
+            RenderForm();
+        };
+
+        credentials = Columns(new GridLength(1, GridUnitType.Star), username, password);
+        advanced = new Expander
+        {
+            Header = form.Advanced,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsExpanded = editor.FocusNetworks,
+            Content = new StackPanel
+            {
+                Spacing = 16,
+                Children = { loginOption, dnsDomains, networks, Certificates(form), AutoTrust(form) },
+            },
+        };
+        scroller = new ScrollViewer
+        {
+            Content = Narrow(new StackPanel
+            {
+                Margin = new Thickness(32, 8, 32, 24),
+                Spacing = 16,
+                Children =
+                {
+                    notice,
+                    EngineField(form),
+                    name,
+                    Columns(new GridLength(96), host, port),
+                    new StackPanel { Children = { signIns, signInHelp } },
+                    credentials,
+                    otp,
+                    advanced,
+                },
+            }),
+        };
+        // Um erro enorme, como o de uma lista colada com outro separador, rola: os botões seguem à vista.
+        var errorContent = new Grid
+        {
+            ColumnSpacing = 12,
+            ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() },
+            Children = { new FontIcon { Style = Styles.Get("CriticalIconStyle"), Glyph = "\uEB90", VerticalAlignment = VerticalAlignment.Top }, error },
+        };
+        SetColumn(error, 1);
+        errorArea = new ScrollViewer
+        {
+            MaxHeight = 140,
+            Margin = new Thickness(0, 0, 0, 16),
+            Content = Narrow(new Border
+            {
+                Style = Styles.Get("CriticalStyle"),
+                Margin = new Thickness(32, 0, 32, 0),
+                Child = errorContent,
+            }),
+            Visibility = Visibility.Collapsed,
+        };
+
+        AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Assertive);
+
+        var title = new TextBlock
+        {
+            Style = Styles.Get("SubtitleTextBlockStyle"),
+            Text = editor.Title,
+            Margin = new Thickness(32, 16, 32, 8),
+        };
+        AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
+        save.Click += (_, _) =>
+        {
+            savedFrom = null;
+            Save();
+        };
+        cancel.Click += (_, _) => facade.CloseEditor(Id);
+        footer = new Grid
+        {
+            ColumnSpacing = 8,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition(),
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+            RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = GridLength.Auto } },
+            Children = { delete, deleteHint, save, cancel },
+        };
+        SetColumn(save, 2);
+        SetColumn(cancel, 3);
+        footer.SizeChanged += (_, _) => PlaceHint();
+        var bar = new Border { Style = Styles.Get("SidebarFooterStyle"), Padding = new Thickness(32, 16, 32, 16), Child = footer };
+
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        RowDefinitions.Add(new RowDefinition());
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        foreach (var (i, part) in new FrameworkElement[] { title, scroller, errorArea, bar }.Index())
+        {
+            SetRow(part, i);
+            Children.Add(part);
+        }
+        RenderForm();
+
+        KeyDown += (_, e) =>
+        {
+            // Um Esc segurado para fechar um diálogo não descarta o que está digitado aqui.
+            if (e.Key != VirtualKey.Escape || e.KeyStatus.WasKeyDown || !cancel.IsEnabled)
+                return;
+            e.Handled = true;
+            facade.CloseEditor(Id);
+        };
+        // O atalho do painel não vale com ele escondido.
+        KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+        var showLog = new KeyboardAccelerator { Key = VirtualKey.L, Modifiers = VirtualKeyModifiers.Control };
+        showLog.Invoked += (_, e) =>
+        {
+            e.Handled = true;
+            perform(new Command.ShowLog());
+        };
+        KeyboardAccelerators.Add(showLog);
+        Loaded += (_, _) =>
+        {
+            if (editor.FocusNetworks)
+                Reveal(networks);
+            else
+                name.Focus(FocusState.Programmatic);
+        };
+    }
+
+    /// O que muda com a página aberta. Os campos são da pessoa.
+    public void Render(ProfileEditor editor)
+    {
+        notice.Message = editor.Notice ?? "";
+        notice.Visibility = editor.Notice is null ? Visibility.Collapsed : Visibility.Visible;
+        notice.IsOpen = editor.Notice is not null;
+        saved = editor.Certificates;
+        RenderCertificates();
+
+        // Durante um Save os campos não mudam, e o foco espera no Save: no Cancel, um segundo Enter desistiria.
+        if (editor.Busy && !busy)
+            save.Focus(FocusState.Programmatic);
+        scroller.IsEnabled = !editor.Busy;
+        save.Content = editor.Save;
+        save.IsEnabled = !editor.Busy;
+        // Recusado, ele volta ao campo.
+        if (busy && !editor.Busy)
+            savedFrom?.Focus(FocusState.Programmatic);
+        busy = editor.Busy;
+        cancel.Content = editor.Cancel;
+        cancel.IsEnabled = editor.CanCancel;
+        delete.Visibility = editor.Delete is null ? Visibility.Collapsed : Visibility.Visible;
+        delete.Content = editor.Delete?.Label;
+        deleteHint.Text = editor.Delete?.Hint ?? "";
+        AutomationProperties.SetHelpText(delete, deleteHint.Text);
+        PlaceHint();
+
+        errorArea.Visibility = editor.Error is null ? Visibility.Collapsed : Visibility.Visible;
+        error.Text = editor.Error?.Reason ?? "";
+        // A cada recusa o Narrator diz o motivo, também o mesmo de novo.
+        if (editor.Error is { } refusal && refusal.Attempt != attempt)
+        {
+            attempt = refusal.Attempt;
+            FrameworkElementAutomationPeer.CreatePeerForElement(error).RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+    }
+
+    ProfileForm Form() => VpnconnectCoreMethods.ProfileForm(draft.Engine, draft.AuthType, savedAuthType);
+
+    /// Leva o foco a um campo do Advanced, que pode ter acabado de abrir. O foco não basta: ele rola até onde o campo
+    /// aparece, e o Advanced ainda desce na animação de abrir. O `ActualOffset` já é o do fim dela.
+    void Reveal(TextBox field)
+    {
+        void Later(Action action) => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => action());
+        Later(() =>
+        {
+            field.Focus(FocusState.Programmatic);
+            Later(() =>
+            {
+                // Com a altura nova, ou o limite da rolagem ainda seria o do Advanced fechado.
+                UpdateLayout();
+                var top = 0f;
+                for (UIElement? at = field; at is not null && at != scroller; at = VisualTreeHelper.GetParent(at)?.As<UIElement>())
+                    top += at.ActualOffset.Y;
+                scroller.ChangeView(null, top - (scroller.ViewportHeight - field.ActualHeight) / 2, null, true);
+            });
+        });
+    }
+
+    /// O rascunho com o que está nos campos agora: o `TextChanged` chega depois da tecla, e o Save o perderia.
+    ProfileDraft Typed() => draft with
+    {
+        Name = name.Text,
+        Host = host.Text,
+        Port = port.Text,
+        Username = username.Text,
+        OtpRequired = otp.IsChecked == true,
+        LoginOption = loginOption.Text,
+        DnsDomains = dnsDomains.Text,
+        Networks = networks.Text,
+        Certificate = certificate.Text,
+        AutoTrust = autoTrust.IsOn,
+    };
+
+    /// O que ficou no campo do certificado entra antes. Recusado, o motivo aparece junto dele e nada é salvo.
+    void Save()
+    {
+        if (AddTyped())
+            facade.SaveProfile(Id, Typed(), password.Password);
+    }
+
+    bool AddTyped()
+    {
+        var added = VpnconnectCoreMethods.AddCertificate(Typed());
+        draft = added.Draft;
+        refusedCertificate = added.Error is null ? null : certificate.Text;
+        if (certificate.Text != draft.Certificate)
+            certificate.Text = draft.Certificate;
+        certificateNote.Visibility = added.Error is null ? Visibility.Collapsed : Visibility.Visible;
+        LoginDialog.Tell(certificateNote, added.Error ?? "");
+        RenderCertificates();
+        if (added.Error is null)
+            return true;
+        advanced.IsExpanded = true;
+        Reveal(certificate);
+        return false;
+    }
+
+    /// Os campos que valem para o Engine e o sign-in escolhidos.
+    void RenderForm()
+    {
+        var form = Form();
+        Describe(name, form.Name);
+        Describe(host, form.Host);
+        Describe(port, form.Port);
+        foreach (var (option, button) in form.SignIns.Zip(signIns.Items))
+            button.As<RadioButton>().Content = option.Label;
+        signInHelp.Text = form.SignInHelp ?? "";
+        signInHelp.Visibility = form.SignInHelp is null ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetHelpText(signIns, signInHelp.Text);
+        credentials.Visibility = form.Username is null ? Visibility.Collapsed : Visibility.Visible;
+        if (form.Username is not null)
+            Describe(username, form.Username);
+        if (form.Password is not null)
+        {
+            password.Header = form.Password.Label;
+            password.PlaceholderText = form.Password.Placeholder;
+        }
+        otp.Content = form.Otp;
+        otp.Visibility = form.Otp is null ? Visibility.Collapsed : Visibility.Visible;
+        Describe(loginOption, form.LoginOption);
+        Describe(dnsDomains, form.DnsDomains);
+        Describe(networks, form.Networks);
+    }
+
+    /// O Engine: a escolha na criação e, depois dela, só o nome.
+    FrameworkElement EngineField(ProfileForm form)
+    {
+        if (form.Engine is not EngineField.Choice choice)
+            return new StackPanel
+            {
+                Spacing = 4,
+                Children =
+                {
+                    new TextBlock { Text = form.EngineLabel },
+                    new TextBlock { Style = Styles.Get("SecondaryBodyStyle"), Text = ((EngineField.Fixed)form.Engine).Text },
+                },
+            };
+        var engines = new RadioButtons { Header = form.EngineLabel, MaxColumns = 2 };
+        foreach (var option in choice.Options)
+            engines.Items.Add(Option(option.Label));
+        engines.SelectedIndex = Array.FindIndex(choice.Options, option => option.Engine == draft.Engine);
+        engines.SelectionChanged += (_, _) =>
+        {
+            if (engines.SelectedIndex < 0)
+                return;
+            draft = VpnconnectCoreMethods.ChangeEngine(Typed(), choice.Options[engines.SelectedIndex].Engine);
+            port.Text = draft.Port;
+            signIns.SelectedIndex = Array.FindIndex(form.SignIns, option => option.AuthType == draft.AuthType);
+            RenderForm();
+        };
+        return engines;
+    }
+
+    StackPanel Certificates(ProfileForm form)
+    {
+        noCertificates.Text = form.NoCertificates;
+        certificate.PlaceholderText = form.Certificate.Placeholder;
+        certificate.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+        AutomationProperties.SetName(certificate, form.Certificate.Label);
+        AutomationProperties.SetLiveSetting(certificateNote, AutomationLiveSetting.Assertive);
+        certificate.TextChanged += (_, _) =>
+        {
+            // O aviso do que foi digitado antes da recusa ainda pode chegar depois dela.
+            if (certificate.Text != refusedCertificate)
+                certificateNote.Visibility = Visibility.Collapsed;
+        };
+        var add = new Button { Content = form.AddCertificate, VerticalAlignment = VerticalAlignment.Top };
+        AutomationProperties.SetName(add, $"{form.AddCertificate} {form.Certificate.Label}");
+        add.Click += (_, _) => AddTyped();
+        var entry = Columns(GridLength.Auto, certificate, add);
+        entry.ColumnSpacing = 8;
+        return new StackPanel
+        {
+            Spacing = 4,
+            Children = { new TextBlock { Text = form.CertificatesLabel }, noCertificates, certificates, entry, certificateNote },
+        };
+    }
+
+    /// Só as linhas que mudaram, para um botão com o foco não o perder.
+    void RenderCertificates()
+    {
+        var now = VpnconnectCoreMethods.DraftCertificates(draft, saved);
+        for (var i = listed.Count - 1; i >= 0; i--)
+            if (now.All(shown => shown.Digest != listed[i]))
+                RemoveRow(i);
+        foreach (var (i, shown) in now.Index())
+            if (i == listed.Count || listed[i] != shown.Digest)
+            {
+                listed.Insert(i, shown.Digest);
+                certificates.Children.Insert(i, CertificateRow(shown));
+            }
+        while (listed.Count > now.Length)
+            RemoveRow(listed.Count - 1);
+        noCertificates.Visibility = now.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        certificates.Visibility = now.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    void RemoveRow(int i)
+    {
+        listed.RemoveAt(i);
+        certificates.Children.RemoveAt(i);
+    }
+
+    Grid CertificateRow(TrustedCertificate shown)
+    {
+        var form = Form();
+        var text = new TextBlock
+        {
+            Style = Styles.Get("FingerprintStyle"),
+            IsTextSelectionEnabled = false,
+            Text = shown.Short,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTipService.SetToolTip(text, shown.Fingerprint);
+        var remove = new Button { Content = form.RemoveCertificate };
+        AutomationProperties.SetName(remove, $"{form.RemoveCertificate} {shown.Short}");
+        remove.Click += (_, _) =>
+        {
+            // O botão sai da tela com o foco.
+            certificate.Focus(FocusState.Programmatic);
+            draft = VpnconnectCoreMethods.RemoveCertificate(draft, saved, shown.Digest);
+            RenderCertificates();
+        };
+        return Columns(GridLength.Auto, text, remove);
+    }
+
+    /// O estado em palavras fica antes do interruptor, como nas Configurações do Windows.
+    Grid AutoTrust(ProfileForm form)
+    {
+        var help = Caption();
+        help.Text = form.AutoTrust.Help ?? "";
+        var (on, off) = (autoTrust.OnContent, autoTrust.OffContent);
+        (autoTrust.OnContent, autoTrust.OffContent) = (null, null);
+        var state = new ContentPresenter { VerticalAlignment = VerticalAlignment.Center };
+        void ShowState() => state.Content = autoTrust.IsOn ? on : off;
+        autoTrust.Toggled += (_, _) => ShowState();
+        ShowState();
+        AutomationProperties.SetName(autoTrust, form.AutoTrust.Label);
+        AutomationProperties.SetHelpText(autoTrust, help.Text);
+        // O leitor já diz o estado do interruptor.
+        AutomationProperties.SetAccessibilityView(state, AccessibilityView.Raw);
+        var texts = new StackPanel { Children = { new TextBlock { Text = form.AutoTrust.Label }, help } };
+        var row = Columns(GridLength.Auto, texts, state);
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        SetColumn(autoTrust, 2);
+        row.Children.Add(autoTrust);
+        return row;
+    }
+
+    /// Sem largura para o motivo ao lado do Delete, ele desce.
+    void PlaceHint()
+    {
+        deleteHint.Visibility = deleteHint.Text == "" ? Visibility.Collapsed : Visibility.Visible;
+        var beside = footer.ActualWidth - delete.ActualWidth - save.ActualWidth - cancel.ActualWidth - 3 * footer.ColumnSpacing >= 120;
+        SetRow(deleteHint, beside ? 0 : 1);
+        SetColumn(deleteHint, beside ? 1 : 0);
+        SetColumnSpan(deleteHint, beside ? 1 : 4);
+        deleteHint.VerticalAlignment = VerticalAlignment.Center;
+        deleteHint.Margin = new Thickness(beside ? 4 : 0, beside ? 0 : 8, 0, 0);
+    }
+
+    TextBox Box(string text, Action onEnter)
+    {
+        var box = new TextBox
+        {
+            Text = text,
+            // O que se digita aqui não vai para o corretor nem para o dicionário.
+            IsSpellCheckEnabled = false,
+            IsTextPredictionEnabled = false,
+        };
+        OnEnter(box, onEnter);
+        return box;
+    }
+
+    /// Um campo de lista. Quebra e cresce com o texto, e aceita colar várias linhas: num campo de uma linha, o
+    /// WinUI descarta sem aviso tudo depois da primeira.
+    TextBox ListBox(string text, Action onEnter)
+    {
+        var box = Box("", onEnter);
+        box.AcceptsReturn = true;
+        box.TextWrapping = TextWrapping.Wrap;
+        box.Text = text;
+        return box;
+    }
+
+    /// Antes do campo, que faria do Enter uma linha nova. A repetição do Enter que abriu a página não conta.
+    void OnEnter(Control field, Action action)
+    {
+        field.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != VirtualKey.Enter)
+                return;
+            e.Handled = true;
+            if (e.KeyStatus.WasKeyDown || busy)
+                return;
+            savedFrom = field;
+            action();
+        };
+    }
+
+    static void Describe(TextBox box, FormField field)
+    {
+        box.Header = field.Label;
+        box.PlaceholderText = field.Placeholder;
+        if (AutomationProperties.GetHelpText(box) == (field.Help ?? ""))
+            return;
+        AutomationProperties.SetHelpText(box, field.Help ?? "");
+        var help = Caption();
+        help.Text = field.Help ?? "";
+        box.Description = field.Help is null ? null : help;
+    }
+
+    /// Com folga à direita: sem ela, o rótulo encosta no botão da opção seguinte.
+    static RadioButton Option(string label) => new() { Content = label, Margin = new Thickness(0, 0, 16, 0) };
+
+    static TextBlock Caption() => new() { Style = Styles.Get("SecondaryCaptionStyle") };
+
+    /// Com as margens dentro, para a barra de rolagem ficar na borda do painel.
+    static Grid Narrow(FrameworkElement content) => new()
+    {
+        ColumnDefinitions = { new ColumnDefinition { MaxWidth = FormWidth + 2 * 32 } },
+        Children = { content },
+    };
+
+    static Grid Columns(GridLength second, FrameworkElement left, FrameworkElement right)
+    {
+        SetColumn(right, 1);
+        return new Grid
+        {
+            ColumnSpacing = 12,
+            ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = second } },
+            Children = { left, right },
+        };
+    }
+}
