@@ -86,6 +86,7 @@ The features and the CLI commands are the same. What changes:
 - There is no separate Helper step on first run or after an upgrade: the installer takes care of it.
 - Passwords are stored in Windows Credential Manager, one item per Profile.
 - The app lives in the notification area instead of the menu bar.
+- With the app opened as administrator, Windows does not show its notifications.
 - `vpnconnect` is a console program of its own (`vpnconnect.exe`), not the window's executable. `vpnconnect helper install` and `helper uninstall` ask for administrator permission, or run directly in an elevated terminal.
 - The Helper serves the person using the PC, at the console or over Remote Desktop, and administrators in an elevated terminal.
 - The tunnel uses [Wintun](https://www.wintun.net/), and split DNS uses the Name Resolution Policy Table (NRPT). **On a PC whose DNS rules are managed by group policy, split DNS is not applied**: the session connects without the VPN's DNS servers, and the log says so. In full tunnel the VPN's DNS is set, but a name it does not know may be resolved outside the VPN.
