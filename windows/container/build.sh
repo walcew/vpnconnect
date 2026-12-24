@@ -33,10 +33,20 @@ sed -i 's/^internal class \([A-Za-z]*\) : \(.*IDisposable\)/internal partial cla
 
 # O ícone é o do macOS: o mesmo escudo, sobre o fundo do icon.json.
 cp /src/macos/AppIcon.icon/Assets/shield.svg .
-for size in 16 20 24 32 40 48 64 256; do
-  rsvg-convert -w "$size" -h "$size" AppIcon.svg -o "$size.png"
+icon() { # $1: o SVG; $2: o .ico
+  for size in 16 20 24 32 40 48 64 256; do
+    rsvg-convert -w "$size" -h "$size" "$1" -o "$size.png"
+  done
+  icotool --create --output "$2" 16.png 20.png 24.png 32.png 40.png 48.png 64.png --raw=256.png
+}
+icon AppIcon.svg AppIcon.ico
+# Os da área de notificação têm uma cor só: escura para a barra clara, e clara para a escura.
+for state in Off Busy Connected FullTunnel; do
+  for bar in light:#1b1b1b dark:#ffffff; do
+    sed "s/currentColor/${bar#*:}/" "Tray$state.svg" > tray.svg
+    icon tray.svg "Tray$state-${bar%%:*}.ico"
+  done
 done
-icotool --create --output AppIcon.ico 16.png 20.png 24.png 32.png 40.png 48.png 64.png --raw=256.png
 
 version="$(cargo pkgid --manifest-path "$manifest" -p vpnconnect-core)"
 version="${version##*[#@]}"
@@ -46,7 +56,7 @@ rm -rf "$out"
 XWIN_ARCH="$arch" dotnet publish -c Release -r "$rid" -o "$out" -p:Version="$version" \
   -p:DisableUnsupportedError=true -p:IlcUseEnvironmentalTools=true \
   -p:CppLinker=/src/windows/container/link.sh -p:ManifestTool=/src/windows/container/mt.sh
-cp "$core" "$built/vpnconnect.exe" "$built/vpnconnect-helper.exe" AppIcon.ico "$out/"
+cp "$core" "$built/vpnconnect.exe" "$built/vpnconnect-helper.exe" ./*.ico "$out/"
 /src/windows/wintun.sh "$arch" "$out"
 rm -f "$out"/*.pdb
 # Sem o MakePri, que só roda no Windows: a PRI dos controles do WinUI faz as vezes da do app.

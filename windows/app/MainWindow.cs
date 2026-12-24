@@ -6,7 +6,7 @@ using uniffi.vpnconnect_core;
 namespace VPNConnect;
 
 /// A janela: a lista de Profiles e, ao lado, o painel do selecionado. Desenha cada snapshot do Rust e devolve
-/// ações.
+/// ações. O X só a esconde, e o app segue na área de notificação até o Quit.
 sealed partial class MainWindow : Window
 {
     readonly Grid root = new();
@@ -17,6 +17,8 @@ sealed partial class MainWindow : Window
     /// O painel ou, com um editor aberto, a página dele.
     readonly Grid pages = new();
     EditorPage? editor;
+    readonly TrayIcon tray;
+    readonly ManualResetEventSlim readyToQuit = new();
     LogWindow? log;
 
     public MainWindow()
@@ -40,15 +42,23 @@ sealed partial class MainWindow : Window
         root.Children.Add(layer);
         Content = root;
 
-        this.Place(this, 1040, 760);
+        if (!this.RestorePlacement())
+            this.Place(this, 1040, 760);
         this.KeepMinimumSize(root, 720, 480);
 
         facade = new Facade(new Observer(
-            DispatcherQueue, Render, panel.RenderThroughput, this.ShowInFront, () => log?.Read()));
+            DispatcherQueue, Render, panel.RenderThroughput, Open, () => log?.Read(), readyToQuit, Leave));
         logins = new LoginDialogs(new DialogSlot(root), facade);
+        tray = new TrayIcon(Open, facade.Reload, Quit, EndSession, Perform);
+        SingleInstance.OnCalled(() => DispatcherQueue.TryEnqueue(Open));
         facade.WindowOpened();
-        // O X ainda encerra o app, e a janela de Log aberta o deixaria no ar.
-        Closed += (_, _) => log?.Close();
+        AppWindow.Closing += (_, e) =>
+        {
+            e.Cancel = true;
+            this.SavePlacement();
+            AppWindow.Hide();
+            this.ForgetMouse();
+        };
         // A CLI também grava Profiles: relê quando a janela volta a ficar ativa.
         Activated += (_, e) =>
         {
@@ -64,6 +74,37 @@ sealed partial class MainWindow : Window
             ShowLog();
         else
             facade.Perform(command);
+    }
+
+    /// Abre a que o X escondeu, ou traz para a frente a que já está aberta.
+    void Open()
+    {
+        if (!AppWindow.IsVisible)
+            facade.WindowOpened();
+        this.ShowInFront();
+    }
+
+    /// O Rust encerra a Sessão e diz quando sair. Se ele parou, ninguém vai dizer.
+    void Quit()
+    {
+        if (!facade.Quit())
+            Leave();
+    }
+
+    /// O Windows não espera por mais nada depois que isto volta. O aviso do Rust vem de outra thread, dentro de um
+    /// prazo.
+    void EndSession()
+    {
+        if (facade.Quit())
+            readyToQuit.Wait();
+        Leave();
+    }
+
+    void Leave()
+    {
+        this.SavePlacement();
+        tray.Remove();
+        Application.Current.Exit();
     }
 
     /// Uma só: pedir de novo a traz para a frente.
@@ -83,6 +124,7 @@ sealed partial class MainWindow : Window
         panel.Render(snapshot);
         RenderEditor(snapshot.Editor);
         logins.Render(snapshot);
+        tray.Render(snapshot.Menu);
     }
 
     void RenderEditor(ProfileEditor? shown)
@@ -114,7 +156,7 @@ sealed partial class MainWindow : Window
     /// às telas que ainda não existem.
     sealed class Observer(
         DispatcherQueue ui, Action<Snapshot> render, Action<Throughput> renderThroughput, Action showWindow,
-        Action readLog) : FacadeObserver
+        Action readLog, ManualResetEventSlim readyToQuit, Action leave) : FacadeObserver
     {
         public void OnSnapshot(Snapshot snapshot) => ui.TryEnqueue(() => render(snapshot));
         public void OnThroughput(Throughput throughput) => ui.TryEnqueue(() => renderThroughput(throughput));
@@ -123,6 +165,10 @@ sealed partial class MainWindow : Window
         public void OnNotify(string title, string body) { }
         // Atrás do desenho e do teclado, para uma rajada de linhas não os atrasar.
         public void OnLogChanged() => ui.TryEnqueue(DispatcherQueuePriority.Low, () => readLog());
-        public void OnReadyToQuit() { }
+        public void OnReadyToQuit()
+        {
+            readyToQuit.Set();
+            ui.TryEnqueue(() => leave());
+        }
     }
 }

@@ -41,6 +41,7 @@ A casca não decide e controle do sistema vem primeiro, como na do macOS. O que 
 - **O snapshot chega pela fila da thread da interface** (`DispatcherQueue`), e só redesenha o que mudou, para a lista não perder o foco nem a rolagem. Uma exceção ali, ou no `OnLaunched`, derruba o app com `0xc000027b`, sem a mensagem; para lê-la, grave num arquivo, por um momento, o `Message` do `Application.UnhandledException`.
 - **Diálogo só pela vaga da janela** (`DialogSlot`): um segundo `ContentDialog` aberto na janela lança uma exceção. Ninguém mais chama `ShowAsync`.
 - **Leia o campo na hora de usar.** O `TextChanged` chega depois da tecla: guardar o texto por ele perde a última letra de quem digita e tecla Enter. O redesenho não escreve no que a pessoa edita.
+- **A janela principal nunca fecha, só se esconde**, e o app sai apenas pelo `Leave` do `MainWindow`, que tira o ícone da área de notificação. O que tem que acontecer quando a pessoa a vê de novo vai no `Open`, e não no construtor.
 - **Recurso novo é arquivo ao lado do executável**, aberto por caminho. Sem o MakePri, que só roda no Windows, `ms-appx` não funciona.
 
 ## Skills de agente
@@ -86,7 +87,7 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 
   Confira cada aparência antes do commit. O `ictool`, em `Contents/Executables` do Icon Composer que vem no Xcode, desenha uma por vez (`--rendition Default`, `Dark`, `ClearLight`, `ClearDark`, `TintedLight` ou `TintedDark`).
 
-  O ícone do Windows é o `windows/app/AppIcon.svg`, com o mesmo escudo; o `windows/build.sh` faz o `.ico` a cada build. Se o fundo mudar no `icon.json`, mude-o lá também.
+  O ícone do Windows é o `windows/app/AppIcon.svg`, com o mesmo escudo; o `windows/build.sh` faz o `.ico` a cada build. Se o fundo mudar no `icon.json`, mude-o lá também. Os da área de notificação são os `windows/app/Tray*.svg`, em `currentColor`: o build faz de cada um a versão da barra clara e a da escura.
 
 ## VM do Windows
 
