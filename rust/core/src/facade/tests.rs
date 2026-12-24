@@ -1009,6 +1009,8 @@ fn a_cancel_racing_the_connect_never_leaves_a_login_behind() {
     });
     let shell = Shell::open_in(dir);
     shell.next();
+    // O `status` é o do canal de eventos: antes dele, o que o Helper manda não chega à fachada.
+    wait_for_requests(&helper, "status", 1);
     for i in 0..200 {
         shell.facade.perform(Command::Connect { profile_id: "alpha".into() });
         // De nada a 1 ms, para o Cancel cair dos dois lados do envio.
