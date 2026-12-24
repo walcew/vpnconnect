@@ -6,20 +6,21 @@ using uniffi.vpnconnect_core;
 
 namespace VPNConnect;
 
-/// Uma seção do painel: o título e, num cartão, os campos em três colunas, o rótulo acima do valor.
+/// Uma seção do painel: o título e, num cartão, os campos em três colunas, ou em menos se não cabem, o rótulo
+/// acima do valor.
 sealed partial class InfoSectionView : StackPanel
 {
-    const int Columns = 3;
+    /// A largura mínima de uma coluna: cabe um host com a porta, como "vpn.example:443".
+    const double ColumnWidth = 130;
 
     readonly TextBlock heading = Heading();
     readonly Grid grid = new() { ColumnSpacing = 16, RowSpacing = 12 };
-    readonly List<(TextBlock Label, TextBlock Value, LiveText Live)> fields = [];
+    readonly List<(StackPanel Cell, TextBlock Label, LiveText Live)> fields = [];
 
     public InfoSectionView()
     {
         Spacing = 8;
-        for (var i = 0; i < Columns; i++)
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.SizeChanged += (_, _) => Arrange();
         Children.Add(heading);
         Children.Add(new Border { Style = Styles.Get("CardStyle"), Child = grid });
     }
@@ -43,8 +44,12 @@ sealed partial class InfoSectionView : StackPanel
         }
         heading.Text = section.Title;
         // As seções do Rust têm um número fixo de campos: os textos são reaproveitados.
-        while (fields.Count < section.Fields.Length)
-            AddField();
+        if (fields.Count < section.Fields.Length)
+        {
+            while (fields.Count < section.Fields.Length)
+                AddField();
+            Arrange();
+        }
         foreach (var (field, shown) in section.Fields.Zip(fields))
         {
             shown.Label.Text = field.Label;
@@ -58,11 +63,29 @@ sealed partial class InfoSectionView : StackPanel
         // Um valor sem onde quebrar, como um host comprido, quebra no meio: o estilo do WinUI já pede isso.
         var value = new TextBlock { Style = Styles.Get("BodyTextBlockStyle"), IsTextSelectionEnabled = true };
         var cell = new StackPanel { Spacing = 2, Children = { label, value } };
-        if (fields.Count % Columns == 0)
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(cell, fields.Count / Columns);
-        Grid.SetColumn(cell, fields.Count % Columns);
         grid.Children.Add(cell);
-        fields.Add((label, value, new LiveText(value)));
+        fields.Add((cell, label, new LiveText(value)));
+    }
+
+    void Arrange()
+    {
+        var columns = Math.Clamp((int)((grid.ActualWidth + grid.ColumnSpacing) / (ColumnWidth + grid.ColumnSpacing)), 1, 3);
+        if (grid.ActualWidth == 0)
+            columns = 3;
+        while (grid.ColumnDefinitions.Count < columns)
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+        while (grid.ColumnDefinitions.Count > columns)
+            grid.ColumnDefinitions.RemoveAt(columns);
+        var rows = (fields.Count + columns - 1) / columns;
+        while (grid.RowDefinitions.Count < rows)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        // Uma linha vazia ainda levaria o `RowSpacing`.
+        while (grid.RowDefinitions.Count > rows)
+            grid.RowDefinitions.RemoveAt(rows);
+        foreach (var (i, field) in fields.Index())
+        {
+            Grid.SetRow(field.Cell, i / columns);
+            Grid.SetColumn(field.Cell, i % columns);
+        }
     }
 }

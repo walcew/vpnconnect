@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using uniffi.vpnconnect_core;
 using Windows.System;
+using Windows.UI.ViewManagement;
 using WinRT;
 using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
 
@@ -71,7 +72,7 @@ sealed partial class EditorPage : Grid
 
     public ulong Id { get; }
 
-    public EditorPage(ProfileEditor editor, Facade facade, Action<Command> perform)
+    public EditorPage(ProfileEditor editor, Facade facade)
     {
         this.facade = facade;
         Id = editor.Id;
@@ -215,16 +216,10 @@ sealed partial class EditorPage : Grid
             e.Handled = true;
             facade.CloseEditor(Id);
         };
-        // O atalho do painel não vale com ele escondido.
-        KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
-        var showLog = new KeyboardAccelerator { Key = VirtualKey.L, Modifiers = VirtualKeyModifiers.Control };
-        showLog.Invoked += (_, e) =>
-        {
-            e.Handled = true;
-            perform(new Command.ShowLog());
-        };
-        KeyboardAccelerators.Add(showLog);
         GotFocus += (_, _) => focused = true;
+        // Depois do evento, quando o Expander já trocou de estado.
+        advanced.Expanding += (_, _) => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.High, StopMovement);
+        advanced.Collapsed += (_, _) => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.High, StopMovement);
         Loaded += (_, _) =>
         {
             // Aberta para excluir, o foco é da confirmação: num campo daqui, um Enter salvaria.
@@ -292,6 +287,15 @@ sealed partial class EditorPage : Grid
     public Confirmation? QuitQuestion() => VpnconnectCoreMethods.QuitConfirmation(shown, Typed(), password.Password);
 
     ProfileForm Form() => VpnconnectCoreMethods.ProfileForm(draft.Engine, draft.AuthType, savedAuthType);
+
+    /// O Expander se move mesmo sem as animações do Windows: vai direto ao fim.
+    void StopMovement()
+    {
+        if (new UISettings().AnimationsEnabled || VisualTreeHelper.GetChildrenCount(advanced) == 0)
+            return;
+        foreach (var group in VisualStateManager.GetVisualStateGroups(VisualTreeHelper.GetChild(advanced, 0).As<FrameworkElement>()))
+            group.CurrentState?.Storyboard?.SkipToFill();
+    }
 
     /// Leva o foco a um campo do Advanced, que pode ter acabado de abrir. O foco não basta: ele rola até onde o campo
     /// aparece, e o Advanced ainda desce na animação de abrir. O `ActualOffset` já é o do fim dela.
@@ -474,6 +478,8 @@ sealed partial class EditorPage : Grid
         ToolTipService.SetToolTip(text, shown.Fingerprint);
         var remove = new Button { Content = form.RemoveCertificate };
         AutomationProperties.SetName(remove, $"{form.RemoveCertificate} {shown.Short}");
+        // Inteiro também sem o mouse, que é quem abre a dica.
+        AutomationProperties.SetHelpText(remove, shown.Fingerprint);
         remove.Click += (_, _) =>
         {
             // O botão sai da tela com o foco.

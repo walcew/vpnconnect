@@ -3,9 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Input;
 using uniffi.vpnconnect_core;
-using Windows.System;
 using Panel = uniffi.vpnconnect_core.Panel;
 
 namespace VPNConnect;
@@ -37,16 +35,11 @@ sealed partial class ProfilePanel : Grid
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
         edit = new CommandButton(perform, "\uE70F") { Style = Styles.Get("ToolbarButtonStyle") };
         showLog = new CommandButton(perform, "\uE8E4") { Style = Styles.Get("ToolbarButtonStyle") };
-        // O botão mostra o atalho no tooltip, e sem poder ser clicado o atalho também não vale.
-        showLog.KeyboardAccelerators.Add(new KeyboardAccelerator { Key = VirtualKey.L, Modifiers = VirtualKeyModifiers.Control });
         delete = new CommandMenuItem(perform);
-        // Vale com o menu fechado, e não com o comando desabilitado, como com o editor ou um pedido no ar. Com Settings
-        // no lugar do painel nenhum Profile está marcado, e o acelerador de um painel escondido ainda dispara.
-        var deleteKey = new KeyboardAccelerator { Key = VirtualKey.Delete };
-        deleteKey.Invoked += (_, e) => e.Handled = Visibility == Visibility.Collapsed;
-        delete.KeyboardAccelerators.Add(deleteKey);
+        Shortcut.Delete.Describe(delete);
         var texts = VpnconnectCoreMethods.AppMenuTexts();
         var help = new MenuFlyoutItem { Text = texts.Help };
+        Shortcut.Help.Describe(help);
         help.Click += (_, _) => MainWindow.OpenUrl(texts.HelpUrl);
         var more = new Button
         {
@@ -98,7 +91,9 @@ sealed partial class ProfilePanel : Grid
         edit.Visibility = snapshot.SelectedId is null ? Visibility.Collapsed : Visibility.Visible;
         showLog.Render(snapshot.Commands.ShowLog);
         delete.Render(snapshot.Commands.Delete);
-        helperNotice.Render(snapshot.HelperNotice);
+        // Enquanto o Helper é trocado, o aviso é o andamento, e não o defeito.
+        var helper = snapshot.Settings.Helper;
+        helperNotice.Render(snapshot.HelperNotice, helper.Progress is null ? helper.Tone : Tone.Busy);
         var profile = snapshot.Panel as Panel.Profile;
         var empty = snapshot.Panel as Panel.Message;
         details.Visibility = profile is null ? Visibility.Collapsed : Visibility.Visible;

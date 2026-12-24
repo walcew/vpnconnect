@@ -42,6 +42,9 @@ A casca não decide e controle do sistema vem primeiro, como na do macOS. O que 
 - **Diálogo só pela vaga da janela** (`DialogSlot`): um segundo `ContentDialog` aberto na janela lança uma exceção. Ninguém mais chama `ShowAsync`.
 - **Leia o campo na hora de usar.** O `TextChanged` chega depois da tecla: guardar o texto por ele perde a última letra de quem digita e tecla Enter. O redesenho não escreve no que a pessoa edita.
 - **A janela principal nunca fecha, só se esconde**, e o app sai apenas pelo `Leave` do `MainWindow`, que tira o ícone da área de notificação. O que tem que acontecer quando a pessoa a vê de novo vai no `Open`, e não no construtor.
+- **Atalho novo entra no `Shortcuts.cs`**, na raiz da janela, e o botão ou item de menu o mostra com o `Describe`. Num controle, ele ainda dispararia com a página escondida. Nenhum age com um diálogo ou o menu de uma linha abertos.
+- **No contraste alto não há tarja atrás do texto** (`HighContrastAdjustment`, no `Program.cs`): toda cor tem de ser a do par do tema, com o texto na cor que o fundo daquele estado pede.
+- **Sem as animações do Windows, nada se move.** O `ContentDialog` e os menus já obedecem; o `Expander` e o `ProgressRing`, não, e a casca os para. Uma animação do modelo de um controle se corta com `SkipToFill`: mudá-la derruba o app.
 - **Recurso novo é arquivo ao lado do executável**, aberto por caminho. Sem o MakePri, que só roda no Windows, `ms-appx` não funciona.
 
 ## Skills de agente

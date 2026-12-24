@@ -18,6 +18,9 @@ sealed class DialogSlot
     /// O que está, até o fim da animação de fechar.
     Entry? open;
 
+    /// Há um diálogo na tela ou à espera dela.
+    public bool Busy => (open ?? wanted) is not null;
+
     /// O último diálogo saiu da tela e nenhum espera a vez.
     public event Action? Emptied;
 

@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using uniffi.vpnconnect_core;
 using Windows.System;
+using Windows.UI.ViewManagement;
 
 namespace VPNConnect;
 
@@ -20,7 +21,7 @@ sealed partial class ProfileRowItem : ListViewItem
         Row = row;
         (session, edit, delete) = (new(perform), new(perform), new(perform));
         // 56, mais os 4 que o ListViewItem deixa livres em volta do realce.
-        Height = 60;
+        MinHeight = 60;
         Padding = new Thickness(12, 0, 12, 0);
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         ContextFlyout = new MenuFlyout { Items = { session, new MenuFlyoutSeparator(), edit, delete } };
@@ -45,7 +46,7 @@ sealed partial class ProfileRowItem : ListViewItem
         Draw();
     }
 
-    void Draw()
+    public void Draw()
     {
         var connected = Row.Status?.Tone == Tone.Connected;
         var texts = new StackPanel
@@ -78,7 +79,9 @@ sealed partial class ProfileRowItem : ListViewItem
         var text = new TextBlock
         {
             Text = Row.Status?.Text ?? Row.Host,
-            Style = Styles.Get(connected ? "ConnectedCaptionStyle" : "SecondaryCaptionStyle"),
+            // No contraste alto, a cor é a que a linha dá a cada estado dela: outra sumiria no realce.
+            Style = Styles.Get(new AccessibilitySettings().HighContrast ? "CaptionTextBlockStyle"
+                : connected ? "ConnectedCaptionStyle" : "SecondaryCaptionStyle"),
             TextWrapping = TextWrapping.NoWrap,
         };
         if (Row.Status is not { } status)
