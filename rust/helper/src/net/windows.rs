@@ -27,7 +27,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 
 use super::{ipv4, Os, Packets, Route};
-use crate::server::system::Private;
+use crate::server::system::Permission;
 use wintun::Adapter;
 
 mod dns;
@@ -327,11 +327,11 @@ fn is(e: &io::Error, code: u32) -> bool {
 /// O pseudo-handle do `GetCurrentProcessToken`, que só existe no cabeçalho do Windows. Não se fecha.
 const CURRENT_PROCESS_TOKEN: HANDLE = -4isize as HANDLE;
 
-/// Cria o diretório com a permissão de [`Private`], ou a corrige se ele já existe com outra. Recusa diretório de
+/// Cria o diretório com a permissão de [`Permission::private`], ou a corrige se ele já existe com outra. Recusa diretório de
 /// outro dono ou que não é diretório (link incluído): qualquer usuário cria pastas no `ProgramData`, e o arquivo
 /// guarda o que o sistema vai remover ao iniciar.
 pub fn private_dir(dir: &Path) -> io::Result<()> {
-    let private = Private::new()?;
+    let private = Permission::private()?;
     let name: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: o nome e o descritor vivem até o fim das chamadas. `owner` aponta para dentro de `current`, que é
     // deste processo até o `LocalFree`.

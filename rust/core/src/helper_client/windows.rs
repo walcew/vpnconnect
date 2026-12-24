@@ -12,9 +12,13 @@ use std::time::{Duration, Instant};
 
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, HANDLE, WAIT_TIMEOUT,
+    LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_SUCCESS, HANDLE, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, SECURITY_IDENTIFICATION};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+use windows_sys::Win32::Security::{IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid, OWNER_SECURITY_INFORMATION};
+use windows_sys::Win32::Storage::FileSystem::{
+    ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_WRITE_DATA, SECURITY_IDENTIFICATION,
+};
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
 
@@ -23,8 +27,11 @@ use super::{HelperError, Stream};
 /// Pipe do Helper; par de `SOCKET_PATH` em helper/src/server/windows.rs.
 const SOCKET_PATH: &str = r"\\.\pipe\vpnconnect-helper";
 
-/// Quem o Helper atende, para a mensagem da recusa; par da permissão do pipe em helper/src/server/windows.rs.
-pub const WHO_CAN_USE: &str = "only the system and administrators in an elevated terminal can use it";
+/// Onde ficam os pipes desta máquina.
+const PIPES: &str = r"\\.\pipe\";
+
+/// Quem o Helper atende, para a mensagem da recusa; par de `authorizer` em helper/src/server/windows.rs.
+pub const WHO_CAN_USE: &str = "only the system, an elevated administrator and the user of the active desktop, at this PC or over Remote Desktop, can use it";
 
 /// Onde o Helper escuta; no diretório de teste, o pipe com o nome tirado do `helper.sock` de lá.
 pub fn address(test_home: Option<PathBuf>) -> PathBuf {
@@ -34,7 +41,7 @@ pub fn address(test_home: Option<PathBuf>) -> PathBuf {
 /// O pipe de `path`: ele mesmo ou, para um arquivo do diretório de teste, um com o caminho no nome. Par do
 /// `pipe_name` de fake-helper/src/channel/windows.rs.
 fn pipe_name(path: &Path) -> OsString {
-    if path.starts_with(r"\\.\pipe\") {
+    if path.starts_with(PIPES) {
         return path.into();
     }
     format!(r"\\.\pipe\{}", path.display().to_string().replace(['\\', '/', ':'], "-")).into()
@@ -46,15 +53,40 @@ pub fn open(path: &Path, write_timeout: Duration) -> Result<Box<dyn Stream>, Hel
     let name = pipe_name(path);
     let deadline = Instant::now() + write_timeout;
     loop {
-        // Com SECURITY_IDENTIFICATION quem atende sabe quem é o cliente, mas não age em nome dele.
-        let opened = OpenOptions::new().read(true).write(true).custom_flags(FILE_FLAG_OVERLAPPED).security_qos_flags(SECURITY_IDENTIFICATION).open(&name);
+        // Só o que a permissão do pipe dá a um usuário comum. Com SECURITY_IDENTIFICATION quem atende sabe quem é o
+        // cliente, mas não age em nome dele.
+        let opened = OpenOptions::new()
+            .access_mode(FILE_GENERIC_READ | FILE_WRITE_DATA)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(&name);
         match opened {
+            // O pipe do diretório de teste é do Helper falso, que roda como quem testa.
+            Ok(pipe) if path.starts_with(PIPES) && !is_from_the_helper(&pipe) => {
+                return Err(HelperError::Unavailable("Another program is answering in place of the Helper: its pipe does not belong to the system".into()))
+            }
             Ok(pipe) => return Ok(Box::new(Pipe { pipe, read_timeout: AtomicU32::new(INFINITE), write_timeout: millis(write_timeout) })),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             // O pipe existe, mas a permissão dele não inclui este usuário.
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(HelperError::Unauthorized),
             Err(e) => return Err(HelperError::Unavailable(format!("Failed to connect to helper socket: {}", e))),
         }
+    }
+}
+
+/// O dono do pipe é o SYSTEM ou os administradores, o que só um processo elevado consegue. Com o Helper parado, qualquer
+/// programa pode criar um pipe com o nome do dele, e receberia a senha.
+fn is_from_the_helper(pipe: &File) -> bool {
+    let (mut owner, mut descriptor) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: o handle fica aberto enquanto `pipe` viver; `owner` aponta para dentro de `descriptor`, que é deste processo
+    // até o `LocalFree`.
+    unsafe {
+        let read = GetSecurityInfo(
+            pipe.as_raw_handle(), SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), &mut descriptor,
+        );
+        let trusted = read == ERROR_SUCCESS && [WinLocalSystemSid, WinBuiltinAdministratorsSid].iter().any(|&sid| IsWellKnownSid(owner, sid) != 0);
+        LocalFree(descriptor);
+        trusted
     }
 }
 
@@ -144,5 +176,26 @@ impl Write for Pipe {
 impl Stream for Pipe {
     fn set_read_timeout(&self, wait: Duration) {
         self.read_timeout.store(millis(wait), Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vpnconnect_fake_helper::channel;
+    use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
+
+    /// O pipe é deste processo: de um usuário comum, ou dos administradores se ele roda elevado, como no CI.
+    #[test]
+    fn a_pipe_of_another_user_is_not_the_helper() {
+        let path = std::env::temp_dir().join(format!("ovg-{}.sock", uuid::Uuid::new_v4().simple()));
+        let _listener = channel::listen(&path).unwrap();
+        let real = PathBuf::from(pipe_name(&path));
+        // SAFETY: não recebe nada.
+        let elevated = unsafe { IsUserAnAdmin() } != 0;
+        match open(&real, Duration::from_secs(1)) {
+            Ok(_) => assert!(elevated),
+            Err(e) => assert!(!elevated && matches!(&e, HelperError::Unavailable(m) if m.contains("Another program")), "{e}"),
+        }
     }
 }
