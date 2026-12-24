@@ -5,6 +5,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::io::unix::AsyncFd;
@@ -23,6 +24,12 @@ pub async fn run(changed: impl Fn()) {
         std::future::pending::<()>().await
     };
     tokio::join!(routes, watch_wakes(&changed));
+}
+
+/// O relógio monotônico, que não anda durante o sleep.
+pub fn awake() -> Duration {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
 }
 
 async fn watch_routes(fd: AsyncFd<File>, changed: &impl Fn()) {

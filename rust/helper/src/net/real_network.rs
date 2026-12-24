@@ -3,6 +3,7 @@
 //! Mexem na rede da máquina: rodam um por vez e desfazem o que fizeram.
 
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Once;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{ConvertInterfaceAliasToLui
 use super::*;
 use crate::net::FULL_TUNNEL;
 use crate::server::{self, system as pipe};
-use crate::session::Session;
+use crate::session::{Event, Reconnect, Session};
 use crate::testing::fake_checkpoint::{self, CheckpointOptions, FakeCheckpoint, CP_PASSWORD};
 use crate::testing::fake_gateway::{self, FakeGateway, GatewayOptions, PASSWORD};
 use crate::testing::{allow_all, client, disconnect, start_session, Client};
@@ -271,6 +272,11 @@ fn assert_clean() {
 async fn connect(c: &mut Client, mut profile: Value, password: &str, networks: &[&str]) -> Vec<String> {
     profile["tunnel_routes"] = json!(networks);
     c.send(json!({"v": 2, "cmd": "connect", "profile": profile, "password": password, "otp": null})).await;
+    until_connected(c).await
+}
+
+/// Espera o `connected` e devolve as linhas de log que vieram antes.
+async fn until_connected(c: &mut Client) -> Vec<String> {
     let mut log = Vec::new();
     loop {
         let frame = c.recv().await.expect("the Helper closed the connection");
@@ -494,8 +500,7 @@ async fn gateway_route_follows_the_default_route() {
     // Outra rede, que vira a default pela métrica. Só dura as três chamadas abaixo.
     let other = block_in_place(|| Adapter::create(w!("VPN Connect Test"), ADAPTER_NAME, &GUID::from_u128(0x0b9f6c1e_2f0b_4a52_9d43_51a7c6e80f27))).unwrap();
     configure(other.luid(), Ipv4Addr::new(203, 0, 113, 2), 1400).unwrap();
-    let default = Route { addr: Ipv4Addr::UNSPECIFIED, mask: Ipv4Addr::UNSPECIFIED };
-    create_route(&route_row(other.luid(), default, other_via).unwrap()).unwrap();
+    create_route(&route_row(other.luid(), DEFAULT, other_via).unwrap()).unwrap();
     let moved = os.move_gateway_route(GATEWAY.into());
     let (new, old) = (ours((other.luid(), other_via)), ours(before));
     let luid = other.luid();
@@ -509,6 +514,145 @@ async fn gateway_route_follows_the_default_route() {
     assert!(ours(before));
     os.remove_gateway_route(GATEWAY.into(), before.1.into());
     assert_clean();
+}
+
+/// Liga a observação da rede à Sessão, como o `server::run`. Devolve a conta dos avisos.
+fn watch_network(session: &Arc<Session>) -> Arc<AtomicUsize> {
+    let count = Arc::new(AtomicUsize::new(0));
+    let (session, counted) = (session.clone(), count.clone());
+    tokio::spawn(async move {
+        crate::net::watch::run(|| {
+            counted.fetch_add(1, SeqCst);
+            session.network_changed();
+        })
+        .await
+    });
+    count
+}
+
+/// Espera o /32 do gateway sair só por aqui, no prazo de quem agrupa os avisos da troca.
+async fn gateway_route_moves_to((luid, via): (u64, Ipv4Addr)) -> bool {
+    for _ in 0..50 {
+        let ours: Vec<_> = gateway_routes().iter().filter(|r| !next_hop(r).is_unspecified()).map(|r| (luid_of(r), next_hop(r))).collect();
+        if ours == [(luid, via)] {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "changes the network of the machine; needs an administrator and wintun.dll"]
+async fn session_moves_the_gateway_route_when_the_default_route_changes() {
+    let _machine = Machine::take().await;
+    let gw = FakeGateway::start(GatewayOptions { host: Some(GATEWAY), ..Default::default() }).await;
+    let (mut c, session) = system_session().await;
+    watch_network(&session);
+    connect(&mut c, gw.profile(), PASSWORD, &NETWORKS).await;
+    let before = default_route(adapter_luid()).unwrap();
+
+    // Outra rede, que vira a default pela métrica e some logo depois.
+    let other_via = Ipv4Addr::new(203, 0, 113, 129);
+    let other = block_in_place(|| Adapter::create(w!("VPN Connect Test"), ADAPTER_NAME, &GUID::from_u128(0x0b9f6c1e_2f0b_4a52_9d43_51a7c6e80f27))).unwrap();
+    configure(other.luid(), Ipv4Addr::new(203, 0, 113, 130), 1400).unwrap();
+    create_route(&route_row(other.luid(), DEFAULT, other_via).unwrap()).unwrap();
+    let moved = gateway_route_moves_to((other.luid(), other_via)).await;
+    block_in_place(|| drop(other));
+    let back = gateway_route_moves_to(before).await;
+    let ended = disconnect(&mut c).await;
+    assert_clean();
+    assert!(moved && back, "moved to the new default: {moved}, back to the old one: {back}");
+    // A Sessão seguiu de pé: o fim foi o pedido.
+    assert!(ended.get("reason").is_none(), "{ended}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "changes the network of the machine; needs an administrator and wintun.dll"]
+async fn what_the_helper_does_to_the_network_is_not_a_network_change() {
+    let _machine = Machine::take().await;
+    for full_tunnel in [true, false] {
+        let gw = FakeGateway::start(GatewayOptions { host: Some(GATEWAY), full_tunnel, ..Default::default() }).await;
+        let (mut c, session) = system_session().await;
+        let changes = watch_network(&session);
+        connect(&mut c, gw.profile(), PASSWORD, if full_tunnel { &[] } else { &NETWORKS }).await;
+        // Os avisos do Windows chegam depois da mudança.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let connected = changes.load(SeqCst);
+        disconnect(&mut c).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_clean();
+        assert_eq!((connected, changes.load(SeqCst)), (0, 0), "full tunnel: {full_tunnel}");
+    }
+}
+
+/// A placa de rede da VM perde a rede e a recupera, com uma Sessão contra o gateway que o `windows/network-drop.sh`
+/// deixou no Mac. Só ele chama este teste; na suíte, não faz nada.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "started by windows/network-drop.sh, only inside the VM"]
+async fn lost_network_ends_the_session_or_brings_it_back() {
+    let Some(profile) = std::env::var_os(fake_gateway::VM_PROFILE_ENV) else { return };
+    assert_eq!(powershell("(Get-CimInstance Win32_ComputerSystem).Manufacturer").trim(), "QEMU", "this is not the VM");
+    let _turn = NETWORK.lock().await;
+    copy_wintun();
+    let mut profile: Value = serde_json::from_slice(&fs::read(profile).unwrap()).unwrap();
+    profile["tunnel_routes"] = json!(NETWORKS);
+    let gateway: Ipv4Addr = profile["host"].as_str().unwrap().parse().unwrap();
+    // Sem o aviso da rede, a segunda tentativa só sairia minutos depois.
+    let wait = Duration::from_secs(240);
+    let reconnect = Reconnect { first_wait: wait, max_wait: wait, ..Reconnect::default() };
+    for auto_reconnect in [true, false] {
+        let (path, session) = start_session(allow_all(), Session::new(Arc::new(SystemOs::default())).with_reconnect(reconnect)).await;
+        watch_network(&session);
+        let mut events = session.subscribe();
+        tokio::spawn(async move {
+            while let Ok(event) = events.recv().await {
+                if !matches!(event, Event::Bandwidth { .. }) {
+                    println!("{} {}", chrono::Local::now().format("%T%.3f"), json!(event));
+                }
+            }
+        });
+        let mut c = client(&path).await;
+        c.send(json!({"v": 2, "cmd": "connect", "profile": profile, "password": PASSWORD, "otp": null, "auto_reconnect": auto_reconnect})).await;
+        until_connected(&mut c).await;
+
+        // O Disable-NetAdapter derruba o Windows da VM: o driver da placa, o do virtio, corrompe a memória do kernel.
+        ipconfig("/release");
+        let dropped = state_after(&session, "connected").await;
+        // Tempo de a primeira tentativa começar ainda sem rede.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        ipconfig("/renew");
+        if auto_reconnect {
+            assert_eq!((&dropped["state"], &dropped["resuming"]), (&json!("connecting"), &json!(true)), "{dropped}");
+            let back = state_after(&session, "connecting").await;
+            assert_eq!(back["state"], "connected", "{back}");
+            let (luid, via) = default_route(adapter_luid()).unwrap();
+            assert!(routes().unwrap().iter().any(|r| is_route(r, host(gateway)) && (luid_of(r), next_hop(r)) == (luid, via)));
+            assert!(disconnect(&mut c).await.get("reason").is_none());
+        } else {
+            assert_eq!((&dropped["state"], &dropped["cause"]), (&json!("disconnected"), &json!("tunnel-dropped")), "{dropped}");
+        }
+        assert_eq!(adapter_luid(), None, "the tunnel adapter is still there");
+        assert_eq!(dns::our_rules(), [] as [String; 0], "DNS rules are still there");
+        assert!(!routes().unwrap().iter().any(|r| is_route(r, host(gateway))), "the route to the gateway is still there");
+    }
+}
+
+/// O estado em que a Sessão fica ao sair de `old`. O prazo é o da queda, três sondagens sem resposta, com folga.
+async fn state_after(session: &Session, old: &str) -> Value {
+    for _ in 0..450 {
+        let state = json!(session.state());
+        if state["state"] != old {
+            return state;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("still {old} after 45 s");
+}
+
+fn ipconfig(action: &str) {
+    let out = Command::new("ipconfig").arg(action).output().unwrap();
+    assert!(out.status.success(), "ipconfig {action}: {}", String::from_utf8_lossy(&out.stdout));
 }
 
 /// O Helper num processo à parte, para o teste poder matá-lo.
