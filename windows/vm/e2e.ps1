@@ -88,9 +88,14 @@ function Run {
     $info.StandardOutputEncoding = $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $process = [Diagnostics.Process]::Start($info)
     $errors = $process.StandardError.ReadToEndAsync()
-    $output = $process.StandardOutput.ReadToEnd()
-    if (-not $process.WaitForExit(60000)) { $process.Kill() }
-    [pscustomobject]@{ Code = $process.ExitCode; Out = $output; Err = $errors.Result }
+    # Também assíncrona: lida aqui até o fim, o prazo nunca venceria.
+    $output = $process.StandardOutput.ReadToEndAsync()
+    if (-not $process.WaitForExit(60000)) {
+        $process.Kill()
+        $process.WaitForExit()
+        Check "no answer in 60 s: vpnconnect $args" $false
+    }
+    [pscustomobject]@{ Code = $process.ExitCode; Out = $output.Result; Err = $errors.Result }
 }
 
 # Roda a CLI com --json e confere o código de saída e, num erro, o `code`.
@@ -382,9 +387,13 @@ switch ($Step) {
         }
         Check 'Program Files folder removed' (-not (Test-Path $installed))
         Check-Undone 'cleanup'
-        Remove-Item -Recurse -Force $shared
+        # Os logs das Sessões de teste: o `uninstall` não os tira.
+        Remove-Item -Recurse -Force $data -ErrorAction Ignore
+        Check 'Helper data folder removed' (-not (Test-Path $data))
         Wait-Console 'vpn'
         Log 'vpn is back at the console'
+        # Com alguma falha a marca fica, e o `cleanup` pode rodar de novo.
+        if (-not $script:failed) { Remove-Item -Recurse -Force $shared }
     }
     signal {
         Add-Type -Namespace E2E -Name Console -MemberDefinition $console

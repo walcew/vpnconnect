@@ -95,7 +95,7 @@ Teste que derruba a rede ou sobe uma VPN no Windows roda só dentro da VM `vpnco
 - Queda e volta da rede: `windows/network-drop.sh`, com a VM ligada, sobe uma Sessão dentro dela contra um gateway falso no Mac e tira e devolve o endereço da placa. Uma tarefa do Windows religa a rede mesmo que o teste morra. Não use `Disable-NetAdapter` na VM: na vez em que foi usado, o Windows caiu com `BAD_POOL_HEADER` e o reinício travou no firmware. A causa não foi investigada.
 - `helper install` só registra o serviço a partir de `Program Files`: instale o MSI, ou copie o `vpnconnect.exe`, o `vpnconnect-helper.exe` e a `wintun.dll` para `C:\Program Files\VPN Connect` antes.
 - `windows/e2e.sh` percorre a CLI na VM, com o serviço real em Program Files e um usuário comum que ele cria e apaga; com `--shutdown`, também desliga e liga a VM com uma Sessão no ar.
-- `windows/vm/profiles.ps1 -Cli <vpnconnect.exe>` cria os Profiles fictícios das capturas da casca; com `VPNCONNECT_TEST_HOME` definida e o executável de debug, ficam fora dos seus.
+- `windows/vm/profiles.ps1 -Cli <vpnconnect.exe>` cria os Profiles fictícios das capturas da casca; fora da VM ele exige `VPNCONNECT_TEST_HOME`, e com o executável de debug os Profiles ficam fora dos seus.
 - Para refazer do zero, rode `stop`, apague o `.qcow2` e rode `create` de novo.
 
 ## Idioma
