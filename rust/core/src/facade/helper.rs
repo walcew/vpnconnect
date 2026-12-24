@@ -219,11 +219,12 @@ impl Requests {
             for (id, request) in requests {
                 let answer = match request {
                     HelperRequest::Connect(profile, creds, otp) => {
-                        Action::Answer { id, result: requester.connect(&profile, &creds, otp.as_deref(), || take(&taken, id)) }
+                        let result = requester.connect(&profile, &creds, otp.as_deref(), || take(&taken, id));
+                        Action::Answer { id, result: result.map(|()| false) }
                     }
                     // O desistido responde como feito: ninguém mais espera por ele.
                     HelperRequest::Disconnect(owner) => {
-                        let result = if take(&taken, id) { requester.end_session(Some(&owner)) } else { Ok(()) };
+                        let result = if take(&taken, id) { requester.end_session(Some(&owner)) } else { Ok(false) };
                         Action::Answer { id, result }
                     }
                     HelperRequest::Code(code) => Action::CodeSent { id, result: requester.send_code(&code) },
@@ -366,10 +367,11 @@ impl Requester {
         Ok(helper_client::send_otp(&self.socket, code)?)
     }
 
-    /// Encerra a Sessão deste Profile, ou a que houver.
-    fn end_session(&self, only: Option<&str>) -> Result<(), String> {
+    /// Encerra a Sessão deste Profile, ou a que houver; `true` se havia uma.
+    fn end_session(&self, only: Option<&str>) -> Result<bool, String> {
         match helper_client::end_session(&self.socket, only)? {
-            SessionEnd::NoSession(_) | SessionEnd::Ended(_) => Ok(()),
+            SessionEnd::NoSession(_) => Ok(false),
+            SessionEnd::Ended(_) => Ok(true),
             SessionEnd::StillActive(message) => Err(message),
         }
     }
