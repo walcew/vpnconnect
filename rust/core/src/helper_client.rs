@@ -176,7 +176,11 @@ impl Channel {
 
     /// Envia `cmd` sem esperar a resposta; quem quer os eventos lê com [`Channel::next`].
     pub fn send(&mut self, cmd: &Value) -> Result<(), HelperError> {
-        send(self.reader.get_mut().as_mut(), cmd).map_err(HelperError::Unavailable)
+        send(self.reader.get_mut().as_mut(), cmd).map_err(|e| match self.next(Duration::ZERO) {
+            // Quem recusa responde e fecha sem ler o request: a recusa já está à espera, e só a escrita falhou.
+            Ok(Some(frame)) if is_uid_refusal(&frame) => HelperError::Unauthorized,
+            _ => HelperError::Unavailable(e),
+        })
     }
 
     /// Envia `cmd` e devolve a resposta; eventos intercalados são descartados.
@@ -458,6 +462,20 @@ mod tests {
             tunnel_routes: vec!["10.0.0.0/8".into()],
             ..VpnProfile::default()
         }
+    }
+
+    #[test]
+    fn a_refusal_that_closes_before_the_request_is_still_a_refusal() {
+        let path = temp_socket_path();
+        let listener = channel::listen(&path).unwrap();
+        let helper = std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap();
+            writeln!(stream, "{}", vpnconnect_fake_helper::unauthorized()).unwrap();
+            stream.close();
+        });
+        let mut channel = Channel::open(&path).unwrap();
+        helper.join().unwrap();
+        assert!(matches!(channel.request(&status_request()), Err(HelperError::Unauthorized)));
     }
 
     #[test]
