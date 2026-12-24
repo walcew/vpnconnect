@@ -65,7 +65,11 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
                 status::print(out, frame);
                 return Ok(());
             }
-            Some("disconnected") => return Err(failure(&frame)),
+            Some("disconnected") => {
+                // Com um Ctrl-C, o fim é o que ele pediu.
+                interrupt::yield_if_interrupted();
+                return Err(failure(&frame));
+            }
             Some("waiting-saml") => {
                 let url = frame["url"].as_str().unwrap_or_default();
                 eprintln!("Log in through the browser: {url}");
