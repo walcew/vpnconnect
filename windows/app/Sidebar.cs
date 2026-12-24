@@ -17,6 +17,7 @@ sealed partial class Sidebar : Grid
     readonly Button settings = FooterButton();
     /// O que está na lista, uma linha para cada item.
     readonly List<(ListViewItem Item, ProfileRow Row)> rows = [];
+    /// O selecionado: o do último snapshot ou, até chegar o próximo, o que a pessoa acabou de escolher.
     string? selectedId;
 
     public Sidebar(Action<string> onSelect)
@@ -42,7 +43,10 @@ sealed partial class Sidebar : Grid
             var picked = list.SelectedIndex < 0 ? null : rows[list.SelectedIndex].Row.Id;
             // Ctrl+clique tira a seleção: escolher de novo a atual a traz de volta.
             if (picked != selectedId && (picked ?? selectedId) is { } id)
+            {
+                selectedId = id;
                 onSelect(id);
+            }
         };
     }
 

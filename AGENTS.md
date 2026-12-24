@@ -80,9 +80,9 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
   cp "$out/Assets.car" "$out/AppIcon.icns" macos/
   ```
 
-  O ícone do Windows é o `windows/app/AppIcon.svg`, com o mesmo escudo; o `windows/build.sh` faz o `.ico` a cada build. Se o fundo mudar no `icon.json`, mude-o lá também.
-
   Confira cada aparência antes do commit. O `ictool`, em `Contents/Executables` do Icon Composer que vem no Xcode, desenha uma por vez (`--rendition Default`, `Dark`, `ClearLight`, `ClearDark`, `TintedLight` ou `TintedDark`).
+
+  O ícone do Windows é o `windows/app/AppIcon.svg`, com o mesmo escudo; o `windows/build.sh` faz o `.ico` a cada build. Se o fundo mudar no `icon.json`, mude-o lá também.
 
 ## VM do Windows
 

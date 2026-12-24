@@ -9,7 +9,7 @@ namespace VPNConnect;
 /// de XAML.
 static class Styles
 {
-    public static ResourceDictionary Load() => (ResourceDictionary)XamlReader.Load("""
+    public static ResourceDictionary Load() => XamlReader.Load("""
         <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
           <Style x:Key="PanelStyle" TargetType="Border">
@@ -46,7 +46,7 @@ static class Styles
             <Setter Property="FontSize" Value="48"/>
           </Style>
         </ResourceDictionary>
-        """);
+        """).As<ResourceDictionary>();
 
     /// Um estilo daqui ou do WinUI, pelo nome. O `As`, e não um cast, que falha no Native AOT com o que o
     /// WinRT devolve.
