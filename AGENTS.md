@@ -92,6 +92,7 @@ Teste que derruba a rede ou sobe uma VPN no Windows roda só dentro da VM `vpnco
 - `start` e `stop` ligam e desligam. `ssh '<comando>'` roda em PowerShell como administrador; `put` e `get` copiam arquivos e pastas.
 - Programa de janela só abre na sessão do usuário: `windows/vm.sh open <programa> [argumentos]`, seguido de `shot <arquivo.png>` para a captura. Na VM, o Mac responde em `10.0.2.2`.
 - Para os testes, copie a árvore sem `rust/target` nem `macos/.build` e rode o `cargo` pelo `open`, com a saída num arquivo: `windows/vm.sh open cmd.exe '/c cd /d C:\Users\vpn\vpnconnect\rust && cargo test --workspace > C:\Users\vpn\test.log 2>&1'`. Pelo `ssh`, o teste do cofre de senhas falha, porque o logon por chave não tem acesso ao Credential Manager.
+- Queda e volta da rede: `windows/network-drop.sh`, com a VM ligada, sobe uma Sessão dentro dela contra um gateway falso no Mac e tira e devolve o endereço da placa. Uma tarefa do Windows religa a rede mesmo que o teste morra. Não use `Disable-NetAdapter` na VM: o driver virtio da placa derruba o Windows (`BAD_POOL_HEADER`), e o reinício trava no firmware.
 - `helper install` só registra o serviço a partir de `Program Files`: instale o MSI, ou copie o `vpnconnect.exe`, o `vpnconnect-helper.exe` e a `wintun.dll` para `C:\Program Files\VPN Connect` antes.
 - Para refazer do zero, rode `stop`, apague o `.qcow2` e rode `create` de novo.
 
