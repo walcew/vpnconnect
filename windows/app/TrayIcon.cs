@@ -11,6 +11,7 @@ namespace VPNConnect;
 sealed unsafe partial class TrayIcon
 {
     const uint IconMessage = WM_APP, MenuMessage = WM_APP + 1;
+    const int MenuTimer = 1, AddTimer = 2;
 
     static TrayIcon? current;
     static readonly uint taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
@@ -41,6 +42,8 @@ sealed unsafe partial class TrayIcon
             // De topo, e não só de mensagens: uma dessas não recebe o que o Windows avisa a todas.
             window = CreateWindowExW(0, name, null, WS_POPUP, 0, 0, 0, 0, 0, 0, type.Instance, 0);
         }
+        // Com o app aberto como administrador, o Windows barraria o aviso do Explorer de que a barra voltou.
+        ChangeWindowMessageFilterEx(window, taskbarCreated, MSGFLT_ALLOW, 0);
     }
 
     public void Render(Menu menu)
@@ -50,27 +53,39 @@ sealed unsafe partial class TrayIcon
         if (before is null)
             Add();
         else if (before.Icon != menu.Icon || before.SpokenLabel != menu.SpokenLabel)
-            Tell(NIM_MODIFY);
+            Update();
         // Fora daqui: o menu fica num laço próprio até fechar, e seguraria a fila da interface.
         if (menuAt is not null)
             PostMessageW(window, MenuMessage, 0, 0);
     }
 
-    /// Sem isto, o ícone ficaria lá até o mouse passar por ele.
-    public void Remove() => Tell(NIM_DELETE);
-
-    void Add()
+    /// Sem isto, o ícone ficaria lá até o mouse passar por ele. Sem a janela, nada o põe de volta.
+    public void Remove()
     {
-        // Falha se a barra de tarefas ainda não existe; quando ela surge, o `TaskbarCreated` chama de novo.
-        Tell(NIM_ADD);
-        Tell(NIM_SETVERSION);
-        Tell(NIM_MODIFY);
+        Tell(NIM_DELETE);
+        DestroyWindow(window);
     }
 
-    void Tell(uint what)
+    /// Falha com a barra de tarefas ocupada ou ausente. Só este ícone tem o Quit: tenta até ele entrar.
+    void Add()
+    {
+        KillTimer(window, AddTimer);
+        // O retorno não diz tudo: o ícone pode ter entrado depois do prazo.
+        Tell(NIM_ADD);
+        if (!Tell(NIM_SETVERSION) || !Tell(NIM_MODIFY))
+            SetTimer(window, AddTimer, 2000, 0);
+    }
+
+    void Update()
+    {
+        if (!Tell(NIM_MODIFY))
+            SetTimer(window, AddTimer, 2000, 0);
+    }
+
+    bool Tell(uint what)
     {
         if (shown is null)
-            return;
+            return false;
         var data = new IconData
         {
             Size = (uint)sizeof(IconData),
@@ -85,10 +100,11 @@ sealed unsafe partial class TrayIcon
         // O leitor de tela diz sempre, antes do texto atual, o de quando o ícone entrou: esse não leva o estado.
         var tip = what == NIM_ADD ? "VPN Connect" : shown.SpokenLabel;
         tip.AsSpan(0, Math.Min(tip.Length, 127)).CopyTo(new Span<char>(data.Tip, 128));
-        Shell_NotifyIconW(what, &data);
+        var done = Shell_NotifyIconW(what, &data) != 0;
         // A barra de tarefas tem a cópia dela.
         if (before != icon && before != 0)
             DestroyIcon(before);
+        return done;
     }
 
     nint LoadIcon(MenuIcon state)
@@ -118,12 +134,12 @@ sealed unsafe partial class TrayIcon
         // A CLI também grava Profiles.
         reload();
         // Se a fachada parou, o Quit ainda tem que estar ao alcance.
-        SetTimer(window, 1, 500, 0);
+        SetTimer(window, MenuTimer, 500, 0);
     }
 
     void ShowMenu()
     {
-        KillTimer(window, 1);
+        KillTimer(window, MenuTimer);
         if (menuAt is not { } at || shown is not { } menu)
             return;
         menuAt = null;
@@ -187,12 +203,15 @@ sealed unsafe partial class TrayIcon
                             break;
                     }
                     return 0;
+                case WM_TIMER when wParam == AddTimer:
+                    tray.Add();
+                    return 0;
                 case MenuMessage or WM_TIMER:
                     tray.ShowMenu();
                     return 0;
                 // O tema, o contraste alto e a escala.
                 case WM_SETTINGCHANGE or WM_SYSCOLORCHANGE or WM_DISPLAYCHANGE:
-                    tray.Tell(NIM_MODIFY);
+                    tray.Update();
                     break;
                 // A pessoa sai da conta, desliga o PC ou instala outra versão. Depois desta resposta o Windows pode
                 // encerrar o processo.
@@ -209,7 +228,7 @@ sealed unsafe partial class TrayIcon
     const uint WM_SYSCOLORCHANGE = 0x15, WM_ENDSESSION = 0x16, WM_SETTINGCHANGE = 0x1A, WM_CONTEXTMENU = 0x7B, WM_DISPLAYCHANGE = 0x7E,
         WM_TIMER = 0x113, NIN_SELECT = 0x400, NIN_KEYSELECT = 0x401, WM_APP = 0x8000, WS_POPUP = 0x80000000;
     const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIM_SETFOCUS = 3, NIM_SETVERSION = 4, NOTIFYICON_VERSION_4 = 4,
-        NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4, NIF_SHOWTIP = 0x80;
+        NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4, NIF_SHOWTIP = 0x80, MSGFLT_ALLOW = 1;
     const uint MF_GRAYED = 1, MF_CHECKED = 8, MF_SEPARATOR = 0x800,
         TPM_RIGHTBUTTON = 2, TPM_RIGHTALIGN = 8, TPM_BOTTOMALIGN = 0x20, TPM_NONOTIFY = 0x80, TPM_RETURNCMD = 0x100;
     const uint IMAGE_ICON = 1, LR_LOADFROMFILE = 0x10;
@@ -253,7 +272,11 @@ sealed unsafe partial class TrayIcon
     private static partial nint CreateWindowExW(
         uint extendedStyle, char* type, char* name, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint data);
     [LibraryImport("user32.dll")]
+    private static partial int DestroyWindow(nint window);
+    [LibraryImport("user32.dll")]
     private static partial nint DefWindowProcW(nint window, uint message, nint wParam, nint lParam);
+    [LibraryImport("user32.dll")]
+    private static partial int ChangeWindowMessageFilterEx(nint window, uint message, uint action, nint status);
     [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static partial uint RegisterWindowMessageW(string name);
     [LibraryImport("user32.dll")]
