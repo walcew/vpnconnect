@@ -24,6 +24,17 @@ const GATEWAY: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
 /// As Redes pela VPN dos testes, de documentação: nada real passa por elas.
 const NETWORKS: [&str; 2] = ["198.51.100.0/24", "203.0.113.0/24"];
 const INSIDE: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 9);
+/// Os servidores DNS que os dois gateways falsos anunciam. Só eles entram no túnel, e não a rede deles, que pode ser a
+/// da máquina.
+const DNS_ROUTES: [&str; 2] = ["10.1.0.53/32", "10.1.0.54/32"];
+/// O que o DNS da VPN responde a qualquer nome, menos ao `HIDDEN_NAME`.
+const VPN_ANSWER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 77);
+/// Um nome num domínio que os gateways falsos anunciam. O TLD `example` não existe no DNS público.
+const VPN_NAME: &str = "host.corp.example";
+/// Um nome de fora, que o DNS normal da máquina resolve.
+const OUTSIDE_NAME: &str = "example.com";
+/// Um nome que o DNS normal resolve e o da VPN diz não existir.
+const HIDDEN_NAME: &str = "example.org";
 /// Diz ao executável de teste que ele é o Helper do `helper_process`.
 const HELPER_ENV: &str = "VPNCONNECT_TEST_HELPER";
 
@@ -76,6 +87,8 @@ impl Drop for Machine {
             DeleteUnicastIpAddressEntry(&self.address);
             SetIpInterfaceEntry(&mut self.loopback);
         }
+        // Se o teste falhou no meio da Sessão, a máquina não fica com o DNS dela.
+        dns::remove(&ADAPTER_GUID);
     }
 }
 
@@ -97,6 +110,7 @@ struct Snapshot {
     addresses: Vec<(Ipv4Addr, u8)>,
     mtu: u32,
     routes: Vec<MIB_IPFORWARD_ROW2>,
+    adapter_dns: (String, String),
 }
 
 impl Snapshot {
@@ -115,6 +129,7 @@ impl Snapshot {
             addresses: rows.iter().filter(|a| unsafe { a.InterfaceLuid.Value } == tunnel).map(|a| (ip_of(&a.Address), a.OnLinkPrefixLength)).collect(),
             mtu: interface(tunnel).unwrap().NlMtu,
             routes: routes().unwrap(),
+            adapter_dns: adapter_dns(),
         }
     }
 
@@ -150,7 +165,101 @@ fn networks() -> Vec<Route> {
     NETWORKS.iter().map(|n| Route::parse_cidr(n).unwrap()).collect()
 }
 
+/// Os servidores e os domínios de busca que o registro guarda para o adaptador do túnel, mesmo sem ele de pé.
+fn adapter_dns() -> (String, String) {
+    let script = r"$i = Get-ItemProperty -ErrorAction Ignore 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{6c2e93ff-7973-4e18-9c5a-196cea0581d2}'
+        '[{0}]' -f $i.NameServer; '[{0}]' -f $i.SearchList";
+    let shown = powershell(script);
+    let mut lines = shown.lines().map(|l| l.trim_matches(['[', ']']).to_string());
+    (lines.next().unwrap(), lines.next().unwrap())
+}
+
+fn powershell(script: &str) -> String {
+    let out = Command::new("powershell").args(["-NoProfile", "-Command", script]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Desfaz o que um teste criou. Não entra em pânico: dentro de um `Drop`, isso pularia a limpeza da `Machine`.
+fn undo(script: &str) {
+    let _ = Command::new("powershell").args(["-NoProfile", "-Command", script]).status();
+}
+
+/// O que o Windows responde a um programa que pergunta por `name`, só em IPv4; vazio se o nome não existe.
+async fn resolve(name: &str) -> Vec<IpAddr> {
+    tokio::net::lookup_host((name, 0)).await.map_or_else(|_| Vec::new(), |found| found.map(|a| a.ip()).filter(IpAddr::is_ipv4).collect())
+}
+
+/// A resposta do DNS da VPN a um pacote que saiu pelo túnel, com o nome perguntado; None se ele não é uma pergunta.
+fn dns_answer(packet: &[u8]) -> Option<(String, Vec<u8>)> {
+    let udp = usize::from(packet[0] & 0xf) * 4;
+    let dns = udp + 8;
+    if packet[9] != 17 || packet[udp + 2..udp + 4] != 53u16.to_be_bytes() {
+        return None;
+    }
+    let mut end = dns + 12;
+    let mut labels = Vec::new();
+    while packet[end] != 0 {
+        let next = end + 1 + usize::from(packet[end]);
+        labels.push(String::from_utf8_lossy(&packet[end + 1..next]).to_lowercase());
+        end = next;
+    }
+    // O zero do nome, o tipo e a classe.
+    let is_a = packet[end + 1..end + 3] == [0, 1];
+    let mut reply = reply_to(&packet[..end + 5]);
+    let name = labels.join(".");
+    let hidden = name == HIDDEN_NAME;
+    let answers = is_a && !hidden;
+    // Resposta com uma pergunta e um A, ou nenhum: nome que não existe (código 3) ou pedido de outro tipo.
+    reply[dns + 2..dns + 12].copy_from_slice(&[0x81, if hidden { 0x83 } else { 0x80 }, 0, 1, 0, answers.into(), 0, 0, 0, 0]);
+    if answers {
+        reply.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+        reply.extend(VPN_ANSWER.octets());
+    }
+    let len = reply.len();
+    reply[2..4].copy_from_slice(&(len as u16).to_be_bytes());
+    reply[udp + 4..udp + 6].copy_from_slice(&((len - udp) as u16).to_be_bytes());
+    // O checksum do UDP é opcional no IPv4; o do IP, não.
+    reply[udp + 6..udp + 8].fill(0);
+    reply[10..12].fill(0);
+    let sum: u32 = reply[..udp].chunks(2).map(|b| u32::from(u16::from_be_bytes([b[0], b[1]]))).sum();
+    let sum = (sum & 0xffff) + (sum >> 16);
+    let sum = !((sum & 0xffff) + (sum >> 16)) as u16;
+    reply[10..12].copy_from_slice(&sum.to_be_bytes());
+    Some((name, reply))
+}
+
+/// Faz o gateway responder ao DNS que chega pelo túnel enquanto `work` roda. Devolve o resultado dele e os nomes
+/// perguntados à VPN.
+macro_rules! with_vpn_dns {
+    ($gateway:expr, $work:expr) => {{
+        let mut asked = Vec::new();
+        let answer = async {
+            loop {
+                if let Some((name, reply)) = dns_answer(&$gateway.recv_ip().await) {
+                    asked.push(name);
+                    $gateway.send_ip(reply);
+                }
+            }
+        };
+        let result = tokio::select! {
+            result = $work => result,
+            _ = answer => unreachable!(),
+        };
+        (result, asked)
+    }};
+}
+
+/// O DNS voltou a ser o da máquina: nem a VPN responde, nem o cache guarda o que ela respondeu.
+async fn assert_normal_dns() {
+    assert_eq!(resolve(VPN_NAME).await, [] as [IpAddr; 0]);
+    let outside = resolve(OUTSIDE_NAME).await;
+    assert!(!outside.is_empty() && !outside.contains(&VPN_ANSWER.into()), "{outside:?}");
+}
+
 fn assert_clean() {
+    assert_eq!(dns::our_rules(), [] as [String; 0], "DNS rules are still there");
+    assert_eq!(adapter_dns(), Default::default(), "the DNS of the tunnel adapter is still there");
     assert_eq!(adapter_luid(), None, "the tunnel adapter is still there");
     for route in networks().into_iter().chain(FULL_TUNNEL) {
         assert!(!routes().unwrap().iter().any(|r| is_route(r, route)), "{route} is still there");
@@ -191,13 +300,17 @@ fn reply_to(packet: &[u8]) -> Vec<u8> {
     reply
 }
 
-/// Sobe a Sessão com as `NETWORKS`, passa um pacote em cada sentido, desconecta e confere tudo.
+/// Sobe a Sessão com as `NETWORKS`, resolve nomes, passa um pacote em cada sentido, desconecta e confere tudo.
 macro_rules! session_up_and_down {
     ($gateway:expr, $profile:expr, $password:expr, $ip:expr) => {{
         let gateway = $gateway;
+        // O cache guarda que o nome não existe: a Sessão precisa esvaziá-lo.
+        assert_normal_dns().await;
         let (mut c, _session) = system_session().await;
-        let log = connect(&mut c, $profile, $password, &NETWORKS).await;
+        let log = connect(&mut c, $profile, $password, &[NETWORKS, DNS_ROUTES].concat()).await;
         let up = Snapshot::take();
+        let names = async { [resolve(VPN_NAME).await, resolve("corp.example").await, resolve("host").await, resolve(OUTSIDE_NAME).await] };
+        let ([inside, domain, short, outside], asked) = with_vpn_dns!(gateway, names);
 
         let socket = UdpSocket::bind("0.0.0.0:0").await.unwrap();
         socket.send_to(b"ping", (INSIDE, 9)).await.unwrap();
@@ -217,7 +330,12 @@ macro_rules! session_up_and_down {
         up.assert_applied($ip, &networks());
         assert_eq!(sent[12..16], $ip.octets());
         assert_eq!((&answer[..len], from.ip()), (&b"ping"[..], IpAddr::V4(INSIDE)));
-        assert!(log.iter().any(|l| l.contains("tunnel stays up without DNS")), "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("DNS setup failed")), "{log:?}");
+        assert_eq!([inside, domain, short], [(); 3].map(|()| vec![IpAddr::V4(VPN_ANSWER)]), "the VPN was asked for {asked:?}");
+        assert!(!outside.is_empty() && !outside.contains(&VPN_ANSWER.into()), "{outside:?}");
+        assert!(asked.iter().all(|n| ["corp.example", "lab.example"].iter().any(|d| n.ends_with(d))), "{asked:?}");
+        assert_eq!(up.adapter_dns, (String::new(), "corp.example,lab.example".into()));
+        assert_normal_dns().await;
         assert!(ended.get("reason").is_none(), "{ended}");
         assert!(!SystemOs::default().state_file().exists());
     }};
@@ -256,11 +374,90 @@ async fn full_tunnel_keeps_the_default_route_and_the_way_to_the_gateway() {
     let (mut c, _session) = system_session().await;
     connect(&mut c, gw.profile(), PASSWORD, &[]).await;
     let up = Snapshot::take();
+    let names = async {
+        let mut found = Vec::new();
+        for name in [VPN_NAME, "host", OUTSIDE_NAME, HIDDEN_NAME] {
+            found.push((name, resolve(name).await));
+        }
+        found
+    };
+    let (found, asked) = with_vpn_dns!(&gw, names);
     disconnect(&mut c).await;
     assert_clean();
+    for (name, addresses) in found {
+        let expected = if name == HIDDEN_NAME { vec![] } else { vec![IpAddr::V4(VPN_ANSWER)] };
+        assert_eq!(addresses, expected, "{name}; the VPN was asked for {asked:?}");
+    }
+    assert_eq!(up.adapter_dns, ("10.1.0.53,10.1.0.54".into(), "corp.example,lab.example".into()));
+    assert_normal_dns().await;
     up.assert_applied(fake_gateway::ASSIGNED_IP, &FULL_TUNNEL);
     assert_eq!(up.default, before);
     assert_eq!(default_route(None).unwrap(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "changes the network of the machine; needs an administrator and wintun.dll"]
+async fn full_tunnel_without_vpn_dns_keeps_the_system_servers_with_the_fallback() {
+    let _machine = Machine::take().await;
+    let shown = powershell("(Get-NetIPConfiguration | Where-Object IPv4DefaultGateway).DNSServer.ServerAddresses");
+    let servers: Vec<&str> = shown.lines().filter(|s| s.parse::<Ipv4Addr>().is_ok()).collect();
+    assert!(!servers.is_empty(), "{shown}");
+    let gw = FakeGateway::start(GatewayOptions { host: Some(GATEWAY), full_tunnel: true, no_dns: true, ..Default::default() }).await;
+    let mut profile = gw.profile();
+    profile["dns_fallback_servers"] = json!(servers);
+    let (mut c, _session) = system_session().await;
+    connect(&mut c, profile, PASSWORD, &[]).await;
+    let up = Snapshot::take();
+    let outside = resolve(OUTSIDE_NAME).await;
+    disconnect(&mut c).await;
+    assert_clean();
+    assert!(!outside.is_empty(), "{servers:?} did not answer");
+    assert!(up.adapter_dns.0.starts_with(&servers.join(",")), "{:?}", up.adapter_dns);
+    assert_normal_dns().await;
+}
+
+/// Um `DnsPolicyConfig` de política de grupo, vazio, que some no fim do teste com as chaves que nasceram com ele.
+struct PolicyRules(&'static str);
+
+impl PolicyRules {
+    const POLICIES: &'static str = r"HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient";
+
+    fn create() -> Self {
+        let had_parent = powershell(&format!("Test-Path '{}'", Self::POLICIES)).trim() == "True";
+        powershell(&format!("New-Item -Force '{}\\DnsPolicyConfig'", Self::POLICIES));
+        Self(if had_parent { r"\DnsPolicyConfig" } else { "" })
+    }
+}
+
+impl Drop for PolicyRules {
+    fn drop(&mut self) {
+        undo(&format!("Remove-Item -Recurse -Force '{}{}'", Self::POLICIES, self.0));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "changes the network of the machine; needs an administrator and wintun.dll"]
+async fn dns_rules_of_a_group_policy_leave_the_session_without_the_vpn_dns() {
+    let _machine = Machine::take().await;
+    let _policy = PolicyRules::create();
+    let refused = SystemOs::default().set_dns(&fake_gateway::XML_DNS, &["corp.example".into()], false);
+    assert!(refused.unwrap_err().contains("managed by group policy"));
+    assert_clean();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "changes the network of the machine; needs an administrator and wintun.dll"]
+async fn every_dns_domain_of_a_long_list_goes_to_the_vpn() {
+    let _machine = Machine::take().await;
+    let gw = FakeGateway::start(GatewayOptions { host: Some(GATEWAY), ..Default::default() }).await;
+    let mut profile = gw.profile();
+    profile["dns_match_domains"] = json!((0..60).map(|i| format!("d{i}.example")).collect::<Vec<_>>());
+    let (mut c, _session) = system_session().await;
+    connect(&mut c, profile, PASSWORD, &DNS_ROUTES).await;
+    let (found, asked) = with_vpn_dns!(&gw, async { [resolve("host.d0.example").await, resolve("host.d59.example").await] });
+    disconnect(&mut c).await;
+    assert_clean();
+    assert_eq!(found, [(); 2].map(|()| vec![IpAddr::V4(VPN_ANSWER)]), "the VPN was asked for {asked:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -342,12 +539,26 @@ async fn helper_process() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "changes the network of the machine; needs an administrator and wintun.dll"]
 async fn next_helper_undoes_what_a_killed_one_left() {
+    killed_helper(&NETWORKS).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "changes the network of the machine; needs an administrator and wintun.dll"]
+async fn next_helper_undoes_a_full_tunnel_that_a_killed_one_left() {
+    killed_helper(&[]).await;
+}
+
+/// Mata o Helper com a Sessão de pé, por estas Redes pela VPN ou em full tunnel sem elas, e confere o que o próximo faz.
+async fn killed_helper(tunnel: &[&str]) {
     let _machine = Machine::take().await;
-    let gw = FakeGateway::start(GatewayOptions { host: Some(GATEWAY), ..Default::default() }).await;
+    let foreign = ForeignRule::create();
+    let full_tunnel = tunnel.is_empty();
+    let routes = if full_tunnel { FULL_TUNNEL.to_vec() } else { networks() };
+    let gw = FakeGateway::start(GatewayOptions { host: Some(GATEWAY), full_tunnel, ..Default::default() }).await;
     let state_file = SystemOs::default().state_file();
     let (mut helper, mut c) = Helper::start().await;
-    connect(&mut c, gw.profile(), PASSWORD, &NETWORKS).await;
-    Snapshot::take().assert_applied(fake_gateway::ASSIGNED_IP, &networks());
+    connect(&mut c, gw.profile(), PASSWORD, tunnel).await;
+    Snapshot::take().assert_applied(fake_gateway::ASSIGNED_IP, &routes);
 
     helper.kill();
     // O Windows tira o adaptador, com as rotas dele, quando o processo que o criou morre.
@@ -358,13 +569,35 @@ async fn next_helper_undoes_what_a_killed_one_left() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(gateway_routes().len(), 2, "nothing left to undo");
+    assert_ne!(dns::our_rules(), [] as [String; 0], "nothing left to undo");
     assert!(state_file.exists());
 
     let (_helper, mut c) = Helper::start().await;
     assert_clean();
+    assert_normal_dns().await;
     assert!(!state_file.exists());
     // O que sobrou do adaptador morto não impede a Sessão seguinte.
-    connect(&mut c, gw.profile(), PASSWORD, &NETWORKS).await;
+    connect(&mut c, gw.profile(), PASSWORD, tunnel).await;
     disconnect(&mut c).await;
     assert_clean();
+    assert_eq!(foreign.shown().lines().collect::<Vec<_>>(), [".other.example", "192.0.2.53"]);
+}
+
+/// Uma regra da NRPT de outro software, com o nome que o Windows lhe deu. Some no fim do teste.
+struct ForeignRule(String);
+
+impl ForeignRule {
+    fn create() -> Self {
+        Self(powershell("(Add-DnsClientNrptRule -Namespace .other.example -NameServers 192.0.2.53 -PassThru).Name").trim().into())
+    }
+
+    fn shown(&self) -> String {
+        powershell(&format!("$r = Get-DnsClientNrptRule -Name '{}'; $r.Namespace; $r.NameServers.IPAddressToString", self.0))
+    }
+}
+
+impl Drop for ForeignRule {
+    fn drop(&mut self) {
+        undo(&format!("Remove-DnsClientNrptRule -Name '{}' -Force", self.0));
+    }
 }

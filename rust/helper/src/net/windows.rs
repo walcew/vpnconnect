@@ -1,4 +1,4 @@
-//! Camada de SO real no Windows: adaptador do Wintun, e endereço, MTU e rotas pela IP Helper API.
+//! Camada de SO real no Windows: adaptador do Wintun, endereço, MTU e rotas pela IP Helper API, e o DNS (`dns`).
 
 use std::fs::{self, File};
 use std::io;
@@ -30,6 +30,7 @@ use super::{ipv4, Os, Packets, Route};
 use crate::server::system::Private;
 use wintun::Adapter;
 
+mod dns;
 mod wintun;
 #[cfg(test)]
 mod real_network;
@@ -57,8 +58,8 @@ impl SystemOs {
     }
 }
 
-// Criar e remover o adaptador leva de décimos a alguns segundos e roda em `block_in_place`, para não prender
-// a worker thread do runtime. As chamadas da IP Helper API voltam na hora.
+// Criar e remover o adaptador leva de décimos a alguns segundos, e o DNS fala com um serviço: rodam em
+// `block_in_place`, para não prender a worker thread do runtime. As chamadas da IP Helper API voltam na hora.
 impl Os for SystemOs {
     // O túnel é uma interface sem vizinhos, e as rotas saem por ela sem next-hop: o `peer` não é usado.
     fn up(&self, ip: Ipv4Addr, _peer: Ipv4Addr, mtu: u16, packets: Packets) -> Result<(), String> {
@@ -120,12 +121,13 @@ impl Os for SystemOs {
         Ok(IpAddr::V4(via))
     }
 
-    // shortcut: o DNS da VPN ainda não é aplicado no Windows, e a Sessão sobe só com as rotas; evoluir no #130.
-    fn set_dns(&self, _servers: &[Ipv4Addr], _suffixes: &[String], _global: bool) -> Result<(), String> {
-        Err("the VPN's DNS is not supported on Windows yet".into())
+    fn set_dns(&self, servers: &[Ipv4Addr], suffixes: &[String], global: bool) -> Result<(), String> {
+        block_in_place(|| dns::set(&ADAPTER_GUID, servers, suffixes, global))
     }
 
-    fn remove_dns(&self) {}
+    fn remove_dns(&self) {
+        block_in_place(|| dns::remove(&ADAPTER_GUID))
+    }
 
     fn remove_gateway_route(&self, gateway: IpAddr, via: IpAddr) {
         let (Ok(gateway), Ok(via)) = (ipv4(gateway), ipv4(via)) else { return };
