@@ -723,6 +723,17 @@ fn ctrl_c_during_connect_cancels_the_login_and_exits_130() {
 /// O Helper avisa o fim da Sessão antes de responder ao `disconnect` da interrupção: a saída continua a dela.
 #[test]
 fn ctrl_c_during_connect_exits_130_when_the_end_arrives_before_the_answer() {
+    ctrl_c_exits_130_despite(json!({"state": "disconnected"}));
+}
+
+/// A Sessão sobe enquanto a interrupção já pede o fim dela: o `connect` não a dá como conectada.
+#[test]
+fn ctrl_c_during_connect_exits_130_when_the_session_comes_up_before_the_answer() {
+    ctrl_c_exits_130_despite(connected());
+}
+
+/// Ctrl-C com o login pendente; `late` chega antes de o Helper responder ao `disconnect`.
+fn ctrl_c_exits_130_despite(late: Value) {
     let home = home_with_corp(&[]);
     let helper = FakeHelper::start(&home.socket(), json!({"state": "disconnected"}), |req| match req["cmd"].as_str() {
         Some("version") => vec![response(json!({"version": env!("CARGO_PKG_VERSION")}))],
@@ -737,10 +748,11 @@ fn ctrl_c_during_connect_exits_130_when_the_end_arrives_before_the_answer() {
     helper.wait_for("connect");
     host::interrupt(&child);
     helper.wait_for("disconnect");
-    helper.emit(json!({"state": "disconnected"}));
+    helper.emit(late);
     let out = child.wait_with_output().unwrap();
 
     assert_eq!(out.status.code(), Some(130), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "");
 }
 
 #[test]
