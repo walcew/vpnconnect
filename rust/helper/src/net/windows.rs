@@ -37,6 +37,8 @@ mod real_network;
 
 const ADAPTER_NAME: PCWSTR = w!("VPN Connect");
 const ADAPTER_GUID: GUID = GUID::from_u128(0x6c2e93ff_7973_4e18_9c5a_196cea0581d2);
+/// A rota default do sistema. O túnel nunca tem uma: em full tunnel, ele leva as duas metades.
+pub const DEFAULT: Route = Route { addr: Ipv4Addr::UNSPECIFIED, mask: Ipv4Addr::UNSPECIFIED };
 
 /// Túnel ativo: o adaptador e a task que o liga ao canal de pacotes.
 struct Tunnel {
@@ -222,10 +224,9 @@ fn configure(luid: u64, ip: Ipv4Addr, mtu: u16) -> Result<(), String> {
 // shortcut: recusa quando a default não tem gateway IP (só de interface, ou saindo por outra VPN);
 // evoluir se aparecer caso real.
 fn default_route(tunnel: Option<u64>) -> Result<(u64, Ipv4Addr), String> {
-    let default = Route { addr: Ipv4Addr::UNSPECIFIED, mask: Ipv4Addr::UNSPECIFIED };
     routes()?
         .into_iter()
-        .filter(|r| is_route(r, default) && Some(luid_of(r)) != tunnel)
+        .filter(|r| is_route(r, DEFAULT) && Some(luid_of(r)) != tunnel)
         // A métrica que o Windows compara soma a da rota e a da interface.
         .filter_map(|r| interface(luid_of(&r)).ok().filter(|i| i.Connected).map(|i| (r.Metric.saturating_add(i.Metric), r)))
         .min_by_key(|(metric, _)| *metric)
@@ -235,7 +236,7 @@ fn default_route(tunnel: Option<u64>) -> Result<(u64, Ipv4Addr), String> {
 }
 
 /// A tabela de rotas IPv4.
-fn routes() -> Result<Vec<MIB_IPFORWARD_ROW2>, String> {
+pub fn routes() -> Result<Vec<MIB_IPFORWARD_ROW2>, String> {
     let mut table = ptr::null_mut();
     // SAFETY: em sucesso `table` aponta para `NumEntries` linhas, copiadas antes de a memória ser devolvida.
     unsafe {
@@ -277,7 +278,7 @@ fn host(ip: Ipv4Addr) -> Route {
     Route { addr: ip, mask: Ipv4Addr::BROADCAST }
 }
 
-fn is_route(row: &MIB_IPFORWARD_ROW2, route: Route) -> bool {
+pub fn is_route(row: &MIB_IPFORWARD_ROW2, route: Route) -> bool {
     ip_of(&row.DestinationPrefix.Prefix) == route.addr && Some(row.DestinationPrefix.PrefixLength) == prefix_len(route)
 }
 
@@ -285,7 +286,7 @@ fn next_hop(row: &MIB_IPFORWARD_ROW2) -> Ipv4Addr {
     ip_of(&row.NextHop)
 }
 
-fn luid_of(row: &MIB_IPFORWARD_ROW2) -> u64 {
+pub fn luid_of(row: &MIB_IPFORWARD_ROW2) -> u64 {
     // SAFETY: toda combinação de bits do LUID é um u64 válido.
     unsafe { row.InterfaceLuid.Value }
 }

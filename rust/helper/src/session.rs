@@ -40,7 +40,7 @@ const MAX_OTP: usize = 256;
 /// Prazos da Reconexão automática (ADR 0007); os testes os encurtam.
 #[derive(Clone, Copy)]
 pub struct Reconnect {
-    /// Tempo de Mac acordado para o túnel voltar.
+    /// Tempo de máquina acordada para o túnel voltar.
     pub window: Duration,
     /// Espera depois da primeira tentativa que falhou; dobra a cada falha até `max_wait`.
     pub first_wait: Duration,
@@ -65,6 +65,8 @@ impl Default for Reconnect {
 
 /// Relógio de parede da sessão; o teste o adianta para simular o sleep do Mac.
 type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+/// Tempo de máquina acordada, que o repouso não faz andar.
+type AwakeClock = Arc<dyn Fn() -> Duration + Send + Sync>;
 
 /// Como uma sessão terminou.
 enum End {
@@ -86,7 +88,8 @@ const SESSION_ENDED: &str = "The session ended at the gateway; connect again to 
 
 /// A janela da Reconexão automática: até quando tentar e quantos logins silenciosos já houve nela.
 struct Window {
-    deadline: tokio::time::Instant,
+    /// No relógio de máquina acordada.
+    deadline: Duration,
     logins: u32,
 }
 
@@ -235,6 +238,7 @@ pub struct Session {
     clock_check: Duration,
     expiry_warning: Duration,
     clock: Clock,
+    awake: AwakeClock,
     bandwidth_interval: Duration,
     reconnect: Reconnect,
     /// O último `expires_at` avisado: a volta com a mesma autenticação não avisa de novo.
@@ -265,6 +269,7 @@ impl Session {
             clock_check: CLOCK_CHECK,
             expiry_warning: EXPIRY_WARNING,
             clock: Arc::new(Utc::now),
+            awake: Arc::new(net::watch::awake),
             bandwidth_interval: BANDWIDTH_INTERVAL,
             reconnect: Reconnect::default(),
             warned: Mutex::new(None),
@@ -310,6 +315,13 @@ impl Session {
     #[cfg(test)]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Relógio de máquina acordada controlado, só para testes.
+    #[cfg(test)]
+    pub fn with_awake_clock(mut self, awake: AwakeClock) -> Self {
+        self.awake = awake;
         self
     }
 
@@ -490,6 +502,18 @@ impl Session {
         (self.clock)()
     }
 
+    /// Volta quando o relógio de máquina acordada chega a `at`. O do tokio anda no repouso do Windows, e
+    /// não no do macOS: ao fim da espera, confere o que ainda falta.
+    async fn awake_until(&self, at: Duration) {
+        loop {
+            let left = at.saturating_sub((self.awake)());
+            if left.is_zero() {
+                return;
+            }
+            tokio::time::sleep(left).await;
+        }
+    }
+
     /// Conduz a sessão até o fim e diz como ela terminou.
     async fn drive<E: Engine>(&self, profile: &Profile, engine: &mut E, credentials: &Credentials, auto_reconnect: bool, cancel: &Notify) -> End {
         self.log(format!("connecting to {}:{}", profile.host, profile.port));
@@ -545,16 +569,15 @@ impl Session {
         // A janela da reconexão em curso; nenhuma até a primeira queda.
         let mut current: Option<Window> = None;
         loop {
-            let up = tokio::time::Instant::now();
+            let up = (self.awake)();
             let (reason, cause) = match self.serve(profile, &*engine, opened, cancel).await {
                 End::Lost(reason, cause) if auto_reconnect => (reason, cause),
                 end => return end,
             };
-            if up.elapsed() >= self.reconnect.stable {
+            if (self.awake)().saturating_sub(up) >= self.reconnect.stable {
                 current = None;
             }
-            // Relógio monotônico: no macOS ele para no sleep, e a janela conta só o tempo acordado.
-            let window = current.get_or_insert_with(|| Window { deadline: tokio::time::Instant::now() + self.reconnect.window, logins: 0 });
+            let window = current.get_or_insert_with(|| Window { deadline: (self.awake)() + self.reconnect.window, logins: 0 });
             opened = match self.resume(profile, engine, credentials, silent, cause, reason, &mut login_started, window, cancel).await {
                 Ok(opened) => opened,
                 Err(end) => return end,
@@ -732,17 +755,21 @@ impl Session {
         let mut need_login = expired;
         let (deadline, mut wait, mut last) = (window.deadline, self.reconnect.first_wait, reason);
         loop {
-            match tokio::time::timeout_at(deadline, self.attempt(engine, credentials, silent, &mut need_login, login_started, window)).await {
-                Ok(Ok(opened)) => return Ok(opened),
-                Ok(Err(Retry::GiveUp(end))) => return Err(end),
-                Ok(Err(Retry::Later(e))) => last = e,
-                Err(_) => break,
+            let attempt = tokio::select! {
+                biased;
+                r = self.attempt(engine, credentials, silent, &mut need_login, login_started, window) => r,
+                _ = self.awake_until(deadline) => break,
+            };
+            match attempt {
+                Ok(opened) => return Ok(opened),
+                Err(Retry::GiveUp(end)) => return Err(end),
+                Err(Retry::Later(e)) => last = e,
             }
             self.log(format!("reconnect attempt failed: {}", last));
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
                 _ = self.network_settled() => self.log("network changed: trying to reconnect now"),
-                _ = tokio::time::sleep_until(deadline) => break,
+                _ = self.awake_until(deadline) => break,
             }
             wait = (wait * 2).min(self.reconnect.max_wait);
         }
@@ -882,6 +909,7 @@ fn rfc3339(t: chrono::DateTime<Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     use serde_json::{json, Value};
@@ -2435,6 +2463,32 @@ mod tests {
         assert!((4..=6).contains(&gw.offline_attempts()), "{} attempts", gw.offline_attempts());
         assert!(os.applied().is_empty(), "left behind: {:?}", os.applied());
         assert_eq!(gw.logouts(), 0);
+    }
+
+    #[tokio::test]
+    async fn time_asleep_does_not_count_in_the_reconnection_window() {
+        let window = Duration::from_millis(200);
+        let awake = std::sync::Arc::new(Mutex::new(Duration::from_secs(60)));
+        let clock = awake.clone();
+        let (gw, mut c, _os, _, _) = resumable(
+            GatewayOptions::default(),
+            |s| s.with_reconnect(Reconnect { window, ..quick_reconnect() }).with_awake_clock(std::sync::Arc::new(move || *clock.lock().unwrap())),
+            None,
+        )
+        .await;
+        gw.set_offline(true);
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        // Dormindo: o relógio do tokio passa do fim da janela, e o de máquina acordada não anda.
+        tokio::time::sleep(window * 3).await;
+        gw.set_offline(false);
+        assert_back(&mut c).await;
+
+        gw.set_offline(true);
+        gw.close_tunnel();
+        assert_resuming(&mut c).await;
+        *awake.lock().unwrap() += window;
+        assert_dropped(&next_state(&mut c).await, "tunnel-dropped", "Could not reconnect");
     }
 
     #[tokio::test]

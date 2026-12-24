@@ -86,6 +86,8 @@ pub struct GatewayOptions {
     pub mute_echo: bool,
     /// `auth-timeout` do XML, em segundos; None manda `AUTH_TIMEOUT`.
     pub auth_timeout: Option<u64>,
+    /// Um túnel novo fecha o anterior: o cliente que perdeu a rede volta antes de a queda chegar aqui.
+    pub replace_tunnel: bool,
     /// Endereço desta máquina em que ele escuta; None é 127.0.0.1.
     pub host: Option<Ipv4Addr>,
 }
@@ -519,6 +521,10 @@ async fn ppp_server<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream: 
             }
         }
     });
+    while shared.options.replace_tunnel && shared.to_client.lock().unwrap().is_none() {
+        shared.close_tunnel.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let mut to_client = shared.to_client.lock().unwrap().take().expect("one tunnel at a time");
 
     let ipcp_dns = if shared.options.no_dns { Ipv4Addr::UNSPECIFIED } else { IPCP_DNS };
@@ -596,4 +602,21 @@ async fn ppp_server<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream: 
         }
     }
     *shared.to_client.lock().unwrap() = Some(to_client);
+}
+
+/// Onde o `gateway_for_the_vm` grava o Profile dele, e de onde o teste de dentro da VM o lê.
+pub const VM_PROFILE_ENV: &str = "VPNCONNECT_TEST_VM_PROFILE";
+
+/// O gateway da Sessão que o `windows/network-drop.sh` abre dentro da VM: ela o alcança no Mac, pela placa de rede dela.
+/// Fica no ar até o script o encerrar, ou por dez minutos; na suíte, não faz nada.
+#[tokio::test]
+#[ignore = "started by windows/network-drop.sh"]
+async fn gateway_for_the_vm() {
+    let Some(file) = std::env::var_os(VM_PROFILE_ENV) else { return };
+    let gw = FakeGateway::start(GatewayOptions { replace_tunnel: true, ..Default::default() }).await;
+    let mut profile = gw.profile();
+    // O loopback do Mac, visto da VM.
+    profile["host"] = json!("10.0.2.2");
+    std::fs::write(file, profile.to_string()).unwrap();
+    tokio::time::sleep(Duration::from_secs(600)).await;
 }
