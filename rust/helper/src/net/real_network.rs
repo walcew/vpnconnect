@@ -57,15 +57,7 @@ impl Machine {
         let localhost = routes().unwrap().into_iter().find(|r| is_route(r, host(Ipv4Addr::LOCALHOST))).unwrap();
         let mut loopback = interface(luid_of(&localhost)).unwrap();
         loopback.SitePrefixLength = 0;
-        let mut address = MIB_UNICASTIPADDRESS_ROW::default();
-        unsafe {
-            InitializeUnicastIpAddressEntry(&mut address);
-            address.InterfaceLuid = loopback.InterfaceLuid;
-            address.Address = sockaddr(GATEWAY);
-            address.OnLinkPrefixLength = 32;
-            address.DadState = IpDadStatePreferred;
-            check(CreateUnicastIpAddressEntry(&address)).unwrap();
-        }
+        let address = add_address(luid_of(&localhost), GATEWAY);
         let machine = Self { address, loopback, _turn: turn };
         // O /32 do Helper sai pela interface física, e ali não há gateway: a rota local ganha dele, para a
         // conexão com o gateway falso continuar nesta máquina.
@@ -91,6 +83,19 @@ impl Drop for Machine {
         // Se o teste falhou no meio da Sessão, a máquina não fica com o DNS dela.
         dns::remove(&ADAPTER_GUID);
     }
+}
+
+fn add_address(luid: u64, ip: Ipv4Addr) -> MIB_UNICASTIPADDRESS_ROW {
+    let mut address = MIB_UNICASTIPADDRESS_ROW::default();
+    unsafe {
+        InitializeUnicastIpAddressEntry(&mut address);
+        address.InterfaceLuid.Value = luid;
+        address.Address = sockaddr(ip);
+        address.OnLinkPrefixLength = 32;
+        address.DadState = IpDadStatePreferred;
+        check(CreateUnicastIpAddressEntry(&address)).unwrap();
+    }
+    address
 }
 
 /// Põe a `wintun.dll` do `target/debug` ao lado deste executável, que o cargo deixa numa pasta abaixo, com
@@ -548,21 +553,41 @@ async fn session_moves_the_gateway_route_when_the_default_route_changes() {
     let _machine = Machine::take().await;
     let gw = FakeGateway::start(GatewayOptions { host: Some(GATEWAY), ..Default::default() }).await;
     let (mut c, session) = system_session().await;
-    watch_network(&session);
+    let changes = watch_network(&session);
     connect(&mut c, gw.profile(), PASSWORD, &NETWORKS).await;
     let before = default_route(adapter_luid()).unwrap();
 
-    // Outra rede, que vira a default pela métrica e some logo depois.
+    // Outra rede, que vira a default pela métrica e some no fim.
     let other_via = Ipv4Addr::new(203, 0, 113, 129);
     let other = block_in_place(|| Adapter::create(w!("VPN Connect Test"), ADAPTER_NAME, &GUID::from_u128(0x0b9f6c1e_2f0b_4a52_9d43_51a7c6e80f27))).unwrap();
     configure(other.luid(), Ipv4Addr::new(203, 0, 113, 130), 1400).unwrap();
     create_route(&route_row(other.luid(), DEFAULT, other_via).unwrap()).unwrap();
     let moved = gateway_route_moves_to((other.luid(), other_via)).await;
+
+    // A métrica é da interface, e a rota default fica como está: só o aviso da interface conta a troca.
+    let mut metric = interface(other.luid()).unwrap();
+    metric.SitePrefixLength = 0;
+    metric.Metric = 9000;
+    unsafe { check(SetIpInterfaceEntry(&mut metric)).unwrap() };
+    let outranked = gateway_route_moves_to(before).await;
+    metric.Metric = 0;
+    unsafe { check(SetIpInterfaceEntry(&mut metric)).unwrap() };
+    let preferred = gateway_route_moves_to((other.luid(), other_via)).await;
+
+    // Um endereço a mais na mesma rede não muda rota default nem interface: só o aviso de endereço o conta.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let quiet = changes.load(SeqCst);
+    add_address(other.luid(), Ipv4Addr::new(203, 0, 113, 131));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let addressed = changes.load(SeqCst) - quiet;
+
     block_in_place(|| drop(other));
     let back = gateway_route_moves_to(before).await;
     let ended = disconnect(&mut c).await;
     assert_clean();
     assert!(moved && back, "moved to the new default: {moved}, back to the old one: {back}");
+    assert!(outranked && preferred, "moved when the metric rose: {outranked}, when it fell: {preferred}");
+    assert!(addressed > 0, "the new address went unnoticed");
     // A Sessão seguiu de pé: o fim foi o pedido.
     assert!(ended.get("reason").is_none(), "{ended}");
 }
@@ -616,7 +641,7 @@ async fn lost_network_ends_the_session_or_brings_it_back() {
         c.send(json!({"v": 2, "cmd": "connect", "profile": profile, "password": PASSWORD, "otp": null, "auto_reconnect": auto_reconnect})).await;
         until_connected(&mut c).await;
 
-        // O Disable-NetAdapter derruba o Windows da VM: o driver da placa, o do virtio, corrompe a memória do kernel.
+        // Sem o Disable-NetAdapter: na vez em que foi usado, o Windows da VM caiu (AGENTS.md).
         ipconfig("/release");
         let dropped = state_after(&session, "connected").await;
         // Tempo de a primeira tentativa começar ainda sem rede.
