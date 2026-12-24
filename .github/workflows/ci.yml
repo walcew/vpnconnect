@@ -60,3 +60,13 @@ jobs:
       - name: Test Rust workspace
         run: cargo test --locked --workspace
         working-directory: rust
+
+      # O runner é administrador, como os testes de rede real pedem.
+      - name: Get Wintun
+        run: windows/wintun.sh x86_64 rust/target/debug
+        shell: bash
+
+      - name: Test the tunnel on the real network
+        run: cargo test --locked -p vpnconnect-helper -- --ignored real_network
+        working-directory: rust
+        timeout-minutes: 10
