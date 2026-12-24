@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::keychain;
-use crate::wording::the_vault;
 use crate::models::{AuthType, Engine, VpnProfile};
+use crate::wording::the_vault;
 
 pub struct ProfileStore {
     profiles_path: PathBuf,
