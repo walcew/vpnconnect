@@ -23,7 +23,7 @@ Help and version exit with 0. The long descriptions say how flags combine and wh
 
 ## Console user only
 
-The Helper answers only root and the user logged in at the Mac's console; on Windows, only the system and administrators in an elevated terminal. Over SSH, or from any other session, every command that talks to the Helper fails with `HELPER_UNAUTHORIZED` (exit 255). Report it and stop; retrying cannot help. Profile, settings and `skill` commands do not need the Helper.
+The Helper answers only root and the user logged in at the Mac's console. On Windows, it answers only the system, an administrator in an elevated terminal and the user of the active desktop, at the PC or over Remote Desktop; that user needs no elevation. From any other session, every command that talks to the Helper fails with `HELPER_UNAUTHORIZED` (exit 255): over SSH (on Windows, unless the account is an administrator), or from a desktop left disconnected or behind another user's. Report it and stop; retrying cannot help. Profile, settings and `skill` commands do not need the Helper.
 
 ## What is human
 
@@ -192,7 +192,7 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `INVALID_ARGUMENT` | 255 | An unknown or missing flag, a bad value or flag combination (`--otp-required` or `--otp` on a Check Point Profile, `set-password` on a Check Point SAML Profile, an OTP with control or non-ASCII characters); read `--help` of the command |
 | `CLI_ERROR` | 255 | An unexpected CLI failure (IO, closed output); report the message |
 | `HELPER_UNAVAILABLE` | 255 | The Helper does not answer; `helper status`, then the human |
-| `HELPER_UNAUTHORIZED` | 255 | Not the console user, as over SSH, or on Windows not an elevated terminal; report and stop |
+| `HELPER_UNAUTHORIZED` | 255 | Not the console user (on Windows, neither the user of the active desktop nor an elevated administrator), as over SSH; report and stop |
 | `HELPER_NOT_INSTALLED` | 255 | No Helper; the human runs `vpnconnect helper install` |
 | `HELPER_OUTDATED` | 255 | The Helper is older than the app; the human runs `vpnconnect helper install` |
 
