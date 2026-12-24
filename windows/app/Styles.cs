@@ -99,6 +99,12 @@ static class Styles
             <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
             <Setter Property="FontSize" Value="18"/>
           </Style>
+          <Style x:Key="CriticalStyle" TargetType="Border" BasedOn="{StaticResource CautionStyle}">
+            <Setter Property="Background" Value="{ThemeResource SystemFillColorCriticalBackgroundBrush}"/>
+          </Style>
+          <Style x:Key="CriticalIconStyle" TargetType="FontIcon" BasedOn="{StaticResource CautionIconStyle}">
+            <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}"/>
+          </Style>
           <Style x:Key="ChartGridStyle" TargetType="Rectangle">
             <Setter Property="Fill" Value="{ThemeResource ChartGridBrush}"/>
             <Setter Property="Height" Value="1"/>

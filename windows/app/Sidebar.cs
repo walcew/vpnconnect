@@ -48,6 +48,8 @@ sealed partial class Sidebar : Grid
         SetRow(footer, 2);
         Children.Add(footer);
 
+        // O esmaecido da lista travada é o do `Render`: o de cada linha some quando ela é redesenhada.
+        list.Resources["ListViewItemDisabledThemeOpacity"] = 1.0;
         list.SelectionChanged += (_, _) =>
         {
             var picked = list.SelectedIndex < 0 ? null : rows[list.SelectedIndex].Row.Id;
@@ -59,6 +61,8 @@ sealed partial class Sidebar : Grid
             }
         };
     }
+
+    public void FocusNewProfile() => newProfile.Focus(FocusState.Programmatic);
 
     public void Render(Snapshot snapshot)
     {
@@ -82,6 +86,9 @@ sealed partial class Sidebar : Grid
                 rows[i].Render(row);
         }
         list.SelectedIndex = Array.FindIndex(snapshot.Profiles, row => row.Id == selectedId);
+        // Com o editor aberto, a lista espera o Save ou o Cancel.
+        list.IsEnabled = snapshot.Editor is null;
+        list.Opacity = list.IsEnabled ? 1 : 0.45;
         newProfile.Render(snapshot.NewProfile);
         if (settings.Content is null)
         {
