@@ -1497,7 +1497,7 @@ mod tests {
     #[tokio::test]
     async fn dns_failure_keeps_the_tunnel_up_without_dns() {
         let gw = FakeGateway::start(GatewayOptions::default()).await;
-        let (path, _session, os) = start_with_os(FakeOs::failing_set_dns()).await;
+        let (path, _session, os) = start_with_os(FakeOs::failing_set_dns(Failure::Error)).await;
         let mut c = client(&path).await;
         let mut cmd = connect_cmd(&gw, PASSWORD);
         cmd["profile"]["dns_match_domains"] = json!(["corp_x.local"]);

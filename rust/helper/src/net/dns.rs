@@ -36,30 +36,41 @@ pub fn set(adapter: &GUID, servers: &[Ipv4Addr], suffixes: &[String], global: bo
     if let Some(s) = suffixes.iter().find(|s| !is_valid_hostname(s)) {
         return Err(format!("Invalid DNS suffix: {}", s));
     }
-    // shortcut: com regras de política de grupo a Sessão sobe sem o DNS da VPN; evoluir para gravar junto delas quando
-    // houver um PC de domínio para testar: fora de um, o Windows também não aplica o que se grava ali.
-    match Key::open(POLICY_RULES) {
-        Err(e) if is_missing(&e) => {}
+    let everything = global || suffixes.is_empty();
+    let managed = match Key::open(POLICY_RULES) {
+        Err(e) if is_missing(&e) => false,
         Err(e) => return Err(format!("group policy DNS rules not read: {}", e)),
-        Ok(_) => return Err("the DNS rules of this PC are managed by group policy".into()),
+        Ok(_) => true,
+    };
+    // shortcut: com regras de política de grupo, a Sessão que só leva os sufixos sobe sem o DNS da VPN; evoluir para gravar
+    // junto delas quando houver um PC de domínio para testar: fora de um, o Windows também não aplica o que se grava ali.
+    if managed && !everything {
+        return Err("the DNS rules of this PC are managed by group policy".into());
     }
     log::info!("Setting up DNS with servers: {:?} suffixes: {:?} global: {}", servers, suffixes, global);
-    let applied = write(adapter, servers, suffixes, global);
+    let names = match (managed, everything) {
+        (true, _) => {
+            log::warn!("the DNS rules of this PC are managed by group policy: a name the VPN does not know may be resolved outside it");
+            Vec::new()
+        }
+        // Só com os servidores no adaptador, o Windows usa a resposta das outras interfaces para o nome que a VPN diz não
+        // existir; a regra de todos os nomes o impede.
+        (false, true) => vec![".".to_string()],
+        (false, false) => suffixes.iter().map(|s| format!(".{}", s.trim_end_matches('.'))).collect(),
+    };
+    let applied = write(adapter, servers, suffixes, everything, &names);
     if applied.is_err() {
         remove(adapter);
     }
     applied
 }
 
-fn write(adapter: &GUID, servers: &[Ipv4Addr], suffixes: &[String], global: bool) -> Result<(), String> {
+/// `everything`: os servidores vão também para o adaptador. `names`: os nomes das regras.
+fn write(adapter: &GUID, servers: &[Ipv4Addr], suffixes: &[String], everything: bool, names: &[String]) -> Result<(), String> {
     delete_rules()?;
     let servers: Vec<String> = servers.iter().map(Ipv4Addr::to_string).collect();
-    let everything = global || suffixes.is_empty();
-    // Só com os servidores no adaptador, o Windows usa a resposta das outras interfaces para o nome que a VPN diz não
-    // existir; a regra de todos os nomes o impede.
     set_adapter(adapter, &if everything { servers.join(",") } else { String::new() }, &suffixes.join(","))
         .map_err(|e| format!("DNS of the tunnel adapter not set: {}", e))?;
-    let names = if everything { vec![".".to_string()] } else { suffixes.iter().map(|s| format!(".{}", s.trim_end_matches('.'))).collect() };
     Key::create(HKEY_LOCAL_MACHINE, RULES, REG_OPTION_NON_VOLATILE)
         .and_then(|rules| names.chunks(DOMAINS_PER_RULE).enumerate().try_for_each(|(i, names)| write_rule(&rules, i, names, &servers.join(";"))))
         .map_err(|e| format!("DNS rules not written: {}", e))?;

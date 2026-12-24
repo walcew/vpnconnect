@@ -225,9 +225,11 @@ pub fn apply(os: &dyn Os, config: &TunnelConfig, packets: Packets, applied: &Mut
     if !config.dns_servers.is_empty() {
         // Em full tunnel o DNS do sistema também sai pelo túnel, e o gateway pode bloquear DNS
         // externo: o da VPN resolve todos os nomes. Restringir aos sufixos só vale em split tunnel.
-        match os.set_dns(&config.dns_servers, &config.dns_suffixes, is_full_tunnel(config)) {
-            Ok(()) => record(os, applied, |a| a.dns = true),
-            Err(e) => return Ok(Some(format!("DNS setup failed, tunnel stays up without DNS: {}", e))),
+        // Marcado antes de entrar: o Helper pode morrer no meio, e tirar um DNS que não entrou não faz mal.
+        record(os, applied, |a| a.dns = true);
+        if let Err(e) = os.set_dns(&config.dns_servers, &config.dns_suffixes, is_full_tunnel(config)) {
+            record(os, applied, |a| a.dns = false);
+            return Ok(Some(format!("DNS setup failed, tunnel stays up without DNS: {}", e)));
         }
     }
     Ok(None)
@@ -319,6 +321,7 @@ pub fn rehome_gateway_route(os: &dyn Os, gateway: IpAddr, applied: &Mutex<Applie
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::fake_os::{Failure, FakeOs};
 
     fn cidr(text: &str) -> Route {
         Route::parse_cidr(text).unwrap()
@@ -336,6 +339,19 @@ mod tests {
             mtu: 1354,
             expires_at: None,
         }
+    }
+
+    /// O pânico faz as vezes da morte do Helper no meio do `set_dns`: o próximo precisa saber que há DNS a desfazer.
+    #[test]
+    fn dns_is_in_the_state_file_before_it_is_applied() {
+        let os = FakeOs::failing_set_dns(Failure::Panic);
+        let mut config = config_with(&[], true);
+        config.dns_servers = vec![Ipv4Addr::new(10, 1, 0, 53)];
+        let (_gateway, rx) = mpsc::channel(1);
+        let packets = Packets { tx: mpsc::channel(1).0, rx };
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(&os, &config, packets, &Mutex::default())));
+        assert!(died.is_err());
+        assert_eq!(os.saved_state().unwrap()["dns"], true);
     }
 
     #[test]
