@@ -18,6 +18,11 @@ Restart-Service sshd
 # Os scripts copiados para a VM rodam por ssh: o Windows cliente vem com Restricted.
 Set-ExecutionPolicy RemoteSigned -Scope LocalMachine -Force
 
+# Sem atualização automática: ela reinicia o Windows no meio de um teste, e o reinício a quente pode
+# travar no boot. O Windows Update continua disponível à mão.
+New-Item HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU -Force | Out-Null
+Set-ItemProperty HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU NoAutoUpdate 1
+
 # Tela e máquina nunca dormem nem bloqueiam: a captura sairia preta.
 powercfg /change monitor-timeout-ac 0
 powercfg /change standby-timeout-ac 0
