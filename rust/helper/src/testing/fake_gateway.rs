@@ -622,3 +622,42 @@ async fn gateway_for_the_vm() {
     std::fs::write(file, profile.to_string()).unwrap();
     tokio::time::sleep(Duration::from_secs(600)).await;
 }
+
+/// Os gateways do `windows/e2e.sh`, um para cada caminho de login que a CLI percorre dentro da VM. Grava no arquivo de
+/// [`VM_PROFILE_ENV`] onde a VM os alcança e o que cada login pede, e fica no ar até o script o encerrar, ou por uma
+/// hora; na suíte, não faz nada.
+#[tokio::test]
+#[ignore = "started by windows/e2e.sh"]
+async fn gateways_for_the_vm() {
+    use super::fake_checkpoint::{self as cp, CheckpointOptions, FakeCheckpoint};
+
+    let Some(file) = std::env::var_os(VM_PROFILE_ENV) else { return };
+    let fortinet = |options| FakeGateway::start(GatewayOptions { replace_tunnel: true, ..options });
+    let password = fortinet(GatewayOptions::default()).await;
+    let otp = fortinet(GatewayOptions { require_otp: true, ..Default::default() }).await;
+    let full_tunnel = fortinet(GatewayOptions { full_tunnel: true, ..Default::default() }).await;
+    // O loopback do Mac, visto da VM: é ele o endereço do gateway que o ClientSettings manda entre as faixas.
+    let ranges: Vec<_> = cp::RANGES.into_iter().chain([("10.0.2.2", "10.0.2.2")]).collect();
+    let checkpoint = |login_options| {
+        FakeCheckpoint::start(CheckpointOptions { login_options, settings_ranges: Some(ranges.clone()), ..Default::default() })
+    };
+    let idp = checkpoint(None).await;
+    let by_password = checkpoint(Some(vec![(cp::PASSWORD_OPTION, "password"), (cp::LOGIN_OPTION, "identity_provider")])).await;
+
+    let gateway = |port: u16, digest: &str| json!({"host": "10.0.2.2", "port": port, "digest": digest});
+    let gateways = json!({
+        "password": gateway(password.port, &password.digest),
+        "otp": gateway(otp.port, &otp.digest),
+        "saml": {"host": "10.0.2.2", "port": password.port, "digest": password.digest, "sso_port": password.sso_port},
+        "full_tunnel": gateway(full_tunnel.port, &full_tunnel.digest),
+        "checkpoint_password": gateway(by_password.port, &by_password.digest),
+        "checkpoint_saml": gateway(idp.port, &idp.digest),
+        "logins": {
+            "username": USERNAME, "password": PASSWORD, "otp": OTP, "saml_id": SAML_ID,
+            "checkpoint_username": cp::USERNAME, "checkpoint_password": cp::CP_PASSWORD, "checkpoint_otp": cp::EMAIL_OTP,
+            "checkpoint_option": cp::PASSWORD_OPTION, "checkpoint_idp_option": cp::LOGIN_OPTION, "idp_code": cp::IDP_CODE,
+        },
+    });
+    std::fs::write(file, gateways.to_string()).unwrap();
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+}
