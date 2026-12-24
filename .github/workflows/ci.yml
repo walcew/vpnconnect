@@ -79,8 +79,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build the x64 app
+      - name: Build the x64 app and MSI
         run: windows/build.sh release x86_64
 
-      - name: Build the ARM64 app
+      - name: Build the ARM64 app and MSI
         run: windows/build.sh release aarch64
+
+      - name: Upload the MSIs
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpnconnect-windows-msi
+          path: windows/.build/app/release/*.msi
+          if-no-files-found: error
+          overwrite: true

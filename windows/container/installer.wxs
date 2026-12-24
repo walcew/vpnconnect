@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- O MSI por máquina do VPN Connect, no dialeto do WiX 3 que o wixl (msitools) lê. Quem o monta é o msi.sh, que
+     acrescenta o PATH e a arquitetura, que o wixl não grava. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="VPN Connect" Manufacturer="Wallacy Santos Ferreira" Version="$(var.Version)" Language="1033"
+           UpgradeCode="25C236FC-15E3-453A-843A-A91994A0613A">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />
+    <Media Id="1" Cabinet="vpnconnect.cab" EmbedCab="yes" />
+    <Icon Id="AppIcon" SourceFile="app/AppIcon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <!-- Troca todo arquivo: sem o "a", o Windows Installer dá por instalada a DLL com a mesma versão da que está em
+         disco, e a remoção da versão antiga a apaga em seguida. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <!-- A mesma versão também é trocada. Sem Maximum, porque o wixl já ignorou o IncludeMaximum; quem barra a
+         volta a uma versão antiga é a condição. -->
+    <Upgrade Id="25C236FC-15E3-453A-843A-A91994A0613A">
+      <UpgradeVersion Minimum="0.0.0" Property="OLDVERSIONFOUND" />
+      <UpgradeVersion Minimum="$(var.Version)" IncludeMinimum="no" OnlyDetect="yes" Property="NEWERVERSIONFOUND" />
+    </Upgrade>
+    <Condition Message="A newer version of VPN Connect is already installed.">NOT NEWERVERSIONFOUND</Condition>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="VPN Connect">
+          <Component Id="App" Guid="0F03CC09-6B7C-461E-9EE8-547A7B4E9631" Win64="yes">
+            <File Id="app.exe" Name="VPN Connect.exe" Source="app/VPN Connect.exe" KeyPath="yes" />
+            <Shortcut Id="AppShortcut" Directory="ProgramMenuFolder" Name="VPN Connect"
+                      Target="[INSTALLFOLDER]VPN Connect.exe" WorkingDirectory="INSTALLFOLDER" />
+          </Component>
+          <Component Id="Cli" Guid="BC4E597E-CF95-41DB-A496-82DE9C894A58" Win64="yes">
+            <File Id="cli.exe" Name="vpnconnect.exe" Source="app/vpnconnect.exe" KeyPath="yes" />
+          </Component>
+          <Component Id="Helper" Guid="BCF13809-DDC4-4169-86AC-2357E14D2D1D" Win64="yes">
+            <File Id="helper.exe" Name="vpnconnect-helper.exe" Source="app/vpnconnect-helper.exe" KeyPath="yes" />
+            <!-- Quem registra o serviço é o próprio Helper, abaixo. Isto o para antes da troca dos arquivos, e diz ao
+                 Windows Installer que não precisa pedir à pessoa que o feche. -->
+            <ServiceControl Id="StopHelper" Name="VPNConnectHelper" Stop="both" Wait="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="App" />
+      <ComponentRef Id="Cli" />
+      <ComponentRef Id="Helper" />
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+
+    <!-- Como SYSTEM. As de rollback desfazem a outra, para uma instalação que falha não deixar o serviço, e uma
+         remoção que falha devolvê-lo. -->
+    <CustomAction Id="InstallHelper" FileKey="helper.exe" ExeCommand="install" Execute="deferred" Impersonate="no" />
+    <CustomAction Id="InstallHelperRollback" FileKey="helper.exe" ExeCommand="uninstall" Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="UninstallHelper" FileKey="helper.exe" ExeCommand="uninstall" Execute="deferred" Impersonate="no" />
+    <CustomAction Id="UninstallHelperRollback" FileKey="helper.exe" ExeCommand="install" Execute="rollback" Impersonate="no" Return="ignore" />
+    <InstallExecuteSequence>
+      <!-- Dentro da transação: se a versão nova falha, a antiga volta. -->
+      <RemoveExistingProducts After="InstallInitialize" />
+      <!-- O número vai explícito: o wixl põe um After ou Before em lugares diferentes a cada build. Os de remoção vêm
+           antes do RemoveFiles (3500), e os de instalação depois do InstallFiles (4000). -->
+      <Custom Action="UninstallHelperRollback" Sequence="3401">REMOVE="ALL"</Custom>
+      <Custom Action="UninstallHelper" Sequence="3402">REMOVE="ALL"</Custom>
+      <Custom Action="InstallHelperRollback" Sequence="5801">NOT Installed</Custom>
+      <Custom Action="InstallHelper" Sequence="5802">NOT REMOVE</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>

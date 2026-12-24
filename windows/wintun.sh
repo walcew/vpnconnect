@@ -1,6 +1,7 @@
 #!/bin/bash
 # Baixa a wintun.dll do site oficial, confere o SHA-256 e a põe em <pasta>, ao lado do executável que a
-# carrega. A DLL não entra no git. Roda no macOS, no Linux e no Git Bash do Windows.
+# carrega, com a licença dela, que acompanha a DLL no MSI. Nenhuma das duas entra no git. Roda no macOS, no
+# Linux e no Git Bash do Windows.
 #
 # Uso: windows/wintun.sh aarch64|x86_64 <pasta>
 set -euo pipefail
@@ -25,7 +26,9 @@ curl -fsSL --retry 3 -o "$tmp/wintun.zip" "https://www.wintun.net/builds/wintun-
 if command -v sha256sum >/dev/null; then sum="$(sha256sum <"$tmp/wintun.zip")"; else sum="$(shasum -a 256 <"$tmp/wintun.zip")"; fi
 [ "${sum%% *}" = "$SHA256" ] || die "SHA-256 mismatch for Wintun $VERSION: ${sum%% *}"
 dll="wintun/bin/$arch/wintun.dll"
+license=wintun/LICENSE.txt
 # O Git Bash pode vir sem o unzip, e o tar dele não lê zip; o do próprio Windows lê.
-if command -v unzip >/dev/null; then unzip -q "$tmp/wintun.zip" "$dll" -d "$tmp"; else "$SYSTEMROOT/System32/tar.exe" -xf "$tmp/wintun.zip" -C "$tmp" "$dll"; fi
+if command -v unzip >/dev/null; then unzip -q "$tmp/wintun.zip" "$dll" "$license" -d "$tmp"; else "$SYSTEMROOT/System32/tar.exe" -xf "$tmp/wintun.zip" -C "$tmp" "$dll" "$license"; fi
 mv "$tmp/$dll" "$2/wintun.dll"
+mv "$tmp/$license" "$2/wintun-LICENSE.txt"
 echo "wintun.sh: Wintun $VERSION ($arch) in $2"
