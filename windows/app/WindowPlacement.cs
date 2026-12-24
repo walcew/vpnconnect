@@ -1,10 +1,11 @@
 using System.Runtime.InteropServices;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Windows.Graphics;
 
 namespace VPNConnect;
 
-/// O tamanho e o lugar da janela entre execuções, num arquivo ao lado dos Profiles. O Windows confere o que lê: numa
-/// tela que não existe mais, a janela volta para uma que existe.
+/// O tamanho e o lugar da janela entre execuções, num arquivo ao lado dos Profiles.
 static unsafe partial class WindowPlacement
 {
     static readonly string? file = uniffi.vpnconnect_core.VpnconnectCoreMethods.DataDir() is { } dir ? Path.Combine(dir, "window-placement") : null;
@@ -41,7 +42,21 @@ static unsafe partial class WindowPlacement
         // Escondida, para só aparecer já desenhada, com o `Activate`.
         placement.Show = maximized ? SW_SHOWMAXIMIZED : SW_HIDE;
         placement.Length = (uint)sizeof(Placement);
+        KeepReachable(placement.Normal);
         return SetWindowPlacement(Handle(window), &placement) != 0;
+    }
+
+    /// Sem uma tela no meio da barra de título, não haveria por onde arrastar a janela: ela vai para o meio da tela mais
+    /// próxima. O Windows só faz isso com a que ficou toda de fora.
+    static void KeepReachable(int* at)
+    {
+        var (w, h) = (at[2] - at[0], at[3] - at[1]);
+        if (DisplayArea.GetFromPoint(new PointInt32(at[0] + w / 2, at[1] + 16), DisplayAreaFallback.None) is not null)
+            return;
+        var area = DisplayArea.GetFromRect(new RectInt32(at[0], at[1], w, h), DisplayAreaFallback.Nearest).WorkArea;
+        (w, h) = (Math.Min(w, area.Width), Math.Min(h, area.Height));
+        (at[0], at[1]) = (area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2);
+        (at[2], at[3]) = (at[0] + w, at[1] + h);
     }
 
     static nint Handle(Window window) => WinRT.Interop.WindowNative.GetWindowHandle(window);
