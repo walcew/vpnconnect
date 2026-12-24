@@ -60,7 +60,7 @@ sealed partial class MainWindow : Window
         // A escala muda quando a janela vai para outra tela.
         root.Loaded += (_, _) => root.XamlRoot.Changed += (_, _) => SetMinimumSize();
 
-        facade = new Facade(new Observer(DispatcherQueue, Render));
+        facade = new Facade(new Observer(DispatcherQueue, Render, panel.RenderThroughput));
         facade.WindowOpened();
         // A CLI também grava Profiles: relê quando a janela volta a ficar ativa.
         Activated += (_, e) =>
@@ -100,10 +100,10 @@ sealed partial class MainWindow : Window
 
     /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a da interface. Os outros avisos chegam
     /// às telas que ainda não existem.
-    sealed class Observer(DispatcherQueue ui, Action<Snapshot> render) : FacadeObserver
+    sealed class Observer(DispatcherQueue ui, Action<Snapshot> render, Action<Throughput> renderThroughput) : FacadeObserver
     {
         public void OnSnapshot(Snapshot snapshot) => ui.TryEnqueue(() => render(snapshot));
-        public void OnThroughput(Throughput throughput) { }
+        public void OnThroughput(Throughput throughput) => ui.TryEnqueue(() => renderThroughput(throughput));
         public void OnOpenUrl(string url) => ui.TryEnqueue(() => OpenUrl(url));
         public void OnShowWindow() { }
         public void OnNotify(string title, string body) { }

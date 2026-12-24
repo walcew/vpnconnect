@@ -8,8 +8,8 @@ using Panel = uniffi.vpnconnect_core.Panel;
 
 namespace VPNConnect;
 
-/// O painel: a barra com o nome do Profile e, abaixo, o que rola: o aviso do Helper e o Profile selecionado,
-/// ou a mensagem de quando não há um.
+/// O painel: a barra com o nome do Profile e, abaixo, o que rola: o aviso do Helper e o Profile selecionado
+/// (o estado, a Sessão dele, se está no ar, e os dados), ou a mensagem de quando não há um.
 sealed partial class ProfilePanel : Grid
 {
     readonly TextBlock title = new()
@@ -23,6 +23,11 @@ sealed partial class ProfilePanel : Grid
     readonly CommandMenuItem delete;
     readonly NoticeBar helperNotice;
     readonly PanelHeaderView header;
+    readonly StackPanel details;
+    readonly SessionNoticeView sessionNotice;
+    readonly InfoSectionView session = new();
+    readonly ThroughputSection throughput = new();
+    readonly InfoSectionView data = new();
     readonly MessagePanel message;
 
     public ProfilePanel(Action<Command> perform)
@@ -53,15 +58,17 @@ sealed partial class ProfilePanel : Grid
         };
 
         helperNotice = new NoticeBar(perform) { Margin = new Thickness(0, 0, 0, 16) };
-        header = new PanelHeaderView(perform) { VerticalAlignment = VerticalAlignment.Top };
+        header = new PanelHeaderView(perform);
+        sessionNotice = new SessionNoticeView(perform);
+        details = new StackPanel { Spacing = 16, Children = { header, sessionNotice, session, throughput, data } };
         message = new MessagePanel(perform);
-        SetRow(header, 1);
+        SetRow(details, 1);
         SetRow(message, 1);
         var body = new Grid
         {
             Padding = new Thickness(32, 8, 32, 16),
             RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition() },
-            Children = { helperNotice, header, message },
+            Children = { helperNotice, details, message },
         };
         var scroller = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         // Para a mensagem ficar no meio do que sobra.
@@ -85,11 +92,17 @@ sealed partial class ProfilePanel : Grid
         helperNotice.Render(snapshot.HelperNotice);
         var profile = snapshot.Panel as Panel.Profile;
         var empty = snapshot.Panel as Panel.Message;
-        header.Visibility = profile is null ? Visibility.Collapsed : Visibility.Visible;
+        details.Visibility = profile is null ? Visibility.Collapsed : Visibility.Visible;
         message.Visibility = empty is null ? Visibility.Collapsed : Visibility.Visible;
         if (profile is not null)
             header.Render(profile.Header);
+        sessionNotice.Render(profile?.Session?.Notice);
+        session.Render(profile?.Session?.Section);
+        throughput.Visibility = profile?.Session is null ? Visibility.Collapsed : Visibility.Visible;
+        data.Render(profile?.Section);
         if (empty is not null)
             message.Render(empty);
     }
+
+    public void RenderThroughput(Throughput reading) => throughput.Render(reading);
 }
