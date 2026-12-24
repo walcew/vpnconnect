@@ -12,7 +12,7 @@ on:
         default: true
         type: boolean
       dry_run:
-        description: 'Validate the build only: no release, no checksums, DMGs and .app.tar.gz as workflow artifacts'
+        description: 'Validate the build only: no release, no checksums, DMGs, .app.tar.gz and MSIs as workflow artifacts'
         required: false
         default: false
         type: boolean
@@ -95,9 +95,34 @@ jobs:
           # "Re-run all jobs" sobe de novo com o mesmo nome.
           overwrite: true
 
-  # Um job só cria a release, com os arquivos das duas arquiteturas prontos.
+  # Em contêiner Linux, como no CI e na máquina de quem desenvolve. A versão dos MSIs sai do mesmo rust/Cargo.toml.
+  build-windows:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build the x64 app and MSI
+        run: windows/build.sh release x86_64
+
+      - name: Build the ARM64 app and MSI
+        run: windows/build.sh release aarch64
+
+      - name: Upload the MSIs
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpnconnect-windows
+          path: windows/.build/app/release/*.msi
+          if-no-files-found: error
+          overwrite: true
+
+  # Um job só cria a release, com os arquivos dos dois sistemas prontos: se um build falha, a conferência da tag
+  # incluída, nenhuma release sai.
   release:
-    needs: build
+    needs: [build, build-windows]
     if: inputs.dry_run != true
     runs-on: ubuntu-latest
     permissions:
@@ -118,7 +143,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.build.outputs.tag }}
           DRAFT: ${{ inputs.draft == true }}
-          NOTES: 'See the assets to download and install this version. Requires macOS 13 or later. After upgrading, install the Helper when the app asks: Connect stays disabled until then. Installed from the DMG before 0.6.0? Delete the old "OpenFortiVpn Connect.app" from /Applications.'
+          NOTES: 'See the assets to download and install this version: the DMG for macOS 13 or later, the MSI for Windows 11 (x64 or ARM64). The MSI is not signed, so Windows warns about an unknown publisher. On macOS, after upgrading, install the Helper when the app asks: Connect stays disabled until then. Installed from the DMG before 0.6.0? Delete the old "OpenFortiVpn Connect.app" from /Applications.'
         run: |
           if is_draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)"; then
             if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$is_draft" != true ]; then
@@ -141,13 +166,13 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.build.outputs.tag }}
     steps:
-      - name: Download release DMGs
-        run: gh release download "$TAG" --pattern "*.dmg" --dir ./artifacts
+      - name: Download release DMGs and MSIs
+        run: gh release download "$TAG" --pattern "*.dmg" --pattern "*.msi" --dir ./artifacts
 
       - name: Generate checksums
         run: |
           cd artifacts
-          sha256sum -- *.dmg > checksums-sha256.txt
+          sha256sum -- *.dmg *.msi > checksums-sha256.txt
           cat checksums-sha256.txt
 
       - name: Upload checksums to release
