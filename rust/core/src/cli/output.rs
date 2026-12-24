@@ -13,6 +13,7 @@
 
 use serde_json::{json, Value};
 
+use super::console;
 use crate::helper_client::HelperError;
 
 pub const EXIT_REFUSED: u8 = 1;
@@ -72,12 +73,13 @@ pub struct Out {
 }
 
 impl Out {
-    /// O resultado: `value` em uma linha com `--json`, senão o que `human` imprimir.
-    pub fn emit(&self, value: &Value, human: impl FnOnce()) {
+    /// O resultado: `value` em uma linha com `--json`, senão o texto de `human`, com as quebras de linha dele.
+    pub fn emit(&self, value: &Value, human: impl FnOnce() -> String) {
         if self.json {
-            println!("{value}");
+            println!("{}", console::json(value.to_string()));
         } else {
-            human();
+            let text = human();
+            print!("{}{text}", console::stdout_mark(&text));
         }
     }
 
@@ -88,9 +90,9 @@ impl Out {
             if let Some(digest) = e.cert_digest {
                 error["cert_digest"] = json!(digest);
             }
-            eprintln!("{}", json!({ "error": error }));
+            eprintln!("{}", console::json(json!({ "error": error }).to_string()));
         } else {
-            eprintln!("{}", e.message);
+            eprintln!("{}{}", console::stderr_mark(&e.message), e.message);
         }
         e.exit
     }
@@ -104,7 +106,8 @@ pub fn usage_error(e: clap::Error) -> u8 {
         return 0;
     }
     if std::env::args_os().any(|a| a == "--json") {
-        eprintln!("{}", json!({"error": {"code": "INVALID_ARGUMENT", "message": e.render().to_string().trim()}}));
+        let error = json!({"error": {"code": "INVALID_ARGUMENT", "message": e.render().to_string().trim()}});
+        eprintln!("{}", console::json(error.to_string()));
     } else {
         let _ = e.print();
     }

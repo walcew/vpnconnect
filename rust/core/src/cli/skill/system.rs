@@ -2,6 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// A marca dos blocos do `SKILL.md` que só valem no macOS.
+pub const MARK: &str = "<!-- macos -->";
+
 /// A pasta do usuário, ou por que não se sabe qual é.
 pub fn home() -> Result<PathBuf, &'static str> {
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or("HOME is not set")
@@ -19,7 +22,7 @@ pub fn unlink(dest: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::skill::{link, write_skill, SKILL};
+    use crate::cli::skill::{link, skill, write_skill};
 
     #[test]
     fn the_agent_gets_a_link_that_replaces_the_one_in_place() {
@@ -33,7 +36,7 @@ mod tests {
         link(&canonical, &dest).unwrap();
 
         assert_eq!(std::fs::read_link(&dest).unwrap(), canonical);
-        assert_eq!(std::fs::read_to_string(dest.join("SKILL.md")).unwrap(), SKILL);
+        assert_eq!(std::fs::read_to_string(dest.join("SKILL.md")).unwrap(), skill());
         assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }

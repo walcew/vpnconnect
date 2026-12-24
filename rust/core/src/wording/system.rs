@@ -64,7 +64,30 @@ macro_rules! helper_install_check {
     };
 }
 
-pub(crate) use {admin, admin_prompt, helper_admin_help, helper_install_check, helper_kind, the_vault, this_computer, tray, vault};
+/// No help de `skill`: como a skill chega à pasta de cada agente, no imperativo e na terceira pessoa.
+macro_rules! share_skill {
+    () => {
+        "link"
+    };
+}
+
+macro_rules! shares_skill {
+    () => {
+        "links it from"
+    };
+}
+
+/// No help de `set-password`: o exemplo no shell do sistema.
+macro_rules! password_example {
+    () => {
+        "Example: printf '%s' \"$PASSWORD\" | vpnconnect profile set-password Corp --password-stdin"
+    };
+}
+
+pub(crate) use {
+    admin, admin_prompt, helper_admin_help, helper_install_check, helper_kind, password_example, share_skill, shares_skill, the_vault,
+    this_computer, tray, vault,
+};
 
 /// Quem o Helper atende, no help.
 pub fn helper_access() -> String {

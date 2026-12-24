@@ -9,6 +9,7 @@
 mod args;
 mod browser;
 mod connect;
+mod console;
 mod disconnect;
 mod helper;
 mod interrupt;

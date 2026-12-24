@@ -1,14 +1,35 @@
 ---
 name: vpnconnect
+<!-- macos -->
 description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on macOS) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile."
+<!-- windows -->
+description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on Windows) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile."
+<!-- end -->
 ---
 
 # vpnconnect
 
+<!-- macos -->
 `vpnconnect` is the command line of VPN Connect. It is the app's own executable, so the app window and the CLI are equal clients of the same VPN session, which lives in the Helper (a root daemon). A session started by one shows in the other, and it stays up after the command returns or the terminal closes.
+<!-- windows -->
+`vpnconnect` is the command line of VPN Connect. It is a console executable of its own (`vpnconnect.exe`), next to the app window; both are equal clients of the same VPN session, which lives in the Helper (a Windows service that runs as LocalSystem). A session started by one shows in the other, and it stays up after the command returns or the terminal closes.
+<!-- end -->
 
+<!-- macos -->
 This skill ships inside the binary. `vpnconnect skill install` installs or refreshes it for every agent on this Mac; run it again after the app updates.
+<!-- windows -->
+This skill ships inside the binary. `vpnconnect skill install` installs or refreshes it for every agent on this PC; it copies the file into each agent's folder (no symbolic link), so run it again after the app updates.
+<!-- end -->
 
+<!-- windows -->
+## On this PC
+
+- Profiles and settings are per Windows user, in `%APPDATA%\VPN Connect` (`profiles.json`, `settings.json`). Change them with the CLI, not by hand.
+- Saved passwords are in Windows Credential Manager, one item per Profile, `VPN Connect/vpn-<profile id>`.
+- The Helper is the Windows service `VPNConnectHelper`. Its state and log are in `%ProgramData%\VPN Connect`, readable by administrators only; `vpnconnect watch` shows the session log without elevation.
+- Installing, updating and removing the Helper need administrator permission (see Helper).
+
+<!-- end -->
 ## Learn the current CLI
 
 The installed binary is the authority for syntax and flags. Read the help of the command you are about to run:
@@ -21,9 +42,17 @@ vpnconnect profile add --help
 
 Help and version exit with 0. The long descriptions say how flags combine and what `--json` prints. This skill adds only what the help cannot say: who does what, the order, and the rules.
 
+<!-- macos -->
 ## Console user only
+<!-- windows -->
+## Present user only
+<!-- end -->
 
+<!-- macos -->
 The Helper answers only root and the user logged in at the Mac's console. On Windows, it answers only the system, an administrator in an elevated terminal and the user of the active desktop, at the PC or over Remote Desktop; that user needs no elevation. From any other session, every command that talks to the Helper fails with `HELPER_UNAUTHORIZED` (exit 255): over SSH (on Windows, unless the account is an administrator), or from a desktop left disconnected or behind another user's. Report it and stop; retrying cannot help. Profile, settings and `skill` commands do not need the Helper.
+<!-- windows -->
+The Helper answers only the system, an administrator in an elevated terminal and the user of the active desktop, at the PC or over Remote Desktop; that user needs no elevation. From any other session, every command that talks to the Helper fails with `HELPER_UNAUTHORIZED` (exit 255): over SSH (unless the account is an administrator), or from a desktop left disconnected or behind another user's. Report it and stop; retrying cannot help. Profile, settings and `skill` commands do not need the Helper.
+<!-- end -->
 
 ## What is human
 
@@ -33,7 +62,11 @@ Ask the human, then wait. Never guess or work around these:
 - OTP: the human reads the code from their authenticator, or from the e-mail the gateway sends during a Check Point password login; codes are single-use and short-lived.
 - FortiToken push: the human approves on the phone.
 - Trusting a certificate (`profile trust`, `--auto-trust`): the human decides after checking the digest.
+<!-- macos -->
 - The administrator permission of the Helper install: the human types the password in the macOS dialog, or answers the Windows prompt.
+<!-- windows -->
+- The administrator permission of the Helper install: the human answers the Windows prompt.
+<!-- end -->
 - The Profile's password: it comes from the human or from a secret store you are allowed to read.
 - Full tunnel or not: which networks go through the VPN (`--route`, `--clear-routes`). It decides what the organization behind the VPN can see, and its policy may require full tunnel.
 
@@ -49,7 +82,11 @@ vpnconnect otp <code> --json
 `<profile>` is an id or an exact name (see Profiles). `connect` blocks until the session is up (exit 0, prints the status) or has failed (exit 1 or 255 with an error code). The default `--timeout` is 120 s; at the limit it cancels the pending login and exits `TIMEOUT`.
 
 1. Run `vpnconnect status --json` first. A session already active, whoever started it, is not yours to replace: `connect` refuses with `SESSION_ACTIVE`. If it is the Profile you need, use it; otherwise tell the human.
+<!-- macos -->
 2. A password Profile needs `has_password: true` (`profile show`). The CLI reads the password from the Keychain without a prompt. Without it, `CREDENTIALS_MISSING`: ask the human for the password and save it (see Profiles).
+<!-- windows -->
+2. A password Profile needs `has_password: true` (`profile show`). The CLI reads the password from Windows Credential Manager without a prompt. Without it, `CREDENTIALS_MISSING`: ask the human for the password and save it (see Profiles).
+<!-- end -->
 3. An OTP Profile (`otp_required: true`) needs `--otp <code>`. Ask the human for a fresh code just before you run the command. Without it, `OTP_REQUIRED`. A Check Point Profile takes no `--otp` (refused with `INVALID_ARGUMENT`): its gateway asks for the OTP during the login, see step 5.
 4. A SAML Profile, Fortinet or Check Point, prints the login URL on stderr and opens the default browser. With `--no-browser` it only prints. A FortiToken push prints on stderr that it waits for the phone. Run `connect` in the background, read stderr, tell the human what to do (show the URL, ask for the approval) and wait for the exit.
 5. A Check Point password Profile may stop in `waiting-otp`: the gateway accepted the password and asks for an OTP, often a code it sends by e-mail. `connect` prints the gateway's prompt on stderr and keeps waiting. Show the prompt to the human, ask for the code, then send it with `vpnconnect otp <code>` while `connect` still runs; `connect` then finishes by itself. The e-mail can be slow: give `connect` a longer `--timeout`. `NO_OTP_PENDING` means no login is waiting for a code (it ended or never asked). A wrong code ends the login with `LOGIN_FAILED`.
@@ -57,7 +94,11 @@ vpnconnect otp <code> --json
 7. `HELPER_NOT_INSTALLED` and `HELPER_OUTDATED` mean the Helper needs `vpnconnect helper install`; tell the human (see Helper).
 8. If the session comes up in full tunnel, `connect` still exits 0 and prints a warning on stderr. Tell the human (see Full tunnel).
 
+<!-- macos -->
 Ctrl-C or SIGINT during `connect` cancels the pending login and exits 130. After a successful `connect` there is nothing to keep running.
+<!-- windows -->
+Ctrl+C, Ctrl+Break or closing the console during `connect` cancels the pending login and exits 130. After a successful `connect` there is nothing to keep running.
+<!-- end -->
 
 ## Status
 
@@ -106,8 +147,16 @@ vpnconnect watch
 `watch` is always NDJSON on stdout, with or without `--json`: one object per line, each with an `event` field (`state`, `log`, `bandwidth`, `expiring`, `reconnecting`). The first line is the current state; nothing from the past is replayed. `--help` lists the events.
 
 - `reconnecting` (with `in_ms`) is not an error: the Helper is unreachable, as in a restart, and `watch` retries by itself and streams again. It is not the session reconnecting, which is a `state` event with `resuming: true`.
+<!-- macos -->
 - It runs until stopped. Start it in the background and read its output; stop it with SIGINT (exit 130) or by killing the process. Stop it when you no longer need it.
+<!-- windows -->
+- It runs until stopped. Start it in the background and read its output; stop it with Ctrl+C (exit 130) or by killing the process. Stop it when you no longer need it.
+<!-- end -->
+<!-- macos -->
 - Only `HELPER_UNAUTHORIZED` (255) ends it by itself (see Console user only).
+<!-- windows -->
+- Only `HELPER_UNAUTHORIZED` (255) ends it by itself (see Present user only).
+<!-- end -->
 
 ## Profiles
 
@@ -133,8 +182,16 @@ vpnconnect profile untrust <profile> <sha256>
 - `--engine fortinet|checkpoint` is a `profile add` flag only: the engine is chosen at creation and `profile edit` cannot change it. Fortinet is the default. Ask the human which one the gateway is; there is no detection.
 - A Check Point Profile has port 443 and `--auth saml` as defaults. With `saml` it signs in through the identity provider, in the browser, without user name or password (`profile set-password` on it is refused with `INVALID_ARGUMENT`). With `--auth password` it takes `--username` and a saved password, like a Fortinet one, and the gateway may ask for an OTP during the login (see Connect). `--otp-required` is refused with `INVALID_ARGUMENT` on any Check Point Profile, on `add` and on `edit`. Which method the gateway uses is the human's answer, not a guess. `--realm` holds the login option id (the gateway's id for its identity provider or password login); leave it out when the gateway offers a single option of the Profile's method, and ask the human for the id when `connect` fails because the gateway offers several (the error lists them). No command lists the options.
 - A Check Point gateway announces DNS suffixes, and only names under them go to the VPN DNS. If the internal names fall outside those suffixes (an internal host does not resolve although `status` is `connected`), the Profile needs `--dns-domain` for each domain: `profile edit <profile> --dns-domain corp.example.com`. The Profile list replaces the gateway's, so include every domain you still need. Ask the human which domains; do not guess them.
+<!-- macos -->
 - The password goes in through stdin only, never as an argument: `printf '%s' "$PW" | vpnconnect profile set-password <profile> --password-stdin`. Read `$PW` from the human or a secret store into the pipe, not into a file. `profile show` reports `has_password`; no command prints the password.
+<!-- windows -->
+- The password goes in through stdin only, never as an argument: `$env:PW | vpnconnect profile set-password <profile> --password-stdin`. Read `$env:PW` from the human or a secret store into the pipe, not into a file. Windows PowerShell pipes ASCII to programs: run `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first, or accented characters of the password are silently saved as `?`. `profile show` reports `has_password`; no command prints the password.
+<!-- end -->
+<!-- macos -->
 - `profile rm` asks nothing and deletes the saved password too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If the Keychain refuses to delete the password, it fails with `CLI_ERROR` and the Profile stays: report the message.
+<!-- windows -->
+- `profile rm` asks nothing and deletes the saved password too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If Windows Credential Manager refuses to delete the password, it fails with `CLI_ERROR` and the Profile stays: report the message.
+<!-- end -->
 - `--auto-trust` accepts whatever certificate the gateway presents. Set it only when the human asks for it for that Profile.
 
 ## Settings
@@ -155,7 +212,11 @@ vpnconnect helper install
 vpnconnect helper uninstall
 ```
 
+<!-- macos -->
 `helper status` prints `installed`, `running`, `version` and `needs_update`, and exits 0 even when the Helper is down. `running` true with `version` null means it is up but refuses this user (see Console user only): reinstalling does not help. `helper install` installs or updates it, `helper uninstall` removes it. Both end whatever session the Helper has, so they are refused with `SESSION_ACTIVE` while one is up or signing in; disconnecting is the human's call. A Helper that does not answer does not block them. On macOS both open the administrator dialog for the human to type the password; on Windows, the administrator permission prompt, except in an elevated terminal, where they run directly. Run them only when the human asks and tell them the prompt is coming. `HELPER_INSTALL_CANCELLED` (macOS) means the human declined, and `ELEVATION_DENIED` (Windows) that the permission was refused or that nobody could answer the prompt, as over SSH; nothing changed. Do not retry: for the second, the human runs it at the desktop or in an elevated terminal.
+<!-- windows -->
+`helper status` prints `installed`, `running`, `version` and `needs_update`, and exits 0 even when the Helper is down. `running` true with `version` null means it is up but refuses this user (see Present user only): reinstalling does not help. `helper install` installs or updates it, `helper uninstall` removes it. Both end whatever session the Helper has, so they are refused with `SESSION_ACTIVE` while one is up or signing in; disconnecting is the human's call. A Helper that does not answer does not block them. Both open the administrator permission prompt for the human, except in an elevated terminal, where they run directly. Run them only when the human asks and tell them the prompt is coming. `ELEVATION_DENIED` means the permission was refused or nobody could answer the prompt, as over SSH; nothing changed. Do not retry: the human runs it at the desktop or in an elevated terminal.
+<!-- end -->
 
 ## Output and exit codes
 
@@ -192,7 +253,11 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `INVALID_ARGUMENT` | 255 | An unknown or missing flag, a bad value or flag combination (`--otp-required` or `--otp` on a Check Point Profile, `set-password` on a Check Point SAML Profile, an OTP with control or non-ASCII characters); read `--help` of the command |
 | `CLI_ERROR` | 255 | An unexpected CLI failure (IO, closed output); report the message |
 | `HELPER_UNAVAILABLE` | 255 | The Helper does not answer; `helper status`, then the human |
+<!-- macos -->
 | `HELPER_UNAUTHORIZED` | 255 | Not the console user (on Windows, neither the user of the active desktop nor an elevated administrator), as over SSH; report and stop |
+<!-- windows -->
+| `HELPER_UNAUTHORIZED` | 255 | Neither the user of the active desktop nor an elevated administrator, as over SSH; report and stop |
+<!-- end -->
 | `HELPER_NOT_INSTALLED` | 255 | No Helper; the human runs `vpnconnect helper install` |
 | `HELPER_OUTDATED` | 255 | The Helper is older than the app; the human runs `vpnconnect helper install` |
 

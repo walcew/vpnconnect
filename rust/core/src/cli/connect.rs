@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::profile::CHECKPOINT_OTP;
-use super::{browser, interrupt, status, target, CliError, Out};
+use super::{browser, console, interrupt, status, target, CliError, Out};
 use crate::helper_client::{self, Cause, Channel, HelperError};
 use crate::models::Engine;
 use crate::settings_store::SettingsStore;
@@ -80,7 +80,7 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
             Some("waiting-push") => eprintln!("Waiting for you to approve the FortiToken push on your phone..."),
             Some("waiting-otp") => {
                 let prompt: String = frame["prompt"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
-                eprintln!("The gateway asks for an OTP: {prompt}");
+                eprintln!("{}The gateway asks for an OTP: {prompt}", console::stderr_mark(&prompt));
                 eprintln!("Send it with: vpnconnect otp <code>");
             }
             _ => {}

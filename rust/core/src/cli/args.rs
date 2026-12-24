@@ -2,7 +2,9 @@
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::wording::{helper_access, helper_admin_help, helper_install_check, helper_kind, the_vault, this_computer};
+use crate::wording::{
+    helper_access, helper_admin_help, helper_install_check, helper_kind, password_example, share_skill, shares_skill, the_vault, this_computer,
+};
 
 #[derive(Parser)]
 #[command(
@@ -104,12 +106,12 @@ pub enum Cmd {
             current state. It never gives up for a missing Helper. If the Helper refuses this user it exits \
             255 (HELPER_UNAUTHORIZED), since retrying would not help.",
         after_help = "Each line has an \"event\" field that says which one it is:\n\
-            \x20 {\"event\":\"state\",\"state\":\"connected\",\"profile_id\":\"…\",\"ip\":\"10.0.0.2\",\"since\":\"…\",\"expires_at\":\"…\",\"dns_servers\":[…],\"dns_suffixes\":[…],\"full_tunnel\":false,\"profile\":{\"id\":\"…\",\"name\":\"…\"}}\n\
+            \x20 {\"event\":\"state\",\"state\":\"connected\",\"profile_id\":\"...\",\"ip\":\"10.0.0.2\",\"since\":\"...\",\"expires_at\":\"...\",\"dns_servers\":[...],\"dns_suffixes\":[...],\"full_tunnel\":false,\"profile\":{\"id\":\"...\",\"name\":\"...\"}}\n\
             \x20   the session state, the same fields as `status --json` plus \"event\"; the other states are \"connecting\" (with \"resuming\": true while the Helper reconnects a session that was up),\n\
             \x20   \"waiting-saml\" (with \"url\"), \"waiting-push\", \"waiting-otp\" (with \"prompt\") and \"disconnected\" (with \"reason\", \"cause\" (tunnel-dropped, expired, login-failed) or \"cert_digest\" when they apply)\n\
-            \x20 {\"event\":\"log\",\"line\":\"…\"}                                  a line of the Helper's session log\n\
+            \x20 {\"event\":\"log\",\"line\":\"...\"}                                  a line of the Helper's session log\n\
             \x20 {\"event\":\"bandwidth\",\"rx_bytes\":1024,\"tx_bytes\":512}      session totals in IP bytes, every few seconds\n\
-            \x20 {\"event\":\"expiring\",\"expires_at\":\"…\"}                      the session expires soon (once per session)\n\
+            \x20 {\"event\":\"expiring\",\"expires_at\":\"...\"}                      the session expires soon (once per session)\n\
             \x20 {\"event\":\"reconnecting\",\"in_ms\":1000}                      the Helper is unreachable; retrying in in_ms"
     )]
     Watch,
@@ -144,10 +146,10 @@ pub enum Cmd {
         )
     )]
     Helper(HelperCmd),
-    #[command(about = concat!("Print the agent skill that teaches this CLI, or install it for the agents on ", this_computer!()), long_about = "Print the agent skill (SKILL.md) embedded in this binary, so it always \
-        matches the installed version. `skill install` writes it to ~/.agents/skills/vpnconnect/ and \
-        links it from the skills folder of Claude Code ($CLAUDE_CONFIG_DIR or ~/.claude), Windsurf, \
-        Goose and Kiro, only for the agents whose folder exists. Run it again after updating the app.")]
+    #[command(about = concat!("Print the agent skill that teaches this CLI, or install it for the agents on ", this_computer!()), long_about = concat!("Print the agent skill (SKILL.md) embedded in this binary, so it always \
+        matches the installed version. `skill install` writes it to ~/.agents/skills/vpnconnect/ and ", shares_skill!(), " \
+        the skills folder of Claude Code ($CLAUDE_CONFIG_DIR or ~/.claude), Windsurf, \
+        Goose and Kiro, only for the agents whose folder exists. Run it again after updating the app."))]
     Skill {
         #[command(subcommand)]
         cmd: Option<SkillCmd>,
@@ -156,7 +158,7 @@ pub enum Cmd {
 
 #[derive(Subcommand)]
 pub enum SkillCmd {
-    /// Install the skill in ~/.agents/skills/vpnconnect/ and link it for the agents present
+    #[command(about = concat!("Install the skill in ~/.agents/skills/vpnconnect/ and ", share_skill!(), " it for the agents present"))]
     Install,
 }
 
@@ -246,7 +248,7 @@ pub enum ProfileCmd {
     #[command(long_about = concat!("Save the Profile's password in ", the_vault!(), ". It is read from stdin only (there is no \
         password argument, so it never reaches `ps` or the shell history): one trailing newline is \
         dropped and an empty password is refused. Never prompts: with a terminal on stdin it fails \
-        instead of waiting.\n\nExample: printf '%s' \"$PASSWORD\" | vpnconnect profile set-password Corp --password-stdin"))]
+        instead of waiting.\n\n", password_example!()))]
     SetPassword {
         /// Profile id or exact name
         profile: String,

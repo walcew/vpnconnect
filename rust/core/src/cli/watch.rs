@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{status, CliError};
+use super::{console, status, CliError};
 use crate::helper_client::{self, Channel, HelperError};
 
 /// Quanto esperar por um quadro antes de olhar de novo; só evita um prazo infinito no socket.
@@ -66,7 +66,7 @@ fn stream(socket: &Path, delay: &mut Duration) -> Result<HelperError, CliError> 
 /// Uma linha de JSON na stdout, já enviada: quem lê reage a ela sem esperar a próxima.
 fn emit(line: &Value) -> Result<(), CliError> {
     let mut out = std::io::stdout().lock();
-    writeln!(out, "{line}")
+    writeln!(out, "{}", console::json(line.to_string()))
         .and_then(|()| out.flush())
         .map_err(|e| CliError::cli(format!("Cannot write to stdout: {e}")))
 }

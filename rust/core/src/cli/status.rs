@@ -20,7 +20,7 @@ pub fn print(out: &Out, mut state: Value) {
         }
     }
     state["profile"] = profile(state["profile_id"].as_str());
-    out.emit(&state, || print_human(&state));
+    out.emit(&state, || human(&state));
 }
 
 /// O Profile da sessão, como a GUI o acha: pelo `profile_id` que o Helper manda nos estados de
@@ -53,7 +53,7 @@ fn reconnecting(state: &Value) -> Value {
 /// organização da VPN vê todo esse tráfego.
 pub(super) const FULL_TUNNEL_WARNING: &str = "all of this machine's traffic goes through the VPN";
 
-fn print_human(state: &Value) {
+fn human(state: &Value) -> String {
     let profile = &state["profile"];
     let profile = match profile["name"].as_str() {
         Some(name) => Value::from(format!("{name} ({})", profile["id"].as_str().unwrap_or_default())),
@@ -74,9 +74,5 @@ fn print_human(state: &Value) {
         ("Cause", &state["cause"]),
         ("Certificate", &state["cert_digest"]),
     ];
-    for (label, value) in rows {
-        if let Some(text) = output::text(value) {
-            println!("{:<13} {text}", format!("{label}:"));
-        }
-    }
+    rows.into_iter().filter_map(|(label, value)| output::text(value).map(|text| format!("{:<13} {text}\n", format!("{label}:")))).collect()
 }
