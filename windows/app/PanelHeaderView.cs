@@ -74,8 +74,12 @@ sealed partial class PanelHeaderView : Grid
         error.Text = header.Error ?? "";
         error.Visibility = header.Error is null ? Visibility.Collapsed : Visibility.Visible;
         // O principal é o último: contando do fim, ele segue sendo o mesmo botão e não perde o foco.
-        while (buttons.Children.Count > header.Buttons.Length)
+        // Enquanto desconecta não há botão: o que tem o foco espera ali, desabilitado, pelo Connect.
+        var waiting = header.Buttons.Length == 0 && buttons.Children.LastOrDefault() is { FocusState: not FocusState.Unfocused };
+        while (buttons.Children.Count > (waiting ? 1 : header.Buttons.Length))
             buttons.Children.RemoveAt(0);
+        if (waiting)
+            ((CommandButton)buttons.Children[0]).Suspend();
         while (buttons.Children.Count < header.Buttons.Length)
             buttons.Children.Insert(0, new CommandButton(PerformOnce));
         foreach (var (button, shown) in header.Buttons.Zip(buttons.Children))

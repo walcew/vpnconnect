@@ -40,8 +40,8 @@ sealed partial class ProfilePanel : Grid
             Content = new FontIcon { Glyph = "\uE712", FontSize = 16 },
             Flyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight, Items = { delete, help } },
         };
-        AutomationProperties.SetName(more, "More");
-        ToolTipService.SetToolTip(more, "More");
+        AutomationProperties.SetName(more, texts.More);
+        ToolTipService.SetToolTip(more, texts.More);
         var commands = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { edit, showLog, more } };
         SetColumn(commands, 1);
         var toolbar = new Grid

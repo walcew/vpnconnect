@@ -15,6 +15,8 @@ pub struct AppMenuTexts {
     pub show_sidebar: String,
     pub hide_sidebar: String,
     pub help: String,
+    /// O botão só com ícone que abre os comandos que não cabem na barra do painel.
+    pub more: String,
     /// O que o item de ajuda abre no navegador.
     pub help_url: String,
     pub about: String,
@@ -37,6 +39,7 @@ pub fn app_menu_texts() -> AppMenuTexts {
         show_sidebar: "Show Sidebar".into(),
         hide_sidebar: "Hide Sidebar".into(),
         help: "VPN Connect Help".into(),
+        more: "More".into(),
         help_url: "https://github.com/walcew/vpnconnect#readme".into(),
         about: "About VPN Connect".into(),
         credits: AboutCredits {
