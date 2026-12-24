@@ -250,6 +250,11 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
     let helper = &s.settings.helper;
     assert_eq!((helper.state.as_str(), helper.tone, helper.buttons[0].prominent), ("Running", Tone::Connected, false));
     assert_eq!(helper.detail, Some(format!("Version {APP}")));
+    assert_eq!(
+        helper.help,
+        "The Helper is the background service that creates the tunnel and sets routes and DNS. \
+         Installing, updating or removing it asks for an administrator password."
+    );
     assert_eq!(labels(&helper.buttons), [("Reinstall…", true), ("Uninstall…", true)]);
     assert_eq!((notice(&s), connect_button(&s), header(&s).subtitle.as_str()), (None, true, "Ready to connect."));
 

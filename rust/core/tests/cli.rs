@@ -127,6 +127,49 @@ fn no_arguments_print_the_same_as_help() {
     assert_eq!(text(&out.stdout), text(&home.run(&["--help"]).stdout));
 }
 
+/// As frases da ajuda que citam o sistema.
+#[test]
+fn help_names_the_system() {
+    let home = Home::new();
+    let phrases: &[(&[&str], &str)] = &[
+        (&[], "Only root and the user logged in at the console can talk to the Helper."),
+        (&[], "Show, install or uninstall the Helper, the root daemon the VPN runs in"),
+        (&[], "Print the agent skill that teaches this CLI, or install it for the agents on this Mac"),
+        (&["status"], "null when the Profile no longer exists on this Mac."),
+        (&["connect"], "the password comes from the Keychain (no prompt, there is no password flag)"),
+        (&["profile", "rm"], "If the Keychain refuses to delete the password, the Profile stays."),
+        (&["profile", "set-password"], "Save the Profile's password in the Keychain. It is read from stdin only"),
+        (&["helper"], "On macOS, `install` and `uninstall` open the administrator dialog: the password is typed there, never in \
+            the terminal, and cancelling it exits 1 with HELPER_INSTALL_CANCELLED. On Windows they open the administrator \
+            permission prompt, or run directly in an elevated terminal; a refused prompt, or nobody there to answer it, exits \
+            1 with ELEVATION_DENIED and changes nothing. Other failures exit 1 with HELPER_INSTALL_FAILED."),
+        (&["helper", "install"], "from the app. On macOS a Helper other than the one the app was built with is refused, and the \
+            installed one stays. Prints the status after the install."),
+    ];
+    for (command, phrase) in phrases {
+        let out = home.run(&[command, &["--help"][..]].concat());
+        assert!(text(&out.stdout).contains(phrase), "{command:?}: {}", text(&out.stdout));
+    }
+}
+
+#[test]
+fn password_failures_name_the_keychain() {
+    let home = home_with_corp(&[]);
+    // Um diretório no lugar do item: ler e gravar a senha falham.
+    let item = home.0.join("keychain/vpn-p1");
+    std::fs::remove_file(&item).unwrap();
+    std::fs::create_dir(&item).unwrap();
+    let _helper = FakeHelper::with_state(&home.socket(), json!({"state": "disconnected"}));
+
+    let set = home.run_with_stdin(&["profile", "set-password", "Corp", "--password-stdin", "--json"], "new");
+    let get = home.run(&["connect", "Corp", "--json"]);
+
+    for (out, start) in [(set, "Failed to save password to Keychain: "), (get, "Failed to retrieve password from Keychain: ")] {
+        let message = json_err(&out)["error"]["message"].as_str().unwrap().to_string();
+        assert!(message.starts_with(start), "{message}");
+    }
+}
+
 #[test]
 fn status_and_watch_help_list_the_login_failed_cause() {
     for cmd in ["status", "watch"] {
@@ -1257,7 +1300,8 @@ fn profile_rm_keeps_the_profile_when_the_keychain_refuses() {
     let out = home.run(&["profile", "rm", "Corp", "--json"]);
 
     assert_refused(&out, 255, "CLI_ERROR");
-    assert!(json_err(&out)["error"]["message"].as_str().unwrap().contains("Keychain"));
+    let message = json_err(&out)["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.starts_with("Failed to delete password from Keychain: "), "{message}");
     assert_eq!(home.stored_profiles()[0]["id"], "p1");
 }
 
@@ -1286,7 +1330,8 @@ fn profile_rm_keeps_the_profile_whose_session_starts_meanwhile() {
     let out = home.run(&["profile", "rm", "Corp", "--json"]);
 
     assert_refused(&out, 255, "CLI_ERROR");
-    assert!(json_err(&out)["error"]["message"].as_str().unwrap().contains("password was already removed"));
+    let message = json_err(&out)["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.ends_with("Its saved password was already removed from the Keychain."), "{message}");
     assert_eq!(home.stored_profiles()[0]["id"], "p1");
 }
 
