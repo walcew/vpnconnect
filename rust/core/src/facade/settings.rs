@@ -14,6 +14,8 @@ const APP: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SettingsPanel {
     pub title: String,
+    /// O que o leitor de tela diz, no botão que abre a página, enquanto ela está aberta.
+    pub current_page: String,
     pub general_title: String,
     pub auto_reconnect: Switch,
     pub dns_fallback: Switch,
@@ -360,6 +362,7 @@ impl Settings {
     pub fn view(&self, in_session: bool) -> SettingsPanel {
         SettingsPanel {
             title: "Settings".into(),
+            current_page: "Current page".into(),
             general_title: "General".into(),
             auto_reconnect: Switch {
                 label: "Reconnect automatically".into(),

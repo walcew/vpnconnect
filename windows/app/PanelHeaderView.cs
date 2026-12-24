@@ -57,14 +57,7 @@ sealed partial class PanelHeaderView : Grid
     public void Render(PanelHeader header)
     {
         circle.Style = Styles.Tone(header.Tone);
-        icon.Glyph = header.Tone switch
-        {
-            Tone.Off => "\uE7E8",
-            Tone.Busy => "\uE895",
-            Tone.Connected => "\uE73E",
-            Tone.Failed => "\uE8C9",
-            _ => throw new ArgumentOutOfRangeException(nameof(header)),
-        };
+        icon.Glyph = Glyph(header.Tone);
         if (title.Text != header.Title)
         {
             title.Text = header.Title;
@@ -85,6 +78,16 @@ sealed partial class PanelHeaderView : Grid
         foreach (var (button, shown) in header.Buttons.Zip(buttons.Children))
             ((CommandButton)shown).Render(button);
     }
+
+    /// O símbolo de um estado, para a cor não ser o único sinal.
+    public static string Glyph(Tone tone) => tone switch
+    {
+        Tone.Off => "\uE7E8",
+        Tone.Busy => "\uE895",
+        Tone.Connected => "\uE73E",
+        Tone.Failed => "\uE8C9",
+        _ => throw new ArgumentOutOfRangeException(nameof(tone)),
+    };
 
     /// Sem largura para o texto ao lado dos botões, eles descem: senão ele vira uma coluna fina.
     void PlaceButtons()

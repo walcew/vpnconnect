@@ -434,3 +434,10 @@ fn the_about_panel_disclaims_both_vendors() {
     let disclaimer = app_menu_texts().credits.disclaimer;
     assert!(disclaimer.contains("Fortinet") && disclaimer.contains("Check Point"), "{disclaimer}");
 }
+
+#[test]
+fn the_about_section_has_its_title_and_the_version_of_the_app() {
+    let credits = app_menu_texts().credits;
+    let summary = format!("Version {} · {}", env!("CARGO_PKG_VERSION"), credits.author);
+    assert_eq!((credits.title.as_str(), credits.name.as_str(), credits.summary), ("About", "VPN Connect", summary));
+}

@@ -93,7 +93,7 @@ fn failure(code: i32, what: &str) -> AdminError {
 fn refusal(e: io::Error, what: &str) -> AdminError {
     match e.raw_os_error().map(|code| code as u32) {
         Some(ERROR_CANCELLED | ERROR_ACCESS_DISABLED_BY_POLICY) => {
-            AdminError::ElevationDenied(format!("{what} needs administrator permission, and it was refused"))
+            AdminError::ElevationDenied(format!("{what} cancelled: it needs administrator permission, and it was refused"))
         }
         _ => AdminError::Failed(format!("{what} failed: {e}")),
     }
@@ -160,7 +160,10 @@ mod tests {
     fn a_refused_elevation_is_told_apart_from_other_failures() {
         for code in [ERROR_CANCELLED, ERROR_ACCESS_DISABLED_BY_POLICY] {
             let refused = refusal(io::Error::from_raw_os_error(code as i32), "Installation");
-            assert!(matches!(&refused, AdminError::ElevationDenied(m) if m.contains("administrator permission")), "{refused}");
+            assert!(
+                matches!(&refused, AdminError::ElevationDenied(m) if m.starts_with("Installation cancelled") && m.contains("administrator permission")),
+                "{refused}"
+            );
         }
         let failed = refusal(io::Error::other("boom"), "Uninstall");
         assert!(matches!(&failed, AdminError::Failed(m) if m == "Uninstall failed: boom"), "{failed}");
