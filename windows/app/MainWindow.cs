@@ -2,13 +2,10 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using uniffi.vpnconnect_core;
-using Panel = uniffi.vpnconnect_core.Panel;
 using Windows.Graphics;
 using WinRT;
 
@@ -20,14 +17,7 @@ sealed partial class MainWindow : Window
 {
     readonly Grid root = new();
     readonly Sidebar sidebar;
-    readonly TextBlock title = new()
-    {
-        Style = Styles.Get("SubtitleTextBlockStyle"),
-        TextWrapping = TextWrapping.NoWrap,
-        VerticalAlignment = VerticalAlignment.Top,
-        Margin = new Thickness(32, 18, 20, 8),
-    };
-    readonly MessagePanel message = new();
+    readonly ProfilePanel panel;
     readonly Facade facade;
 
     public MainWindow()
@@ -46,24 +36,20 @@ sealed partial class MainWindow : Window
         AppWindow.TitleBar.PreferredTheme = TitleBarTheme.UseDefaultAppMode;
         SystemBackdrop = new MicaBackdrop();
 
-        sidebar = new Sidebar(id => facade!.SelectProfile(id));
-        AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
-        var panel = new Border
-        {
-            Style = Styles.Get("PanelStyle"),
-            Child = new Grid { Children = { title, message } },
-        };
+        sidebar = new Sidebar(id => facade!.SelectProfile(id), Perform);
+        panel = new ProfilePanel(Perform);
+        var layer = new Border { Style = Styles.Get("PanelStyle"), Child = panel };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition());
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
         Grid.SetColumnSpan(titleBar, 2);
         Grid.SetRow(sidebar, 1);
-        Grid.SetRow(panel, 1);
-        Grid.SetColumn(panel, 1);
+        Grid.SetRow(layer, 1);
+        Grid.SetColumn(layer, 1);
         root.Children.Add(titleBar);
         root.Children.Add(sidebar);
-        root.Children.Add(panel);
+        root.Children.Add(layer);
         Content = root;
 
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
@@ -75,6 +61,7 @@ sealed partial class MainWindow : Window
         root.Loaded += (_, _) => root.XamlRoot.Changed += (_, _) => SetMinimumSize();
 
         facade = new Facade(new Observer(DispatcherQueue, Render));
+        facade.WindowOpened();
         // A CLI também grava Profiles: relê quando a janela volta a ficar ativa.
         Activated += (_, e) =>
         {
@@ -83,17 +70,19 @@ sealed partial class MainWindow : Window
         };
     }
 
+    void Perform(Command command) => facade.Perform(command);
+
     void Render(Snapshot snapshot)
     {
         sidebar.Render(snapshot);
-        var empty = snapshot.Panel as Panel.Message;
-        message.Visibility = empty is null ? Visibility.Collapsed : Visibility.Visible;
-        title.Visibility = empty is null ? Visibility.Visible : Visibility.Collapsed;
-        if (empty is not null)
-            message.Render(empty);
-        title.Text = snapshot.Title;
-        // O nome pode estar cortado.
-        ToolTipService.SetToolTip(title, snapshot.Title);
+        panel.Render(snapshot);
+    }
+
+    /// O navegador padrão. Se ele não abrir, fica o Open Browser Again.
+    public static void OpenUrl(string url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var address))
+            _ = Windows.System.Launcher.LaunchUriAsync(address);
     }
 
     void SetMinimumSize()
@@ -115,7 +104,7 @@ sealed partial class MainWindow : Window
     {
         public void OnSnapshot(Snapshot snapshot) => ui.TryEnqueue(() => render(snapshot));
         public void OnThroughput(Throughput throughput) { }
-        public void OnOpenUrl(string url) { }
+        public void OnOpenUrl(string url) => ui.TryEnqueue(() => OpenUrl(url));
         public void OnShowWindow() { }
         public void OnNotify(string title, string body) { }
         public void OnLogChanged() { }

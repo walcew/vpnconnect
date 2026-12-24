@@ -299,6 +299,7 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
     let refusal = crate::helper_client::HelperError::Unauthorized.to_string();
     assert_eq!(helper.detail.as_deref(), Some(refusal.as_str()));
     assert_eq!(notice(&s), Some(("VPN Connect can’t use the Helper", format!("{refusal}.").as_str(), "Reinstall Helper…", true)));
+    assert!(!s.helper_notice.as_ref().unwrap().button.prominent);
     assert!(!connect_button(&s));
 
     let s = check(missing());
@@ -309,7 +310,7 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
     let text = format!("VPN Connect needs it to create the tunnel. Installing asks for {asks}.");
     assert_eq!(notice(&s), Some(("The Helper isn’t installed", text.as_str(), "Install Helper…", true)));
     assert!(!connect_button(&s));
-    assert_eq!(s.helper_notice.map(|n| n.button.command), Some(Command::InstallHelper));
+    assert_eq!(s.helper_notice.map(|n| (n.button.command, n.button.prominent)), Some((Command::InstallHelper, true)));
 }
 
 #[test]

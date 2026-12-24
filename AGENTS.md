@@ -34,9 +34,10 @@ Hoje só o macOS é entregue. O port para o Windows ([ADR 0008](docs/adr/0008-wi
 A casca não decide e controle do sistema vem primeiro, como na do macOS. O que é próprio dela:
 
 - **Sem arquivo `.xaml`.** O compilador de XAML só roda no Windows, e o app é montado em Linux. As telas são C#.
-- **Cor só por estilo.** Um pincel buscado em C# não acompanha a troca de tema. A cor entra num estilo do `Styles.cs`, com `{ThemeResource}`, que troca sozinho entre claro, escuro e contraste alto. O texto de lá é lido na execução, sem o compilador.
+- **Cor só por estilo.** Um pincel buscado em C# não acompanha a troca de tema. A cor entra num estilo do `Styles.cs`, com `{ThemeResource}`, que troca sozinho entre claro, escuro e contraste alto. O texto de lá é lido na execução, sem o compilador. Num pincel próprio, por tema, a cor também entra com `{ThemeResource}`: com `{StaticResource}`, ela fica na do tema em que o app abriu.
 - **`As<T>()` no lugar do cast** para o que uma API do WinRT devolve com um tipo mais geral (`Resources[…]`, `AppWindow.Presenter`): no Native AOT, o cast lança `InvalidCastException` e o `is` pode dar falso. Classe que herda de uma do WinUI é `partial`.
-- **O snapshot chega pela fila da thread da interface** (`DispatcherQueue`), e só redesenha o que mudou, para a lista não perder o foco nem a rolagem. Uma exceção ali, ou no `OnLaunched`, derruba o app com `0xc000027b`, sem a mensagem.
+- **Herde só dos controles básicos** (`Grid`, `Button`, `ListViewItem`, `MenuFlyoutItem`). Os que têm `TargetType="controls:…"` no `generic.xaml` do pacote (`InfoBar`, `NavigationView`, `Expander`) recusam o próprio estilo numa classe derivada, e o app cai quando o controle aparece: ponha o controle dentro da classe.
+- **O snapshot chega pela fila da thread da interface** (`DispatcherQueue`), e só redesenha o que mudou, para a lista não perder o foco nem a rolagem. Uma exceção ali, ou no `OnLaunched`, derruba o app com `0xc000027b`, sem a mensagem; para lê-la, grave num arquivo, por um momento, o `Message` do `Application.UnhandledException`.
 - **Recurso novo é arquivo ao lado do executável**, aberto por caminho. Sem o MakePri, que só roda no Windows, `ms-appx` não funciona.
 
 ## Skills de agente

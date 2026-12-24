@@ -285,7 +285,8 @@ impl Settings {
             label: format!("{verb} Helper…"),
             enabled: self.job.is_none(),
             command: Command::InstallHelper,
-            prominent: false,
+            // Com o Connect desligado, é ele que resolve, a não ser que o Helper não atenda este usuário.
+            prominent: !matches!(self.health(), Health::Refusing),
         };
         match holder.filter(|_| self.locked(true)) {
             Some(Holder::Listed(owner)) => {
