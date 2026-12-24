@@ -1,6 +1,8 @@
 //! O cofre de senhas, com um item por Profile. O do sistema fica em `system`; com `VPNCONNECT_TEST_HOME`,
 //! a senha fica num arquivo por conta em `keychain/`.
 
+use crate::wording::vault;
+
 #[cfg_attr(windows, path = "keychain/windows.rs")]
 mod system;
 
@@ -21,7 +23,7 @@ pub fn set_password(profile_id: &str, password: &str) -> Result<(), String> {
             .map_err(|e| e.to_string()),
         None => system::set(&account, password),
     };
-    saved.map_err(|e| format!("Failed to save password to Keychain: {}", e))
+    saved.map_err(|e| format!("Failed to save password to {}: {}", vault!(), e))
 }
 
 pub fn get_password(profile_id: &str) -> Result<Option<String>, String> {
@@ -34,7 +36,7 @@ pub fn get_password(profile_id: &str) -> Result<Option<String>, String> {
         None => system::get(&account),
     };
     found
-        .map_err(|e| format!("Failed to retrieve password from Keychain: {}", e))?
+        .map_err(|e| format!("Failed to retrieve password from {}: {}", vault!(), e))?
         .map(|bytes| String::from_utf8(bytes).map_err(|e| format!("Password is not valid UTF-8: {}", e)))
         .transpose()
 }
@@ -49,7 +51,7 @@ pub fn delete_password(profile_id: &str) -> Result<(), String> {
         },
         None => system::delete(&account),
     };
-    deleted.map_err(|e| format!("Failed to delete password from Keychain: {}", e))
+    deleted.map_err(|e| format!("Failed to delete password from {}: {}", vault!(), e))
 }
 
 #[cfg(test)]

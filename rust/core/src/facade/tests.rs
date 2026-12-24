@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset};
 use serde_json::{json, Value};
+use vpnconnect_fake_helper::host::per_system;
 use vpnconnect_fake_helper::{change_to, current_state, event, host, refusal, response, FakeHelper};
 
 use super::snapshot::time_text_at;
@@ -631,7 +632,11 @@ fn a_full_tunnel_session_is_announced_in_the_panel() {
     assert_eq!(
         session(&s).unwrap().notice,
         Some(Notice {
-            title: "Full tunnel: all of this Mac's traffic goes through the VPN".into(),
+            title: per_system(
+                "Full tunnel: all of this Mac's traffic goes through the VPN",
+                "Full tunnel: all of this PC's traffic goes through the VPN",
+            )
+            .into(),
             text: "The organization behind the VPN can see all of it.".into(),
             button: PanelButton {
                 prominent: false,
@@ -643,6 +648,20 @@ fn a_full_tunnel_session_is_announced_in_the_panel() {
     );
     let fields = session_fields(&s);
     assert_eq!(fields[4..], [("DNS domains", "All names (full tunnel)"), ("Traffic", "All traffic (full tunnel)")]);
+}
+
+#[test]
+fn connect_is_the_main_button_wherever_it_shows() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    let s = shell.next();
+    for connect in [&header(&s).buttons[0], &s.commands.connect, &s.profiles[0].menu.session] {
+        assert_eq!((connect.label.as_str(), connect.prominent), ("Connect", true));
+    }
+    // No ar, o botão é o Disconnect, que não é o principal.
+    helper.wait_for("status");
+    helper.emit(connected("alpha"));
+    let s = shell.until_title("Connected");
+    assert_eq!(header(&s).buttons.iter().map(|b| (b.label.as_str(), b.prominent)).collect::<Vec<_>>(), [("Disconnect", false)]);
 }
 
 #[test]
@@ -1911,7 +1930,7 @@ fn a_reconnection_that_gives_up_says_why_instead_of_asking_to_connect() {
         // A linha, o menu e a notificação seguem sem o motivo.
         assert_eq!(status(&s, "alpha").map(|(text, _)| text), Some(row));
         assert!(!s.menu.state.contains(reason), "{}", s.menu.state);
-        assert_eq!(shell.notices.try_iter().collect::<Vec<_>>(), [(notice.to_string(), HINT.to_string())]);
+        assert_eq!(shell.notices.try_iter().collect::<Vec<_>>(), [(notice.to_string(), hint().to_string())]);
     }
 }
 
@@ -2030,7 +2049,12 @@ fn resuming(id: &str) -> Value {
     json!({"state": "connecting", "profile_id": id, "resuming": true})
 }
 
-const HINT: &str = "Use Connect in the app or the menu bar to reconnect.";
+fn hint() -> &'static str {
+    per_system(
+        "Use Connect in the app or the menu bar to reconnect.",
+        "Use Connect in the app or the notification area to reconnect.",
+    )
+}
 const DROP_NOTICE: &str = "Disconnected: tunnel dropped";
 const FULL_NOTICE: &str = "Full tunnel: all traffic goes through the VPN";
 
@@ -2047,7 +2071,7 @@ fn a_drop_or_an_expiry_seen_from_a_session_notifies_once() {
             }
             helper.emit(lost(cause));
             shell.until_title("Not connected");
-            assert_eq!(shell.notices.try_iter().collect::<Vec<_>>(), [(title.to_string(), HINT.to_string())]);
+            assert_eq!(shell.notices.try_iter().collect::<Vec<_>>(), [(title.to_string(), hint().to_string())]);
 
             // O canal reaberto repete o estado.
             write(&shell.dir, &[browser("alpha"), browser("mike")]);
@@ -2065,7 +2089,10 @@ fn a_full_tunnel_session_notifies_when_it_comes_up_and_not_when_it_comes_back() 
     helper.wait_for("status");
     helper.emit(full_tunnel("alpha"));
     shell.until_title("Connected");
-    let body = "The organization behind the VPN can see all of this Mac's traffic. To limit it, set the networks in the Profile.";
+    let body = per_system(
+        "The organization behind the VPN can see all of this Mac's traffic. To limit it, set the networks in the Profile.",
+        "The organization behind the VPN can see all of this PC's traffic. To limit it, set the networks in the Profile.",
+    );
     assert_eq!(shell.notices.try_iter().collect::<Vec<_>>(), [(FULL_NOTICE.to_string(), body.to_string())]);
 
     helper.emit(resuming("alpha"));
@@ -2908,7 +2935,10 @@ fn an_untrusted_certificate_is_shown_whole_and_trusted_only_on_request() {
         (request.title.as_str(), request.message.as_str(), request.cancel.as_str(), request.confirm.as_str()),
         (
             "Trust this gateway’s certificate?",
-            "alpha.example presented a certificate this Mac can’t verify. Trust it only if the fingerprint matches the one your administrator gave you.",
+            per_system(
+                "alpha.example presented a certificate this Mac can’t verify. Trust it only if the fingerprint matches the one your administrator gave you.",
+                "alpha.example presented a certificate this PC can’t verify. Trust it only if the fingerprint matches the one your administrator gave you.",
+            ),
             "Cancel",
             "Trust and Connect",
         )
@@ -2969,9 +2999,14 @@ fn a_certificate_that_changed_is_said_so_and_the_trusted_ones_are_kept() {
     let request = shell.until_request();
     assert_eq!(
         request.message,
-        "alpha.example presented a certificate that is not the one this Profile trusts, and this Mac can’t verify it. \
-         The gateway may have a new one, or someone may be intercepting the connection. \
-         Trust it only if the fingerprint matches the one your administrator gave you."
+        per_system(
+            "alpha.example presented a certificate that is not the one this Profile trusts, and this Mac can’t verify it. \
+             The gateway may have a new one, or someone may be intercepting the connection. \
+             Trust it only if the fingerprint matches the one your administrator gave you.",
+            "alpha.example presented a certificate that is not the one this Profile trusts, and this PC can’t verify it. \
+             The gateway may have a new one, or someone may be intercepting the connection. \
+             Trust it only if the fingerprint matches the one your administrator gave you."
+        )
     );
     // A CLI mudou o Profile enquanto a sheet estava aberta.
     let renamed = VpnProfile { name: "Acme".into(), trusted_certs: vec![digest("aa"), digest("cc")], ..pinned };

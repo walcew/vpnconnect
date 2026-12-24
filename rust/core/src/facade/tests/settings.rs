@@ -252,8 +252,12 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
     assert_eq!(helper.detail, Some(format!("Version {APP}")));
     assert_eq!(
         helper.help,
-        "The Helper is the background service that creates the tunnel and sets routes and DNS. \
-         Installing, updating or removing it asks for an administrator password."
+        per_system(
+            "The Helper is the background service that creates the tunnel and sets routes and DNS. \
+             Installing, updating or removing it asks for an administrator password.",
+            "The Helper is the background service that creates the tunnel and sets routes and DNS. \
+             Installing, updating or removing it asks for administrator permission.",
+        )
     );
     assert_eq!(labels(&helper.buttons), [("Reinstall…", true), ("Uninstall…", true)]);
     assert_eq!((notice(&s), connect_button(&s), header(&s).subtitle.as_str()), (None, true, "Ready to connect."));
@@ -263,7 +267,8 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
     assert_eq!((helper.state.as_str(), helper.tone, helper.buttons[0].prominent), ("Update available", Tone::Busy, true));
     assert_eq!(helper.detail, Some(format!("Installed 0.0.1, this app includes {APP}")));
     assert_eq!(labels(&helper.buttons), [("Update…", true), ("Uninstall…", true)]);
-    let text = format!("Installed 0.0.1, this app includes {APP}. Updating asks for an administrator password.");
+    let asks = per_system("an administrator password", "administrator permission");
+    let text = format!("Installed 0.0.1, this app includes {APP}. Updating asks for {asks}.");
     assert_eq!(notice(&s), Some(("The Helper is out of date", text.as_str(), "Update Helper…", true)));
     assert_eq!((connect_button(&s), header(&s).subtitle.as_str()), (false, "Not ready to connect."));
 
@@ -274,7 +279,7 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
     // Reinstalar aqui anda para trás, e o texto diz.
     let detail = format!("Installed 99.0.0, this app includes {APP}. Reinstalling goes back to the older version");
     assert_eq!(helper.detail, Some(detail));
-    let text = format!("Installed 99.0.0, this app includes {APP}. Reinstalling replaces it with this app’s older version and asks for an administrator password.");
+    let text = format!("Installed 99.0.0, this app includes {APP}. Reinstalling replaces it with this app’s older version and asks for {asks}.");
     assert_eq!(notice(&s), Some(("The Helper doesn’t match this app", text.as_str(), "Reinstall Helper…", true)));
     assert!(!connect_button(&s));
 
@@ -301,8 +306,8 @@ fn each_state_of_the_helper_has_words_an_action_and_its_say_on_connect() {
     assert_eq!((helper.state.as_str(), helper.tone, helper.buttons[0].prominent), ("Not installed", Tone::Off, true));
     assert_eq!(helper.detail.as_deref(), Some("VPN Connect can’t connect without it"));
     assert_eq!(labels(&helper.buttons), [("Install…", true)]);
-    let text = "VPN Connect needs it to create the tunnel. Installing asks for an administrator password.";
-    assert_eq!(notice(&s), Some(("The Helper isn’t installed", text, "Install Helper…", true)));
+    let text = format!("VPN Connect needs it to create the tunnel. Installing asks for {asks}.");
+    assert_eq!(notice(&s), Some(("The Helper isn’t installed", text.as_str(), "Install Helper…", true)));
     assert!(!connect_button(&s));
     assert_eq!(s.helper_notice.map(|n| n.button.command), Some(Command::InstallHelper));
 }
@@ -385,7 +390,7 @@ fn install_runs_once_and_shows_it_is_running() {
     let h = &s.settings.helper;
     assert_eq!((h.progress.as_deref(), labels(&h.buttons)), (Some("Installing the Helper…"), vec![("Install…", false)]));
     assert_eq!(h.announcement, h.progress);
-    let text = "Type your administrator password in the system dialog.";
+    let text = per_system("Type your administrator password in the system dialog.", "Answer the Windows prompt for administrator permission.");
     assert_eq!((notice(&s), connect_button(&s)), (Some(("Installing the Helper…", text, "Install Helper…", false)), false));
 
     // O segundo clique, com o diálogo aberto.

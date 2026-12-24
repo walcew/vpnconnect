@@ -7,6 +7,7 @@ use super::menu::{menu, Menu};
 use super::session::{Asking, Before, Session, Status, Up};
 use super::settings::{Holder, Settings, SettingsPanel};
 use crate::models::{is_web_url, AuthType, Engine, VpnProfile};
+use crate::wording::this_computer;
 
 /// Tudo o que a janela desenha.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -388,7 +389,9 @@ pub(super) fn can_open_editor(editor: Option<&Editor>, session: &Session) -> boo
 }
 
 pub(super) fn button(label: &str, command: Command) -> PanelButton {
-    PanelButton { label: label.into(), enabled: true, command, prominent: false }
+    // O Connect é o botão principal.
+    let prominent = matches!(command, Command::Connect { .. });
+    PanelButton { label: label.into(), enabled: true, command, prominent }
 }
 
 fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {
@@ -426,10 +429,13 @@ pub(super) fn fingerprint(digest: &str) -> String {
 fn certificate_message(host: &str, profile: Option<&VpnProfile>, digest: &str) -> String {
     let changed = profile.is_some_and(|p| !p.trusted_certs.is_empty() && !p.trusted_certs.iter().any(|t| t == digest));
     let what = if changed {
-        "a certificate that is not the one this Profile trusts, and this Mac can’t verify it. \
-         The gateway may have a new one, or someone may be intercepting the connection."
+        concat!(
+            "a certificate that is not the one this Profile trusts, and ",
+            this_computer!(),
+            " can’t verify it. The gateway may have a new one, or someone may be intercepting the connection."
+        )
     } else {
-        "a certificate this Mac can’t verify."
+        concat!("a certificate ", this_computer!(), " can’t verify.")
     };
     format!("{host} presented {what} Trust it only if the fingerprint matches the one your administrator gave you.")
 }
@@ -663,7 +669,7 @@ fn session_panel(p: &VpnProfile, session: &Session, sheet_opens: bool) -> Option
     };
     let choose = Command::EditProfile { profile_id: p.id.clone(), focus_networks: true };
     let notice = (up.full_tunnel && !reconnecting).then(|| Notice {
-        title: "Full tunnel: all of this Mac's traffic goes through the VPN".into(),
+        title: concat!("Full tunnel: all of ", this_computer!(), "'s traffic goes through the VPN").into(),
         text: "The organization behind the VPN can see all of it.".into(),
         button: PanelButton { enabled: sheet_opens, ..button("Choose Networks…", choose) },
     });

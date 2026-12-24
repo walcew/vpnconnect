@@ -54,3 +54,8 @@ pub fn shown_dns() -> String {
     let command = "(Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses";
     String::from_utf8_lossy(&Command::new("powershell").args(["-NoProfile", "-Command", command]).output().unwrap().stdout).into_owned()
 }
+
+/// O valor esperado neste sistema, o Windows.
+pub fn per_system<T>(_macos: T, windows: T) -> T {
+    windows
+}

@@ -13,5 +13,6 @@ mod paths;
 mod preconnect;
 mod profile_store;
 mod settings_store;
+mod wording;
 
 uniffi::setup_scaffolding!();

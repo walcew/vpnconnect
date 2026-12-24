@@ -104,14 +104,14 @@ fn the_engine_is_a_choice_only_on_creation_and_the_password_field_says_what_empt
     let new = profile_form(Engine::Checkpoint, AuthType::Password, None);
     let EngineField::Choice { options } = new.engine else { panic!("{:?}", new.engine) };
     assert_eq!(options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fortinet SSL VPN", "Check Point"]);
-    assert_eq!(new.password.unwrap().placeholder, "Stored in the Keychain");
+    assert_eq!(new.password.unwrap().placeholder, per_system("Stored in the Keychain", "Stored in Windows Credential Manager"));
 
     let edit = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Password));
     assert_eq!(edit.engine, EngineField::Fixed { text: "Check Point · fixed after creation".into() });
     assert_eq!(edit.password.unwrap().placeholder, "Leave empty to keep the current one");
     // Quem entrava pelo navegador não tem uma senha a manter.
     let from_browser = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Saml));
-    assert_eq!(from_browser.password.unwrap().placeholder, "Stored in the Keychain");
+    assert_eq!(from_browser.password.unwrap().placeholder, per_system("Stored in the Keychain", "Stored in Windows Credential Manager"));
 }
 
 #[test]
@@ -792,7 +792,11 @@ fn deleting_asks_first_and_takes_the_password_of_that_profile_only() {
     let confirmation = shell.next().editor.unwrap().delete_confirmation;
     let expected = Confirmation {
         title: "Delete “mike”?".into(),
-        message: "Its saved password is removed from the Keychain too. You can’t undo this.".into(),
+        message: per_system(
+            "Its saved password is removed from the Keychain too. You can’t undo this.",
+            "Its saved password is removed from Windows Credential Manager too. You can’t undo this.",
+        )
+        .into(),
         cancel: "Cancel".into(),
         confirm: "Delete".into(),
     };
@@ -838,7 +842,12 @@ fn creating_a_profile_offers_no_delete() {
 }
 
 const IN_USE: &str = "This Profile has an active session or a login in progress. Disconnect before deleting it.";
-const PASSWORD_GONE: &str = "Its saved password was already removed from the Keychain.";
+fn password_gone() -> &'static str {
+    per_system(
+        "Its saved password was already removed from the Keychain.",
+        "Its saved password was already removed from Windows Credential Manager.",
+    )
+}
 
 fn sheet(s: &Snapshot) -> &ProfileEditor {
     s.editor.as_ref().expect("no sheet")
@@ -1114,7 +1123,7 @@ fn a_session_that_starts_while_the_password_is_deleted_keeps_the_profile_and_war
     shell.until_title("Connected");
     answer.send(true).unwrap();
     let s = shell.until("the warning", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
-    assert_eq!(error(&s), format!("{IN_USE} {PASSWORD_GONE}"));
+    assert_eq!(error(&s), format!("{IN_USE} {}", password_gone()));
     assert_eq!(saved_names(&shell), ["alpha"]);
 }
 
@@ -1141,7 +1150,7 @@ fn a_file_that_fails_after_the_password_is_gone_says_so() {
     answer.send(true).unwrap();
     let s = shell.until("the warning", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
     assert!(error(&s).starts_with("Failed to parse profiles: "), "{}", error(&s));
-    assert!(error(&s).ends_with(&format!(". {PASSWORD_GONE}")), "{}", error(&s));
+    assert!(error(&s).ends_with(&format!(". {}", password_gone())), "{}", error(&s));
     assert_eq!(std::fs::read_to_string(shell.dir.join("profiles.json")).unwrap(), "{");
 }
 
