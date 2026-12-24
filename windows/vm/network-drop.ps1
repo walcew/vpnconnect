@@ -30,7 +30,8 @@ switch ($Step) {
         if ($LASTEXITCODE -ne 0 -or $build -notmatch 'Executable .*\((.+\.exe)\)') { throw $build }
         $test = Join-Path $PSScriptRoot (Join-Path rust ($Matches[1] -replace '^rust[\\/]'))
         # A rede volta mesmo que o teste e o script morram no meio: esta tarefa não depende deles.
-        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 1)
+        # Ela para sozinha depois de dez minutos, para não mexer na rede da VM quando ninguém chama o finish.
+        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Minutes 10)
         Register-Step network-drop-restore '-Command ipconfig /renew' $trigger
         Register-Step network-drop "-File `"$PSCommandPath`" run `"$test`""
         Start-ScheduledTask network-drop
