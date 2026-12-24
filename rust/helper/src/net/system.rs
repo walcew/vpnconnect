@@ -68,6 +68,17 @@ impl Os for SystemOs {
         block_in_place(|| run(ROUTE, &route_args(&name, route)))
     }
 
+    fn add_dns_route(&self, server: Ipv4Addr) -> Result<(), String> {
+        self.add_route(Route { addr: server, mask: Ipv4Addr::BROADCAST })?;
+        // O `/sbin/route` sai com 0 mesmo quando o kernel recusa a rota, e o roteador da rede local já tem um /32 pela
+        // interface física: só a tabela diz por onde o servidor sai.
+        let out = block_in_place(|| output(ROUTE, &["-n", "get", &server.to_string()].map(String::from)))?;
+        match (&*self.utun.lock().unwrap(), route_interface(&out)) {
+            (Some(utun), Some(interface)) if utun.name == interface => Ok(()),
+            (_, interface) => Err(format!("its route goes through {}", interface.unwrap_or("no interface"))),
+        }
+    }
+
     fn add_gateway_route(&self, gateway: IpAddr) -> Result<IpAddr, String> {
         let gateway = ipv4(gateway)?;
         block_in_place(|| {
@@ -261,6 +272,11 @@ fn add_host_route(gateway: Ipv4Addr, via: Ipv4Addr) -> Result<(), String> {
 fn is_host_route_via(out: &str, gateway: Ipv4Addr, via: Ipv4Addr) -> bool {
     let field = |name: &str| out.lines().find_map(|l| l.trim().strip_prefix(name)).map(str::trim);
     field("destination:") == Some(&gateway.to_string()) && parse_default_gateway(out) == Some(via)
+}
+
+/// A interface da saída de `route -n get`; None se não há rota.
+fn route_interface(out: &str) -> Option<&str> {
+    out.lines().find_map(|l| l.trim().strip_prefix("interface:")).map(str::trim)
 }
 
 fn ifconfig_args(name: &str, ip: Ipv4Addr, peer: Ipv4Addr, mtu: u16) -> Vec<String> {
@@ -470,6 +486,22 @@ mod tests {
         assert!(!is_host_route_via(half, gw, via));
         let default = "   route to: 203.0.113.5\ndestination: default\n    gateway: 192.168.1.1\n";
         assert!(!is_host_route_via(default, gw, via));
+    }
+
+    #[test]
+    fn a_route_kept_by_the_physical_interface_is_told_from_one_through_the_tunnel() {
+        let router = "   route to: 192.168.1.1\ndestination: 192.168.1.1\n  interface: en0\n      flags: <UP,HOST,DONE,LLINFO,WASCLONED,IFSCOPE,IFREF,ROUTER>\n";
+        assert_eq!(route_interface(router), Some("en0"));
+        let tunnel = "   route to: 10.1.0.53\ndestination: 10.1.0.53\n  interface: utun4\n      flags: <UP,HOST,DONE,STATIC>\n";
+        assert_eq!(route_interface(tunnel), Some("utun4"));
+        assert_eq!(route_interface(""), None);
+    }
+
+    /// Por que o `add_dns_route` confere a tabela: o comando não acusa a recusa pelo código de saída. Só lê.
+    #[test]
+    fn the_route_command_succeeds_even_when_the_kernel_refuses() {
+        let args = ["-n", "get", "-ifscope", "lo0", "203.0.113.9"].map(String::from);
+        assert_eq!(output(ROUTE, &args).map(|out| route_interface(&out).map(String::from)), Ok(None));
     }
 
     #[test]

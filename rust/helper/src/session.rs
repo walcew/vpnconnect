@@ -589,9 +589,10 @@ impl Session {
     /// o usuário parar. Na volta, a rede já foi desfeita.
     async fn serve<E: Engine>(&self, profile: &Profile, engine: &E, opened: Opened, cancel: &Notify) -> End {
         let (mut config, packets, mut tunnel) = opened;
+        let vpn_dns = !config.dns_servers.is_empty();
         // O fallback (DNS do sistema + Google) só entra sem DNS do gateway, para
         // resolvedores públicos não pegarem nomes internos do split DNS.
-        if config.dns_servers.is_empty() && !profile.dns_fallback_servers.is_empty() {
+        if !vpn_dns && !profile.dns_fallback_servers.is_empty() {
             for s in profile.dns_fallback_servers.iter().chain(&GOOGLE_DNS) {
                 if !config.dns_servers.contains(s) {
                     config.dns_servers.push(*s);
@@ -626,14 +627,11 @@ impl Session {
             log::warn!("{}", warning);
             self.emit(Event::Log { line: warning.into() });
         }
-        match net::apply(&*self.os, &config, packets, &self.applied) {
+        match net::apply(&*self.os, &mut config, vpn_dns, packets, &self.applied) {
             Ok(None) => {}
             Ok(Some(warning)) => {
                 log::warn!("{}", warning);
                 self.log(warning);
-                // O estado não anuncia DNS que não foi aplicado.
-                config.dns_servers.clear();
-                config.dns_suffixes.clear();
             }
             Err(e) => {
                 self.finish(tunnel, engine, true).await;
@@ -991,6 +989,9 @@ mod tests {
         calls.extend(routes.iter().map(|r| OsCall::AddRoute(*r)));
         // Com as duas metades no túnel (full tunnel), o DNS da VPN resolve todos os nomes.
         let global = routes.contains(&route("0.0.0.0", "128.0.0.0")) && routes.contains(&route("128.0.0.0", "128.0.0.0"));
+        if global {
+            calls.extend(XML_DNS.map(|addr| OsCall::AddRoute(Route { addr, mask: Ipv4Addr::BROADCAST })));
+        }
         calls.push(OsCall::SetDns { servers: XML_DNS.to_vec(), suffixes: DNS_SUFFIXES.map(String::from).to_vec(), global });
         calls
     }
@@ -1490,6 +1491,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fallback_dns_does_not_go_through_the_tunnel_by_its_own_route() {
+        let options = GatewayOptions { full_tunnel: true, no_dns: true, ..Default::default() };
+        let (os, state, _) = connect_profile(options, json!({"dns_fallback_servers": ["192.168.0.1"]})).await;
+        assert_eq!(state["dns_servers"], json!(["192.168.0.1", "8.8.8.8", "8.8.4.4"]));
+        let routes = os.calls().iter().filter(|c| matches!(c, OsCall::AddRoute(_))).count();
+        assert_eq!(routes, 2, "only the two halves: {:?}", os.calls());
+    }
+
+    #[tokio::test]
     async fn fallback_dns_skips_a_system_server_that_is_also_google() {
         let (_, os) = connect_without_gateway_dns(json!({"dns_fallback_servers": ["8.8.8.8"]})).await;
         assert!(os.calls().contains(&set_dns(&["8.8.8.8", "8.8.4.4"], &DNS_SUFFIXES)));
@@ -1537,6 +1547,17 @@ mod tests {
         disconnect(&mut c).await;
         assert!(!os.calls().contains(&OsCall::RemoveDns));
         assert!(os.calls().contains(&OsCall::Down));
+    }
+
+    #[tokio::test]
+    async fn vpn_dns_server_left_out_is_told_and_the_others_stay() {
+        let gw = FakeGateway::start(GatewayOptions { full_tunnel: true, ..Default::default() }).await;
+        let (path, _session, _os) = start_with_os(FakeOs::refusing_dns_route(XML_DNS[0])).await;
+        let mut c = client(&path).await;
+        let (state, lines) = connect_logging(&mut c, connect_cmd(&gw, PASSWORD)).await;
+        assert_eq!(state["dns_servers"], json!([XML_DNS[1]]), "{}", state);
+        assert!(lines.iter().any(|l| l.contains(&format!("VPN DNS server {} left out", XML_DNS[0]))), "{:?}", lines);
+        disconnect(&mut c).await;
     }
 
     #[tokio::test]

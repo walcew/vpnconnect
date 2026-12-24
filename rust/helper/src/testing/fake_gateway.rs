@@ -24,8 +24,7 @@ pub const COOKIE: &str = "fake-svpn-cookie";
 /// IP que o IPCP atribui; o `assigned-addr` do XML é outro de propósito.
 pub const ASSIGNED_IP: Ipv4Addr = Ipv4Addr::new(10, 212, 134, 7);
 pub const PEER_IP: Ipv4Addr = Ipv4Addr::new(169, 254, 2, 1);
-/// Endereços de documentação: um privado pode cair na rede da própria máquina, e no full tunnel do Windows a pergunta
-/// sairia por ela, e não pelo túnel.
+/// Endereços de documentação: um privado pode cair na rede da própria máquina, caso que tem o teste dele.
 pub const XML_DNS: [Ipv4Addr; 2] = [Ipv4Addr::new(198, 51, 100, 53), Ipv4Addr::new(198, 51, 100, 54)];
 pub const IPCP_DNS: Ipv4Addr = Ipv4Addr::new(10, 9, 9, 9);
 pub const DNS_SUFFIXES: [&str; 2] = ["corp.example", "lab.example"];
@@ -78,6 +77,8 @@ pub struct GatewayOptions {
     pub gateway_net_in_split: bool,
     /// Nenhum servidor DNS, nem no XML nem no IPCP.
     pub no_dns: bool,
+    /// Os servidores DNS do XML; None manda os `XML_DNS`.
+    pub dns_servers: Option<Vec<Ipv4Addr>>,
     /// O `saml/auth_id` não traz o `SVPNCOOKIE`, só um cookie de sessão; o cookie vem no `logincheck` vazio.
     pub saml_cookie_on_logincheck: bool,
     /// Fecha a conexão no `saml/auth_id`, sem responder.
@@ -409,7 +410,8 @@ fn xml(options: &GatewayOptions) -> String {
         }
         format!("<split-tunnel-info>{}</split-tunnel-info>", addrs)
     };
-    let dns = if options.no_dns { String::new() } else { format!("<dns ip='{}'/><dns ip='{}'/>", XML_DNS[0], XML_DNS[1]) };
+    let servers = if options.no_dns { &[] } else { options.dns_servers.as_deref().unwrap_or(&XML_DNS) };
+    let dns: String = servers.iter().map(|ip| format!("<dns ip='{ip}'/>")).collect();
     format!(
         "<?xml version='1.0' encoding='utf-8'?>\n<sslvpn-tunnel ver='2' dtls='1' patch='1'>\
          <dtls-config heartbeat-interval='10' heartbeat-fail-count='10' heartbeat-idle-timeout='10' client-hello-timeout='10'/>\
