@@ -27,6 +27,13 @@ pub fn app_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// O mesmo diretório, para a casca guardar o que é só dela, como o lugar da janela, e distinguir uma instância da de
+/// outro usuário ou de outro diretório de teste. `None` se ele não pode ser criado.
+#[uniffi::export]
+pub fn data_dir() -> Option<String> {
+    app_dir().ok()?.into_os_string().into_string().ok()
+}
+
 /// Grava em um temporário no mesmo diretório e renomeia por cima do destino, para um crash no
 /// meio da escrita nunca deixar o arquivo truncado.
 pub fn write_atomic(path: &std::path::Path, data: &str) -> std::io::Result<()> {

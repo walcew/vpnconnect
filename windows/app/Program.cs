@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.XamlTypeInfo;
+using uniffi.vpnconnect_core;
 
 namespace VPNConnect;
 
@@ -11,6 +12,8 @@ static class Program
     [STAThread]
     static void Main()
     {
+        if (!SingleInstance.Claim(VpnconnectCoreMethods.DataDir()))
+            return;
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Application.Start(_ =>
         {

@@ -65,14 +65,24 @@ static partial class WindowFrame
 
     static Color? Faded(Color? color, byte alpha) => color is { } c ? Color.FromArgb(alpha, c.R, c.G, c.B) : null;
 
-    /// Abre ou traz para a frente, também minimizada. Com a pessoa em outro app, o Windows pode só piscar o botão
-    /// na barra de tarefas.
+    /// Abre ou traz para a frente, também minimizada. Com a pessoa em outro app, o Windows pode deixar o teclado com
+    /// ele e só piscar o botão na barra de tarefas; a janela aparece por cima assim mesmo.
     public static void ShowInFront(this Window window)
     {
         var presenter = window.AppWindow.Presenter.As<OverlappedPresenter>();
         if (presenter.State == OverlappedPresenterState.Minimized)
             presenter.Restore();
         window.Activate();
+        presenter.IsAlwaysOnTop = true;
+        presenter.IsAlwaysOnTop = false;
+    }
+
+    /// O botão de fechar da janela escondida voltaria aceso: ele não percebe que o mouse saiu. Este é o aviso de que o
+    /// mouse está em outro ponto da barra de título.
+    public static void ForgetMouse(this Window window)
+    {
+        var at = window.AppWindow.Position;
+        SendMessageW(WinRT.Interop.WindowNative.GetWindowHandle(window), WM_NCMOUSEMOVE, HTCAPTION, (at.Y + 16) << 16 | (at.X + 200) & 0xFFFF);
     }
 
     /// No meio da tela em que está `near`, no tamanho pedido ou no que couber.
@@ -100,6 +110,11 @@ static partial class WindowFrame
     static int Pixels(Window window, int size) =>
         (int)(size * GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(window)) / 96);
 
+    const uint WM_NCMOUSEMOVE = 0xA0;
+    const nint HTCAPTION = 2;
+
+    [LibraryImport("user32.dll")]
+    private static partial nint SendMessageW(nint window, uint message, nint wParam, nint lParam);
     [LibraryImport("user32.dll")]
     private static partial uint GetDpiForWindow(nint window);
 }
