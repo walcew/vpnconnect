@@ -1,6 +1,5 @@
 //! Settings: o DNS fallback e o Helper.
 
-
 use super::*;
 use crate::helper_installer::{AdminError, HelperStatus};
 use vpnconnect_fake_helper::{change_to, hang_up, refusal};
