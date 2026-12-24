@@ -129,6 +129,15 @@ static class Styles
           <Style x:Key="ConnectedCaptionStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
             <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}"/>
           </Style>
+          <Style x:Key="CriticalCaptionStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+            <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}"/>
+          </Style>
+          <Style x:Key="FingerprintStyle" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="LineHeight" Value="20"/>
+            <Setter Property="IsTextSelectionEnabled" Value="True"/>
+          </Style>
           <Style x:Key="EmptyIconStyle" TargetType="FontIcon">
             <Setter Property="Foreground" Value="{ThemeResource TextFillColorTertiaryBrush}"/>
             <Setter Property="FontSize" Value="48"/>

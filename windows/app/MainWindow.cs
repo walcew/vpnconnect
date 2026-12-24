@@ -19,6 +19,7 @@ sealed partial class MainWindow : Window
     readonly Sidebar sidebar;
     readonly ProfilePanel panel;
     readonly Facade facade;
+    readonly LoginDialogs logins;
 
     public MainWindow()
     {
@@ -60,7 +61,8 @@ sealed partial class MainWindow : Window
         // A escala muda quando a janela vai para outra tela.
         root.Loaded += (_, _) => root.XamlRoot.Changed += (_, _) => SetMinimumSize();
 
-        facade = new Facade(new Observer(DispatcherQueue, Render, panel.RenderThroughput));
+        facade = new Facade(new Observer(DispatcherQueue, Render, panel.RenderThroughput, ShowInFront));
+        logins = new LoginDialogs(new DialogSlot(root), facade);
         facade.WindowOpened();
         // A CLI também grava Profiles: relê quando a janela volta a ficar ativa.
         Activated += (_, e) =>
@@ -76,6 +78,16 @@ sealed partial class MainWindow : Window
     {
         sidebar.Render(snapshot);
         panel.Render(snapshot);
+        logins.Render(snapshot);
+    }
+
+    /// Também minimizada. Com a pessoa em outro app, o Windows pode só piscar o botão na barra de tarefas.
+    void ShowInFront()
+    {
+        var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
+        if (presenter.State == OverlappedPresenterState.Minimized)
+            presenter.Restore();
+        Activate();
     }
 
     /// O navegador padrão. Se ele não abrir, fica o Open Browser Again.
@@ -100,12 +112,12 @@ sealed partial class MainWindow : Window
 
     /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a da interface. Os outros avisos chegam
     /// às telas que ainda não existem.
-    sealed class Observer(DispatcherQueue ui, Action<Snapshot> render, Action<Throughput> renderThroughput) : FacadeObserver
+    sealed class Observer(DispatcherQueue ui, Action<Snapshot> render, Action<Throughput> renderThroughput, Action showWindow) : FacadeObserver
     {
         public void OnSnapshot(Snapshot snapshot) => ui.TryEnqueue(() => render(snapshot));
         public void OnThroughput(Throughput throughput) => ui.TryEnqueue(() => renderThroughput(throughput));
         public void OnOpenUrl(string url) => ui.TryEnqueue(() => OpenUrl(url));
-        public void OnShowWindow() { }
+        public void OnShowWindow() => ui.TryEnqueue(() => showWindow());
         public void OnNotify(string title, string body) { }
         public void OnLogChanged() { }
         public void OnReadyToQuit() { }

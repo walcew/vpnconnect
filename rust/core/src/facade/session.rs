@@ -136,6 +136,8 @@ pub(super) struct Session {
     attempt: Option<Attempt>,
     own: Option<OwnLogin>,
     code: Option<CodeAsk>,
+    /// O pedido cujo código saiu, enquanto o login dele segue: o gateway ainda pode recusar e pedir outro.
+    checking: Option<u64>,
     /// O Profile de uma Sessão que o `disconnect` já encerrou, mas o canal de eventos ainda não: o que
     /// chegar dele é de antes do fim.
     leftover: Option<String>,
@@ -222,7 +224,7 @@ impl EndReason {
 
 impl Session {
     pub fn new() -> Self {
-        Self { helper: ConnectionState::Disconnected, before_drop: None, pending: None, end: None, unowned: None, disconnect_error: None, attempt: None, own: None, code: None, leftover: None, up: false, last_request: 0 }
+        Self { helper: ConnectionState::Disconnected, before_drop: None, pending: None, end: None, unowned: None, disconnect_error: None, attempt: None, own: None, code: None, checking: None, leftover: None, up: false, last_request: 0 }
     }
 
     /// O estado de um Profile: o do Connect que espera, o dono da Sessão ou a última tentativa; `None`
@@ -363,6 +365,11 @@ impl Session {
         }
     }
 
+    /// O pedido cujo código o gateway confere agora, sem outro a responder.
+    pub fn checking_code(&self) -> Option<u64> {
+        self.checking.filter(|_| self.asking().is_none())
+    }
+
     /// A resposta ao pedido `id`, já conferida; a de um pedido que passou não faz nada. `profiles` são
     /// os gravados agora: a CLI pode ter removido ou mudado o do OTP com a sheet aberta.
     #[must_use]
@@ -385,6 +392,7 @@ impl Session {
             }
             Asking::Code { .. } => {
                 self.code.as_mut()?.sent = true;
+                self.checking = Some(id);
                 Some(Step::SendCode(id, code))
             }
             Asking::Certificate { .. } => None,
@@ -404,9 +412,13 @@ impl Session {
         self.end = Some(EndReason::failed(profile_id, reason));
     }
 
-    /// Desiste do pedido `id` e do login dele. No OTP, a Sessão atual não é tocada.
+    /// Desiste do pedido `id` e do login dele, também com o código dele já no gateway. No OTP, a Sessão atual
+    /// não é tocada.
     #[must_use]
     pub fn cancel_request(&mut self, id: u64) -> Option<Step> {
+        if self.checking_code() == Some(id) {
+            return self.disconnect();
+        }
         match self.asking().filter(|a| a.id() == id)? {
             Asking::Otp(..) => {
                 self.attempt = None;
@@ -434,6 +446,7 @@ impl Session {
                 self.code = None;
             }
             Err(e) => {
+                self.checking = None;
                 self.last_request += 1;
                 *code = CodeAsk { id: self.last_request, sent: false, error: Some(format!("Couldn’t send the code: {e}")) };
             }
@@ -498,6 +511,7 @@ impl Session {
         self.disconnect_error = None;
         // O endereço que um login cancelado ainda mandar não abre.
         self.own = None;
+        self.checking = None;
         self.last_request += 1;
         self.pending = Some(Pending { id: self.last_request, profile_id, kind });
         self.last_request
@@ -626,6 +640,10 @@ impl Session {
     fn settle(&mut self, state: ConnectionState, cert_digest: Option<String>, lost: Option<Ending>) {
         let another = self.is_another(&state);
         let before = std::mem::replace(&mut self.helper, state);
+        let same_login = matches!(self.helper, ConnectionState::Connecting { resuming: false, .. }) && self.helper.profile_id() == before.profile_id();
+        if self.helper != before && !same_login {
+            self.checking = None;
+        }
         // O mesmo `waiting-otp` de novo é o canal reaberto: o pedido segue como está.
         match &self.helper {
             ConnectionState::WaitingOtp { .. } if self.helper == before => {}
