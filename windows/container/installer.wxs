@@ -53,16 +53,23 @@
          remoção que falha devolvê-lo. -->
     <CustomAction Id="InstallHelper" FileKey="helper.exe" ExeCommand="install" Execute="deferred" Impersonate="no" />
     <CustomAction Id="InstallHelperRollback" FileKey="helper.exe" ExeCommand="uninstall" Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="SetNetExe" Property="NetExe" Value="[System64Folder]net.exe" />
+    <CustomAction Id="StopHelperRollback" Property="NetExe" ExeCommand="stop VPNConnectHelper" Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="UninstallHelper" FileKey="helper.exe" ExeCommand="uninstall" Execute="deferred" Impersonate="no" />
     <CustomAction Id="UninstallHelperRollback" FileKey="helper.exe" ExeCommand="install" Execute="rollback" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
       <!-- Dentro da transação: se a versão nova falha, a antiga volta. -->
       <RemoveExistingProducts After="InstallInitialize" />
       <!-- O número vai explícito: o wixl põe um After ou Before em lugares diferentes a cada build. Os de remoção vêm
-           antes do RemoveFiles (3500), e os de instalação depois do InstallFiles (4000). -->
+           antes do RemoveFiles (3500), e os de instalação depois do InstallFiles (4000).
+           Na atualização o serviço fica registrado, e o install o reinicia: apagado com o services.msc aberto, ele só
+           some quando a janela fecha, e até lá o Windows recusa registrá-lo de novo. Se ela falha, a versão
+           nova para, para soltar os arquivos, e o install da antiga o devolve. -->
       <Custom Action="UninstallHelperRollback" Sequence="3401">REMOVE="ALL"</Custom>
-      <Custom Action="UninstallHelper" Sequence="3402">REMOVE="ALL"</Custom>
-      <Custom Action="InstallHelperRollback" Sequence="5801">NOT Installed</Custom>
+      <Custom Action="UninstallHelper" Sequence="3402">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="SetNetExe" Sequence="5799">OLDVERSIONFOUND</Custom>
+      <Custom Action="StopHelperRollback" Sequence="5800">OLDVERSIONFOUND</Custom>
+      <Custom Action="InstallHelperRollback" Sequence="5801">NOT Installed AND NOT OLDVERSIONFOUND</Custom>
       <Custom Action="InstallHelper" Sequence="5802">NOT REMOVE</Custom>
     </InstallExecuteSequence>
   </Product>
