@@ -23,7 +23,8 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
     preconnect::check_otp_provided(&profile, otp)
         .map_err(|m| CliError::refused("OTP_REQUIRED", format!("{m}: pass the code with --otp")))?;
     if let Some(notice) = preconnect::extra_args_notice(&profile) {
-        eprintln!("warning: {notice}");
+        // O aviso leva o nome do Profile, e é a primeira linha da stderr, onde a marca vale.
+        eprintln!("{}warning: {notice}", console::stderr_mark(&notice));
     }
     let creds = preconnect::resolve_credentials(&profile, keychain::get_password).map_err(|m| CliError::refused("CREDENTIALS_MISSING", m))?;
     let socket = helper_client::socket_path();
@@ -46,7 +47,10 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
 
     let deadline = Instant::now() + Duration::from_secs(timeout);
     loop {
-        let Some(frame) = channel.next(deadline.saturating_duration_since(Instant::now()))? else {
+        let next = channel.next(deadline.saturating_duration_since(Instant::now()));
+        // Com um Ctrl-C, o desfecho é o dele: nem a Sessão que subiu, nem o fim, o prazo ou o erro do canal.
+        interrupt::yield_if_interrupted();
+        let Some(frame) = next? else {
             let _ = helper_client::disconnect(&socket);
             return Err(CliError::refused("TIMEOUT", format!("The session did not come up in {timeout} s: login cancelled")));
         };
@@ -65,11 +69,7 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
                 status::print(out, frame);
                 return Ok(());
             }
-            Some("disconnected") => {
-                // Com um Ctrl-C, o fim é o que ele pediu.
-                interrupt::yield_if_interrupted();
-                return Err(failure(&frame));
-            }
+            Some("disconnected") => return Err(failure(&frame)),
             Some("waiting-saml") => {
                 let url = frame["url"].as_str().unwrap_or_default();
                 eprintln!("Log in through the browser: {url}");

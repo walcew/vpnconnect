@@ -1019,7 +1019,7 @@ fn a_cancel_racing_the_connect_never_leaves_a_login_behind() {
         shell.until_title("Connecting…");
         shell.until_title("Not connected");
         // O Connect seguinte só vem com o canal em dia, como o clique de uma pessoa: um estado do login anterior que
-        // chegasse depois dele seria tomado como deste.
+        // chegasse depois dele seria tomado como deste, um limite conhecido (ver o `shortcut` de `Session::advance`).
         shell.caught_up(&helper);
     }
     let sent: Vec<_> = helper.commands().into_iter().filter(|c| c != "status").collect();

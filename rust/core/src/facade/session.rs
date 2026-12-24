@@ -459,6 +459,9 @@ impl Session {
                 let Attempt { to, creds, otp, .. } = self.attempt.take()?;
                 self.end = None;
                 // Os eventos da tentativa nova são do mesmo Profile: o fim que o canal perdeu não os esconde.
+                // shortcut: os estados não dizem de que login são; com o canal atrasado além deste Connect, os do
+                // anterior passam por deste e um Disconnect no meio não sai. Resolver pede um id de Sessão no
+                // protocolo do Helper.
                 self.leftover.take_if(|id| *id == to.id);
                 let id = self.request(to.id.clone(), RequestKind::Connect { accepted: false });
                 self.own = Some(OwnLogin { profile_id: to.id.clone(), request: id, opened: None, gateway: (to.host.clone(), to.port) });
