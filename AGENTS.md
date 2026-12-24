@@ -1,6 +1,6 @@
 # VPN Connect
 
-Cliente macOS, com o port para Windows em andamento, para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (uma casca SwiftUI sobre o Rust) e a CLI `vpnconnect` são clientes iguais do Helper, o daemon root que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. A CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI.
+Cliente para macOS e Windows de VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (uma casca nativa sobre o Rust: SwiftUI no macOS, WinUI 3 no Windows) e a CLI `vpnconnect` são clientes iguais do Helper, o processo privilegiado (daemon root no macOS, serviço no Windows) que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. No macOS a CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI. No Windows ela é um executável próprio, `vpnconnect.exe`, ao lado do da janela.
 
 ## Estrutura
 
@@ -11,12 +11,12 @@ Cliente macOS, com o port para Windows em andamento, para VPNs FortiGate SSL-VPN
 
 ## Portabilidade
 
-Hoje só o macOS é entregue. O port para o Windows ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)) está em andamento: o workspace compila e passa nos testes nele, mas num PC com regras de DNS de política de grupo o split DNS não é aplicado: a Sessão sobe sem o DNS da VPN, com um aviso no log. O Linux vem depois. O código novo mantém esse caminho aberto:
+O macOS e o Windows ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)) saem na mesma release, o Windows a partir da primeira que levar os MSIs. Num PC com regras de DNS de política de grupo o split DNS não é aplicado: a Sessão sobe sem o DNS da VPN, com um aviso no log. O Linux vem depois. O código novo mantém esse caminho aberto:
 
 - **O comum não conhece o sistema.** Engines, protocolo do Helper, Profiles, estado da GUI, validação e textos usam só Rust portável. Caminho, comando ou API de um sistema fica atrás de uma interface.
 - **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`rust/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes. O canal do Helper, o cofre de senhas, os diretórios, os sinais, a entrada do processo do Helper, o navegador, a skill, a saída da CLI no console, o DNS, a observação da rede, o instalador e as expressões da GUI e da CLI que citam o sistema (`wording`) seguem o mesmo par: a interface em `x.rs`, o macOS em `x/system.rs` e o Windows em `x/windows.rs`. Quem escolhe é uma linha só em `x.rs`, `#[cfg_attr(windows, path = "x/windows.rs")] mod system;`; o resto do código não leva `cfg` de sistema.
-- **Cada sistema terá a sua casca nativa** sobre o mesmo Rust. O contrato da ponte (snapshot e ações) fala do domínio; tipo ou conceito de SwiftUI e AppKit fica na casca.
-- **Mudou a interface, mudam os dois sistemas**, no mesmo PR: o CI roda os testes no macOS e no Windows. O que o port ainda não faz falha com um erro claro, sem fingir que deu certo.
+- **Cada sistema tem a sua casca nativa** sobre o mesmo Rust. O contrato da ponte (snapshot e ações) fala do domínio; tipo ou conceito de SwiftUI e AppKit fica na casca.
+- **Mudou a interface, mudam os dois sistemas**, no mesmo PR: o CI roda os testes no macOS e no Windows. O que um sistema não faz falha com um erro claro, sem fingir que deu certo.
 - **O Linux entra com o port dele**, junto de quem o compile e teste. Até lá, basta a separação: nada de `cfg` ou implementação vazia para ele.
 
 ## Padrão da casca SwiftUI
@@ -75,8 +75,9 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 - App do Windows: `windows/build.sh debug` monta em contêiner Linux a pasta `windows/.build/app/debug/<arquitetura>`, com o `VPN Connect.exe` e tudo o que ele pede, a CLI, o Helper e a `wintun.dll`. O `release` monta também o MSI, ao lado da pasta, com o `wixl` do msitools. O segundo argumento é a arquitetura, como no do macOS; as duas saem do mesmo contêiner. Pede um docker com uns 6 GB de memória. O SDK do Windows, os crates e o NuGet ficam em `~/.cache/vpnconnect-windows`.
 - A versão do `uniffi-bindgen-cs`, no `windows/container/Dockerfile`, acompanha a do UniFFI no `rust/core/Cargo.toml`: as duas mudam juntas.
 - Para abrir o app com Profiles fictícios, crie-os com a CLI do bundle de debug e rode o `Contents/MacOS/vpnconnect` dele com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ele abre os seus Profiles. No Windows, a mesma variável vale para o `VPN Connect.exe` de debug, aberto na VM.
-- O `build.sh` assina o Helper antes de compilar o `core` e lhe passa o SHA-256 dele em `VPNCONNECT_HELPER_SHA256`; o instalador só aceita esse Helper ([ADR 0002](docs/adr/0002-own-engine-replaces-openfortivpn.md)). Um executável feito só pelo cargo não tem o hash e não instala o Helper.
+- O `macos/build.sh` assina o Helper antes de compilar o `core` e lhe passa o SHA-256 dele em `VPNCONNECT_HELPER_SHA256`; o instalador só aceita esse Helper ([ADR 0002](docs/adr/0002-own-engine-replaces-openfortivpn.md)). Um executável feito só pelo cargo não tem o hash e não instala o Helper.
 - A versão do app, do Helper e da CLI sai do `rust/Cargo.toml`. A tag da release é `v` mais ela, e o workflow recusa outra.
+- A release (`.github/workflows/release.yml`) leva os DMGs, os `.app.tar.gz` e os MSIs, e só sai com os builds dos dois sistemas prontos. Para ensaiá-la sem publicar nada: `gh workflow run release.yml --ref <branch> -f dry_run=true`, que deixa os arquivos como artefatos da execução.
 - Ícone: o `macos/AppIcon.icon` é um documento do Icon Composer. O fundo fica no `icon.json` e o escudo em `Assets/`, cada um na versão clara e na escura; o sistema troca entre elas e tira delas o ícone transparente e o tingido. Compilar o ícone é o único passo que pede o Xcode (26 ou mais novo). Por isso o resultado é versionado e o `build.sh` só o copia. Depois de mudar o ícone, compile-o a partir da raiz:
 
   ```sh
@@ -113,7 +114,7 @@ Teste que derruba a rede ou sobe uma VPN no Windows roda só dentro da VM `vpnco
 
 ## Contribuição
 
-- Trabalhe numa branch e abra um PR para a `main`. O CI roda `cargo test --workspace` no macOS e no Windows e compila a casca; tudo precisa passar.
+- Trabalhe numa branch e abra um PR para a `main`. O CI roda `cargo test --workspace` no macOS e no Windows e monta os dois apps; tudo precisa passar.
 - Um PR trata de um assunto só. Comportamento novo ou corrigido leva teste.
 - Commit: prefixo Conventional Commits e título em PT-BR no presente, com até 72 caracteres (`feat: Adiciona login por senha com OTP no Check Point`). No corpo, um item `-` por mudança.
 - Decisão que muda a arquitetura entra como ADR em `docs/adr/`, no mesmo PR.
