@@ -35,6 +35,11 @@ static class Styles
               <SolidColorBrush x:Key="ChartDownBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
               <SolidColorBrush x:Key="ChartGridBrush" Color="{ThemeResource SystemColorGrayTextColor}"/>
               <SolidColorBrush x:Key="ChartAreaBrush" Color="Transparent"/>
+              <!-- A linha selecionada da lista travada: o texto dela segue na cor de cima do realce, e no fundo do
+                   WinUI sumiria. -->
+              <SolidColorBrush x:Key="ListViewItemBackgroundSelectedDisabled" Color="{ThemeResource SystemColorHighlightColor}"/>
+              <!-- A contagem de linhas na barra do Log: a do WinUI é a cor de cima do realce, sobre o fundo da janela. -->
+              <SolidColorBrush x:Key="TitleBarSubtitleForegroundBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
             </ResourceDictionary>
           </ResourceDictionary.ThemeDictionaries>
           <Style x:Key="PanelStyle" TargetType="Border">
@@ -81,8 +86,6 @@ static class Styles
           <Style x:Key="ToneIconStyle" TargetType="FontIcon">
             <Setter Property="Foreground" Value="{ThemeResource OnToneBrush}"/>
             <Setter Property="FontSize" Value="20"/>
-            <!-- Sem a tarja que o contraste alto põe atrás do texto: esta cor já contrasta com o fundo. -->
-            <Setter Property="HighContrastAdjustment" Value="None"/>
           </Style>
           <Style x:Key="CardStyle" TargetType="Border">
             <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
@@ -123,7 +126,7 @@ static class Styles
             <Setter Property="StrokeLineJoin" Value="Round"/>
           </Style>
           <Style x:Key="ToolbarButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
-            <Setter Property="Height" Value="32"/>
+            <Setter Property="MinHeight" Value="32"/>
             <Setter Property="Padding" Value="10,0"/>
           </Style>
           <!-- A página aberta no rodapé da lista. A marca usa a cor de destaque que aparece também no contraste alto. -->

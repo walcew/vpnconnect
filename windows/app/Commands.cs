@@ -42,6 +42,7 @@ sealed partial class CommandButton : Button
         shown = button;
         Content = glyph is null ? button.Label : Commands.IconAndText(glyph, button.Label, spacing);
         AutomationProperties.SetName(this, button.Label);
+        Shortcut.Describe(this, button.Label, Shortcut.Of(button.Command));
         if (glyph is null)
             Style = Styles.Get(button.Prominent ? "AccentButtonStyle" : "DefaultButtonStyle");
         IsEnabled = button.Enabled;

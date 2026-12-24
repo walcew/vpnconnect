@@ -67,6 +67,9 @@ sealed partial class PanelHeaderView : Grid
         error.Text = header.Error ?? "";
         error.Visibility = header.Error is null ? Visibility.Collapsed : Visibility.Visible;
         // O principal é o último: contando do fim, ele segue sendo o mesmo botão e não perde o foco.
+        // O foco de um que sai, como o Open Browser Again no fim do login, passa para ele.
+        if (buttons.Children.SkipLast(Math.Max(header.Buttons.Length, 1)).Any(button => button.FocusState != FocusState.Unfocused))
+            buttons.Children[^1].Focus(FocusState.Programmatic);
         // Enquanto desconecta não há botão: o que tem o foco espera ali, desabilitado, pelo Connect.
         var waiting = header.Buttons.Length == 0 && buttons.Children.LastOrDefault() is { FocusState: not FocusState.Unfocused };
         while (buttons.Children.Count > (waiting ? 1 : header.Buttons.Length))

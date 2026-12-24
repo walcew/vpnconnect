@@ -23,6 +23,8 @@ static partial class WindowFrame
         var titleBar = new TitleBar
         {
             Title = title,
+            // Uma parada do Tab que não faz nada: as da janela são o Alt+Espaço e o F6 do sistema.
+            IsTabStop = false,
             IconSource = new ImageIconSource { ImageSource = new BitmapImage(new Uri(icon)) },
         };
         window.ExtendsContentIntoTitleBar = true;

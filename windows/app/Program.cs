@@ -41,6 +41,9 @@ sealed partial class App : Application, IXamlMetadataProvider
     {
         Resources.MergedDictionaries.Add(new XamlControlsResources());
         Resources.MergedDictionaries.Add(Styles.Load());
+        // Sem a tarja que o contraste alto põe atrás de cada texto e que corta o realce das linhas e dos botões: todas
+        // as cores daqui já são as do tema.
+        HighContrastAdjustment = ApplicationHighContrastAdjustment.None;
         window = new MainWindow();
         window.Activate();
     }

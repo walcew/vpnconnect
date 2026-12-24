@@ -9,20 +9,21 @@ sealed partial class NoticeBar : Grid
 {
     readonly CommandButton button;
     // Dentro, e não herdada: o estilo do InfoBar não se aplica a uma classe que herda dele.
-    readonly InfoBar bar = new() { Severity = InfoBarSeverity.Warning, IsClosable = false };
+    readonly InfoBar bar = new() { IsClosable = false };
 
     public NoticeBar(Action<Command> perform)
     {
-        button = new CommandButton(perform);
+        button = new CommandButton(perform) { KeepsFocus = true };
         bar.ActionButton = button;
         Children.Add(bar);
         Visibility = Visibility.Collapsed;
     }
 
-    public void Render(Notice? notice)
+    public void Render(Notice? notice, Tone tone)
     {
         if (notice is not null)
         {
+            bar.Severity = tone == Tone.Failed ? InfoBarSeverity.Error : InfoBarSeverity.Warning;
             bar.Title = notice.Title;
             bar.Message = notice.Text;
             button.Render(notice.Button);

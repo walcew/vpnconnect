@@ -66,6 +66,7 @@ sealed partial class MainWindow : Window
         logins = new LoginDialogs(slot, facade);
         confirmations = new Confirmations(slot, facade);
         SetUpSettings(slot);
+        SetUpShortcuts(slot);
         tray = new TrayIcon(Open, facade.Reload, Quit, EndSession, Perform, () =>
         {
             Open();
@@ -158,6 +159,7 @@ sealed partial class MainWindow : Window
 
     void Render(Snapshot snapshot)
     {
+        commands = snapshot.Commands;
         sidebar.Render(snapshot);
         panel.Render(snapshot);
         RenderEditor(snapshot.Editor);
@@ -172,7 +174,7 @@ sealed partial class MainWindow : Window
         if (shown?.Id != editor?.Id)
         {
             var closed = editor;
-            editor = shown is null ? null : new EditorPage(shown, facade, Perform);
+            editor = shown is null ? null : new EditorPage(shown, facade);
             if (editor is not null)
                 CloseSettings();
             panel.Visibility = editor is null ? Visibility.Visible : Visibility.Collapsed;

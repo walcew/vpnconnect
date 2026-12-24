@@ -2,10 +2,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using uniffi.vpnconnect_core;
-using Windows.System;
 
 namespace VPNConnect;
 
@@ -55,16 +53,6 @@ sealed partial class SettingsPage : Grid
         SetRow(scroller, 1);
         Children.Add(title);
         Children.Add(scroller);
-
-        // O atalho do painel não vale com ele escondido.
-        KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
-        var showLog = new KeyboardAccelerator { Key = VirtualKey.L, Modifiers = VirtualKeyModifiers.Control };
-        showLog.Invoked += (_, e) =>
-        {
-            e.Handled = true;
-            perform(new Command.ShowLog());
-        };
-        KeyboardAccelerators.Add(showLog);
     }
 
     public void Render(SettingsPanel settings)

@@ -58,6 +58,8 @@ sealed partial class HelperCard : StackPanel
         hint.Visibility = helper.Hint is null ? Visibility.Collapsed : Visibility.Visible;
         progress.Text = helper.Progress ?? "";
         ring.IsActive = helper.Progress is not null;
+        // Sem as animações do Windows, o anel giraria assim mesmo: fica o texto.
+        ring.Visibility = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled ? Visibility.Visible : Visibility.Collapsed;
         working.Visibility = ring.IsActive ? Visibility.Visible : Visibility.Collapsed;
         error.Render(helper.Error);
         // Cada botão fica no lugar e, desabilitado, segue com o foco.
