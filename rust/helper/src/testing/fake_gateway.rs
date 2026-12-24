@@ -24,7 +24,9 @@ pub const COOKIE: &str = "fake-svpn-cookie";
 /// IP que o IPCP atribui; o `assigned-addr` do XML é outro de propósito.
 pub const ASSIGNED_IP: Ipv4Addr = Ipv4Addr::new(10, 212, 134, 7);
 pub const PEER_IP: Ipv4Addr = Ipv4Addr::new(169, 254, 2, 1);
-pub const XML_DNS: [Ipv4Addr; 2] = [Ipv4Addr::new(10, 1, 0, 53), Ipv4Addr::new(10, 1, 0, 54)];
+/// Endereços de documentação: um privado pode cair na rede da própria máquina, e no full tunnel do Windows a pergunta
+/// sairia por ela, e não pelo túnel.
+pub const XML_DNS: [Ipv4Addr; 2] = [Ipv4Addr::new(198, 51, 100, 53), Ipv4Addr::new(198, 51, 100, 54)];
 pub const IPCP_DNS: Ipv4Addr = Ipv4Addr::new(10, 9, 9, 9);
 pub const DNS_SUFFIXES: [&str; 2] = ["corp.example", "lab.example"];
 pub const SPLIT_ROUTES: [(&str, &str); 2] = [("10.1.0.0", "255.255.0.0"), ("192.168.50.0", "255.255.255.0")];
