@@ -1,4 +1,4 @@
-//! Camada de SO no Windows. O túnel ainda não existe: toda tentativa de subir um falha antes de mexer na rede.
+//! Camada de SO real no Windows: adaptador do Wintun, e endereço, MTU e rotas pela IP Helper API.
 
 use std::fs::{self, File};
 use std::io;
@@ -6,8 +6,19 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::{Arc, Mutex};
 
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_DIRECTORY, ERROR_INVALID_OWNER, ERROR_SUCCESS, HANDLE};
+use tokio::runtime::Handle;
+use tokio::task::{block_in_place, JoinHandle};
+use windows_sys::core::{w, GUID, PCWSTR};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_DIRECTORY, ERROR_INVALID_OWNER, ERROR_OBJECT_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    CreateIpForwardEntry2, CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, FreeMibTable, GetIpForwardTable2, GetIpInterfaceEntry,
+    InitializeIpForwardEntry, InitializeUnicastIpAddressEntry, SetIpInterfaceEntry, IP_ADDRESS_PREFIX, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW,
+    MIB_UNICASTIPADDRESS_ROW,
+};
+use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+use windows_sys::Win32::Networking::WinSock::{IpDadStatePreferred, AF_INET, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_INET};
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     EqualSid, GetTokenInformation, SetFileSecurityW, TokenOwner, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
@@ -15,45 +26,300 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 
-use super::{Os, Packets, Route};
+use super::{ipv4, Os, Packets, Route};
 use crate::server::system::Private;
+use wintun::Adapter;
 
-const UNSUPPORTED: &str = "The VPN tunnel is not supported on Windows yet";
+mod wintun;
+#[cfg(test)]
+mod real_network;
+
+const ADAPTER_NAME: PCWSTR = w!("VPN Connect");
+const ADAPTER_GUID: GUID = GUID::from_u128(0x6c2e93ff_7973_4e18_9c5a_196cea0581d2);
+
+/// Túnel ativo: o adaptador e a task que o liga ao canal de pacotes.
+struct Tunnel {
+    adapter: Arc<Adapter>,
+    bridge: JoinHandle<()>,
+}
 
 #[derive(Default)]
-pub struct SystemOs;
+pub struct SystemOs {
+    tunnel: Mutex<Option<Tunnel>>,
+    /// O /32 do gateway que este processo criou, para o `move_gateway_route` tirá-lo depois do novo.
+    gateway_route: Mutex<Option<MIB_IPFORWARD_ROW2>>,
+}
 
+impl SystemOs {
+    /// O LUID do adaptador do túnel, se ele está de pé.
+    fn tunnel_luid(&self) -> Option<u64> {
+        self.tunnel.lock().unwrap().as_ref().map(|t| t.adapter.luid())
+    }
+}
+
+// Criar e remover o adaptador leva de décimos a alguns segundos e roda em `block_in_place`, para não prender
+// a worker thread do runtime. As chamadas da IP Helper API voltam na hora.
 impl Os for SystemOs {
-    fn up(&self, _ip: Ipv4Addr, _peer: Ipv4Addr, _mtu: u16, _packets: Packets) -> Result<(), String> {
-        Err(UNSUPPORTED.into())
+    // O túnel é uma interface sem vizinhos, e as rotas saem por ela sem next-hop: o `peer` não é usado.
+    fn up(&self, ip: Ipv4Addr, _peer: Ipv4Addr, mtu: u16, packets: Packets) -> Result<(), String> {
+        // Em erro o adaptador some no `Drop`.
+        let adapter = block_in_place(|| {
+            let adapter = Adapter::create(ADAPTER_NAME, ADAPTER_NAME, &ADAPTER_GUID)?;
+            configure(adapter.luid(), ip, mtu).map(|()| Arc::new(adapter))
+        })?;
+        let bridge = tokio::spawn(bridge_packets(adapter.clone(), packets));
+        *self.tunnel.lock().unwrap() = Some(Tunnel { adapter, bridge });
+        log::info!("tunnel adapter created");
+        Ok(())
     }
 
-    fn add_route(&self, _route: Route) -> Result<(), String> {
-        Err(UNSUPPORTED.into())
+    fn add_route(&self, route: Route) -> Result<(), String> {
+        let luid = self.tunnel_luid().ok_or("add_route: tunnel interface is not up")?;
+        match create_route(&route_row(luid, route, Ipv4Addr::UNSPECIFIED)?) {
+            // Só este adaptador é nosso: a rota já é a que se quer, repetida pelo gateway ou posta pelo
+            // Windows com o endereço (o /32 dele, multicast e broadcast).
+            Err(e) if is(&e, ERROR_OBJECT_ALREADY_EXISTS) => Ok(()),
+            r => r.map_err(|e| format!("route {} not added: {}", route, e)),
+        }
     }
 
-    fn add_gateway_route(&self, _gateway: IpAddr) -> Result<IpAddr, String> {
-        Err(UNSUPPORTED.into())
+    fn add_gateway_route(&self, gateway: IpAddr) -> Result<IpAddr, String> {
+        let gateway = ipv4(gateway)?;
+        let (luid, via) = default_route(self.tunnel_luid())?;
+        let row = route_row(luid, host(gateway), via)?;
+        create_route(&row).map_err(|e| {
+            // Resíduo de uma sessão anterior é limpo pela recuperação de crash, não aqui: o /32 pode ser de
+            // outro software.
+            if is(&e, ERROR_OBJECT_ALREADY_EXISTS) {
+                format!("a host route to the VPN gateway {} already exists: {}", gateway, e)
+            } else {
+                format!("host route to the VPN gateway {} not added: {}", gateway, e)
+            }
+        })?;
+        *self.gateway_route.lock().unwrap() = Some(row);
+        Ok(IpAddr::V4(via))
     }
 
-    fn move_gateway_route(&self, _gateway: IpAddr) -> Result<IpAddr, String> {
-        Err(UNSUPPORTED.into())
+    fn move_gateway_route(&self, gateway: IpAddr) -> Result<IpAddr, String> {
+        let gateway = ipv4(gateway)?;
+        let (luid, via) = default_route(self.tunnel_luid())?;
+        let row = route_row(luid, host(gateway), via)?;
+        match create_route(&row) {
+            Err(e) if !is(&e, ERROR_OBJECT_ALREADY_EXISTS) => return Err(format!("host route to the VPN gateway {} not moved: {}", gateway, e)),
+            _ => {}
+        }
+        // O Windows aceita os dois /32 ao mesmo tempo: o antigo só sai com o novo no lugar.
+        if let Some(old) = self.gateway_route.lock().unwrap().replace(row) {
+            if (luid_of(&old), next_hop(&old)) != (luid, via) {
+                // Falha também quando a interface antiga caiu e já levou a rota.
+                if let Err(e) = delete_route(&old) {
+                    log::warn!("previous host route to {} not removed: {}", gateway, e);
+                }
+            }
+        }
+        Ok(IpAddr::V4(via))
     }
 
+    // shortcut: o DNS da VPN ainda não é aplicado no Windows, e a Sessão sobe só com as rotas; evoluir no #130.
     fn set_dns(&self, _servers: &[Ipv4Addr], _suffixes: &[String], _global: bool) -> Result<(), String> {
-        Err(UNSUPPORTED.into())
+        Err("the VPN's DNS is not supported on Windows yet".into())
     }
 
     fn remove_dns(&self) {}
 
-    fn remove_gateway_route(&self, _gateway: IpAddr, _via: IpAddr) {}
+    fn remove_gateway_route(&self, gateway: IpAddr, via: IpAddr) {
+        let (Ok(gateway), Ok(via)) = (ipv4(gateway), ipv4(via)) else { return };
+        self.gateway_route.lock().unwrap().take();
+        let ours = match routes() {
+            Ok(all) => all.into_iter().filter(|r| is_route(r, host(gateway)) && next_hop(r) == via).collect::<Vec<_>>(),
+            Err(e) => return log::warn!("{}", e),
+        };
+        if ours.is_empty() {
+            log::warn!("host route to {} via {} is gone or changed owner, left in place", gateway, via);
+        }
+        for row in &ours {
+            if let Err(e) = delete_route(row) {
+                log::warn!("host route to {} via {} not removed: {}", gateway, via, e);
+            }
+        }
+    }
 
-    fn down(&self) {}
+    fn down(&self) {
+        if let Some(Tunnel { adapter, bridge }) = self.tunnel.lock().unwrap().take() {
+            bridge.abort();
+            block_in_place(|| {
+                // Com a task encerrada, este é o último dono do adaptador: ele some antes de o `down` voltar.
+                let _ = Handle::current().block_on(bridge);
+                drop(adapter);
+            });
+            log::info!("tunnel adapter removed");
+        }
+    }
 
     fn state_file(&self) -> PathBuf {
         let data = std::env::var_os("ProgramData").map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
         data.join("VPN Connect").join("session-state.json")
     }
+}
+
+/// Liga o adaptador ao canal de pacotes até um dos lados fechar.
+async fn bridge_packets(adapter: Arc<Adapter>, Packets { tx, mut rx }: Packets) {
+    let from_system = async {
+        loop {
+            match adapter.receive() {
+                // O Windows manda também IPv6, que não vai para o túnel.
+                Ok(Some(packet)) if packet.first().is_some_and(|b| b >> 4 == 4) => {
+                    if tx.send(packet).await.is_err() {
+                        return;
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => adapter.readable().await,
+                Err(e) => return log::warn!("tunnel adapter read: {}", e),
+            }
+        }
+    };
+    let to_system = async {
+        while let Some(packet) = rx.recv().await {
+            if let Err(e) = adapter.send(&packet) {
+                return log::warn!("tunnel adapter write: {}", e);
+            }
+        }
+    };
+    tokio::select! {
+        _ = from_system => {}
+        _ = to_system => {}
+    }
+}
+
+/// Põe o endereço e o MTU no adaptador do túnel.
+fn configure(luid: u64, ip: Ipv4Addr, mtu: u16) -> Result<(), String> {
+    let mut interface = interface(luid).map_err(|e| format!("tunnel adapter settings not read: {}", e))?;
+    interface.NlMtu = mtu.into();
+    // A menor métrica: uma rede pela VPN ganha da rota igual de outra interface.
+    interface.UseAutomaticMetric = false;
+    interface.Metric = 0;
+    // Sem vizinhos, não há endereço repetido a procurar, e o endereço vale na hora.
+    interface.DadTransmits = 0;
+    // O IPv4 exige zero ao gravar.
+    interface.SitePrefixLength = 0;
+    let mut address = MIB_UNICASTIPADDRESS_ROW::default();
+    // SAFETY: linhas inicializadas, válidas durante as chamadas.
+    unsafe {
+        check(SetIpInterfaceEntry(&mut interface)).map_err(|e| format!("tunnel adapter MTU {} not set: {}", mtu, e))?;
+        InitializeUnicastIpAddressEntry(&mut address);
+        address.InterfaceLuid.Value = luid;
+        address.Address = sockaddr(ip);
+        address.OnLinkPrefixLength = 32;
+        address.DadState = IpDadStatePreferred;
+        check(CreateUnicastIpAddressEntry(&address)).map_err(|e| format!("tunnel address {} not set: {}", ip, e))
+    }
+}
+
+/// A interface e o next-hop da rota default em uso, sem contar o túnel.
+// shortcut: recusa quando a default não tem gateway IP (só de interface, ou saindo por outra VPN);
+// evoluir se aparecer caso real.
+fn default_route(tunnel: Option<u64>) -> Result<(u64, Ipv4Addr), String> {
+    let default = Route { addr: Ipv4Addr::UNSPECIFIED, mask: Ipv4Addr::UNSPECIFIED };
+    routes()?
+        .into_iter()
+        .filter(|r| is_route(r, default) && Some(luid_of(r)) != tunnel)
+        // A métrica que o Windows compara soma a da rota e a da interface.
+        .filter_map(|r| interface(luid_of(&r)).ok().filter(|i| i.Connected).map(|i| (r.Metric.saturating_add(i.Metric), r)))
+        .min_by_key(|(metric, _)| *metric)
+        .map(|(_, r)| (luid_of(&r), next_hop(&r)))
+        .filter(|(_, via)| !via.is_unspecified())
+        .ok_or_else(|| "no IPv4 default gateway to reach the VPN gateway".into())
+}
+
+/// A tabela de rotas IPv4.
+fn routes() -> Result<Vec<MIB_IPFORWARD_ROW2>, String> {
+    let mut table = ptr::null_mut();
+    // SAFETY: em sucesso `table` aponta para `NumEntries` linhas, copiadas antes de a memória ser devolvida.
+    unsafe {
+        check(GetIpForwardTable2(AF_INET, &mut table)).map_err(|e| format!("routing table not read: {}", e))?;
+        let rows = std::slice::from_raw_parts((&raw const (*table).Table).cast(), (*table).NumEntries as usize).to_vec();
+        FreeMibTable(table.cast());
+        Ok(rows)
+    }
+}
+
+/// As configurações IPv4 de uma interface.
+fn interface(luid: u64) -> io::Result<MIB_IPINTERFACE_ROW> {
+    let mut row = MIB_IPINTERFACE_ROW { Family: AF_INET, InterfaceLuid: NET_LUID_LH { Value: luid }, ..Default::default() };
+    // SAFETY: linha com a família e a interface preenchidas, como a chamada pede.
+    check(unsafe { GetIpInterfaceEntry(&mut row) }).map(|()| row)
+}
+
+/// A linha da rota pela interface `luid`; sem next-hop, `via` é 0.0.0.0.
+fn route_row(luid: u64, route: Route, via: Ipv4Addr) -> Result<MIB_IPFORWARD_ROW2, String> {
+    let prefix = prefix_len(route).ok_or_else(|| format!("route {} has an invalid netmask", route))?;
+    let mut row = MIB_IPFORWARD_ROW2::default();
+    // SAFETY: a chamada só preenche a linha com os valores padrão.
+    unsafe { InitializeIpForwardEntry(&mut row) };
+    row.InterfaceLuid.Value = luid;
+    // O Windows recusa bits de host no destino, e o gateway pode mandá-los.
+    let network = Ipv4Addr::from(u32::from(route.addr) & u32::from(route.mask));
+    row.DestinationPrefix = IP_ADDRESS_PREFIX { Prefix: sockaddr(network), PrefixLength: prefix };
+    row.NextHop = sockaddr(via);
+    row.Metric = 0;
+    Ok(row)
+}
+
+/// O tamanho do prefixo; None com máscara não contígua, que o Windows não aceita.
+fn prefix_len(route: Route) -> Option<u8> {
+    route.range().map(|_| u32::from(route.mask).leading_ones() as u8)
+}
+
+fn host(ip: Ipv4Addr) -> Route {
+    Route { addr: ip, mask: Ipv4Addr::BROADCAST }
+}
+
+fn is_route(row: &MIB_IPFORWARD_ROW2, route: Route) -> bool {
+    ip_of(&row.DestinationPrefix.Prefix) == route.addr && Some(row.DestinationPrefix.PrefixLength) == prefix_len(route)
+}
+
+fn next_hop(row: &MIB_IPFORWARD_ROW2) -> Ipv4Addr {
+    ip_of(&row.NextHop)
+}
+
+fn luid_of(row: &MIB_IPFORWARD_ROW2) -> u64 {
+    // SAFETY: toda combinação de bits do LUID é um u64 válido.
+    unsafe { row.InterfaceLuid.Value }
+}
+
+fn create_route(row: &MIB_IPFORWARD_ROW2) -> io::Result<()> {
+    // SAFETY: linha feita por `route_row`.
+    check(unsafe { CreateIpForwardEntry2(row) })
+}
+
+fn delete_route(row: &MIB_IPFORWARD_ROW2) -> io::Result<()> {
+    // SAFETY: linha feita por `route_row` ou lida da tabela.
+    check(unsafe { DeleteIpForwardEntry2(row) })
+}
+
+fn sockaddr(ip: Ipv4Addr) -> SOCKADDR_INET {
+    let sin_addr = IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from_ne_bytes(ip.octets()) } };
+    SOCKADDR_INET { Ipv4: SOCKADDR_IN { sin_family: AF_INET, sin_addr, ..Default::default() } }
+}
+
+/// O endereço de um SOCKADDR_INET de IPv4, a única família que este módulo pede ao sistema.
+fn ip_of(address: &SOCKADDR_INET) -> Ipv4Addr {
+    // SAFETY: toda combinação de bits do endereço é um u32 válido.
+    Ipv4Addr::from(unsafe { address.Ipv4.sin_addr.S_un.S_addr }.to_ne_bytes())
+}
+
+/// O código que a IP Helper API devolve, como erro.
+fn check(code: u32) -> io::Result<()> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(code as i32))
+    }
+}
+
+fn is(e: &io::Error, code: u32) -> bool {
+    e.raw_os_error() == Some(code as i32)
 }
 
 /// O pseudo-handle do `GetCurrentProcessToken`, que só existe no cabeçalho do Windows. Não se fecha.
@@ -112,29 +378,35 @@ pub fn private_file(path: &Path) -> io::Result<File> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use serde_json::json;
-
     use super::*;
     use crate::server::system::describe_acl;
-    use crate::session::Session;
-    use crate::testing::fake_gateway::{FakeGateway, GatewayOptions, PASSWORD};
-    use crate::testing::{allow_all, client, start_session};
 
-    #[tokio::test]
-    async fn connecting_ends_with_the_reason_after_the_login() {
-        let gw = FakeGateway::start(GatewayOptions::default()).await;
-        let (path, _session) = start_session(allow_all(), Session::new(Arc::new(SystemOs))).await;
-        let mut c = client(&path).await;
-        c.send(json!({"v": 2, "cmd": "connect", "profile": gw.profile(), "password": PASSWORD, "otp": null})).await;
-        let state = loop {
-            let frame = c.recv_skipping_logs().await;
-            if frame["state"] == "disconnected" {
-                break frame;
-            }
-        };
-        assert!(state["reason"].as_str().unwrap().contains(UNSUPPORTED), "{state}");
+    fn route(addr: &str, mask: &str) -> Route {
+        Route { addr: addr.parse().unwrap(), mask: mask.parse().unwrap() }
+    }
+
+    #[test]
+    fn route_rows_carry_the_network_the_interface_and_the_next_hop() {
+        let via = Ipv4Addr::new(192, 0, 2, 1);
+        let row = route_row(42, route("198.51.100.7", "255.255.255.0"), via).unwrap();
+        assert!(is_route(&row, route("198.51.100.0", "255.255.255.0")));
+        assert_eq!((luid_of(&row), next_hop(&row), row.Metric), (42, via, 0));
+        let half = route_row(42, route("128.0.0.0", "128.0.0.0"), Ipv4Addr::UNSPECIFIED).unwrap();
+        assert_eq!(half.DestinationPrefix.PrefixLength, 1);
+        assert!(is_route(&route_row(42, host(via), via).unwrap(), host(via)));
+    }
+
+    #[test]
+    fn route_with_a_netmask_that_is_not_a_prefix_is_refused() {
+        let err = route_row(42, route("198.51.100.0", "255.0.255.0"), Ipv4Addr::UNSPECIFIED).err().unwrap();
+        assert!(err.contains("invalid netmask"), "{err}");
+    }
+
+    #[test]
+    fn the_routing_table_is_read_without_administrator_rights() {
+        let loopback = route("127.0.0.0", "255.0.0.0");
+        let row = routes().unwrap().into_iter().find(|r| is_route(r, loopback)).expect("no loopback route");
+        assert!(interface(luid_of(&row)).unwrap().Connected);
     }
 
     fn temp_dir(name: &str) -> PathBuf {

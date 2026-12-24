@@ -107,8 +107,8 @@ pub struct Packets {
     pub rx: mpsc::Receiver<Vec<u8>>,
 }
 
-/// Operações de SO que a camada de rede usa. A implementação real (utun, `route`,
-/// scutil) é o `SystemOs`; os testes usam um fake que registra as chamadas.
+/// Operações de SO que a camada de rede usa. A implementação real é o `SystemOs` de cada
+/// sistema; os testes usam um fake que registra as chamadas.
 /// As remoções não falham: o teardown sempre tenta tudo.
 pub trait Os: Send + Sync {
     /// Cria a interface do túnel e assume o canal de pacotes. Rotas dela somem com ela.
@@ -132,6 +132,14 @@ pub trait Os: Send + Sync {
     fn state_file(&self) -> PathBuf;
 }
 
+// shortcut: só IPv4 (a rota do gateway e a default), evoluir quando houver gateway IPv6.
+fn ipv4(ip: IpAddr) -> Result<Ipv4Addr, String> {
+    match ip {
+        IpAddr::V4(ip) => Ok(ip),
+        IpAddr::V6(ip) => Err(format!("IPv6 VPN gateway not supported: {}", ip)),
+    }
+}
+
 /// Full tunnel em duas metades, para nunca trocar a rota default.
 const FULL_TUNNEL: [Route; 2] = [
     Route { addr: Ipv4Addr::new(0, 0, 0, 0), mask: Ipv4Addr::new(128, 0, 0, 0) },
@@ -139,7 +147,7 @@ const FULL_TUNNEL: [Route; 2] = [
 ];
 
 /// O que já entrou no SO, para o teardown desfazer só isso. O /32 e o DNS vão também para o
-/// arquivo de estado; a interface não, porque o utun some com o processo.
+/// arquivo de estado; a interface não, porque ela some com o processo.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Applied {
     gateway_route: Option<IpAddr>,

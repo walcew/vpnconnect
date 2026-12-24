@@ -86,6 +86,8 @@ pub struct GatewayOptions {
     pub mute_echo: bool,
     /// `auth-timeout` do XML, em segundos; None manda `AUTH_TIMEOUT`.
     pub auth_timeout: Option<u64>,
+    /// Endereço desta máquina em que ele escuta; None é 127.0.0.1.
+    pub host: Option<Ipv4Addr>,
 }
 
 struct Shared {
@@ -132,7 +134,7 @@ impl FakeGateway {
         let tls = TlsServer::new(CertOptions { ca_signed: options.ca_signed, wrong_name: options.wrong_name, mismatched_key: options.mismatched_key });
         let digest = tls.digest.clone();
         let acceptor = tls.acceptor.clone();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind((options.host.unwrap_or(Ipv4Addr::LOCALHOST), 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let sso_port = free_login_port();
 
@@ -182,7 +184,7 @@ impl FakeGateway {
     pub fn profile(&self) -> Value {
         json!({
             "id": PROFILE_ID,
-            "host": "127.0.0.1",
+            "host": self.shared.options.host.unwrap_or(Ipv4Addr::LOCALHOST),
             "port": self.port,
             "auth": "password",
             "username": USERNAME,
