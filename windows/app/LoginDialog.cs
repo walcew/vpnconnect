@@ -18,7 +18,8 @@ sealed class LoginDialogs(DialogSlot slot, Facade facade)
     {
         if (snapshot.Request is { } request)
         {
-            if (shown is not null && (request.Id == last || shown.Checking))
+            // O novo código ocupa o diálogo do recusado; um certificado pede outro diálogo.
+            if (shown is not null && (request.Id == last || shown.Checking && request.Input is LoginInput.Code))
                 shown.Render(request);
             else if (request.Id != last)
                 Show(request);
@@ -76,13 +77,11 @@ sealed class LoginDialog
         AutomationProperties.SetLiveSetting(note, AutomationLiveSetting.Assertive);
         // Com a margem do ContentDialog, os 448 do desenho.
         var content = new StackPanel { Width = 398, Spacing = 16, Children = { message } };
-        View = new ContentDialog { Title = request.Title, Content = content, PrimaryButtonText = request.Confirm, CloseButtonText = request.Cancel };
+        View = new ContentDialog { Title = request.Title, Content = content, CloseButtonText = request.Cancel };
         View.CloseButtonClick += (_, _) => facade.CancelRequest(this.request.Id);
         switch (request.Input)
         {
-            case LoginInput.Code input:
-                code.Header = input.Label;
-                code.PlaceholderText = input.Placeholder;
+            case LoginInput.Code:
                 code.TextChanged += (_, _) => RenderCode();
                 content.Children.Add(new StackPanel { Spacing = 6, Children = { code, note } });
                 View.DefaultButton = ContentDialogButton.Primary;
@@ -121,6 +120,7 @@ sealed class LoginDialog
     {
         this.request = request;
         View.Title = request.Title;
+        View.PrimaryButtonText = request.Confirm;
         Tell(message, request.Message);
         if (Checking)
         {
@@ -129,14 +129,21 @@ sealed class LoginDialog
             code.Text = "";
             code.Focus(FocusState.Programmatic);
         }
-        if (request.Input is LoginInput.Code)
+        if (request.Input is LoginInput.Code input)
+        {
+            code.Header = input.Label;
+            code.PlaceholderText = input.Placeholder;
             RenderCode();
+        }
     }
 
     public void Check(string text)
     {
+        // Um controle desabilitado passa o foco ao Cancel, e um segundo Enter desistiria do login: o foco sai do
+        // Continue antes, e o campo só fica para leitura.
+        if (!Checking)
+            code.Focus(FocusState.Programmatic);
         Checking = true;
-        // Desabilitado, o campo passaria o foco ao Cancel, e um segundo Enter desistiria do login.
         code.IsReadOnly = true;
         View.IsPrimaryButtonEnabled = false;
         ShowNote(text, "SecondaryCaptionStyle");
