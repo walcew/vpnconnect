@@ -93,10 +93,10 @@ impl FakeOs {
         os
     }
 
-    /// Fake cujo `set_dns` falha com erro depois de registrar a chamada.
-    pub fn failing_set_dns() -> Self {
+    /// Fake cujo `set_dns` falha (erro ou pânico) depois de registrar a chamada.
+    pub fn failing_set_dns(failure: Failure) -> Self {
         let mut os = Self::default();
-        os.set_dns = Failure::Error;
+        os.set_dns = failure;
         os
     }
 
@@ -160,8 +160,9 @@ impl Os for FakeOs {
     fn set_dns(&self, servers: &[Ipv4Addr], suffixes: &[String], global: bool) -> Result<(), String> {
         self.record(OsCall::SetDns { servers: servers.to_vec(), suffixes: suffixes.to_vec(), global });
         match self.set_dns {
+            Failure::None => Ok(()),
             Failure::Error => Err("fake set_dns failure".into()),
-            _ => Ok(()),
+            Failure::Panic => panic!("fake set_dns panic"),
         }
     }
     fn remove_dns(&self) {

@@ -437,12 +437,32 @@ impl Drop for PolicyRules {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "changes the network of the machine; needs an administrator and wintun.dll"]
-async fn dns_rules_of_a_group_policy_leave_the_session_without_the_vpn_dns() {
+async fn dns_domains_are_refused_with_the_dns_rules_of_a_group_policy() {
     let _machine = Machine::take().await;
     let _policy = PolicyRules::create();
     let refused = SystemOs::default().set_dns(&fake_gateway::XML_DNS, &["corp.example".into()], false);
     assert!(refused.unwrap_err().contains("managed by group policy"));
     assert_clean();
+}
+
+// Sem a regra de todos os nomes, os servidores do adaptador já bastam para o full tunnel.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "changes the network of the machine; needs an administrator and wintun.dll"]
+async fn full_tunnel_uses_the_vpn_dns_with_the_dns_rules_of_a_group_policy() {
+    let _machine = Machine::take().await;
+    let _policy = PolicyRules::create();
+    let gw = FakeGateway::start(GatewayOptions { host: Some(GATEWAY), full_tunnel: true, ..Default::default() }).await;
+    let (mut c, _session) = system_session().await;
+    let log = connect(&mut c, gw.profile(), PASSWORD, &[]).await;
+    let (rules, adapter) = (dns::our_rules(), adapter_dns());
+    let (found, asked) = with_vpn_dns!(&gw, async { [resolve(VPN_NAME).await, resolve("host").await, resolve(OUTSIDE_NAME).await] });
+    disconnect(&mut c).await;
+    assert_clean();
+    assert!(!log.iter().any(|l| l.contains("DNS setup failed")), "{log:?}");
+    assert_eq!(found, [(); 3].map(|()| vec![IpAddr::V4(VPN_ANSWER)]), "the VPN was asked for {asked:?}");
+    assert_eq!(rules, [] as [String; 0]);
+    assert_eq!(adapter, ("10.1.0.53,10.1.0.54".into(), "corp.example,lab.example".into()));
+    assert_normal_dns().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
