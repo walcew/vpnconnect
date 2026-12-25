@@ -63,7 +63,7 @@ You need **Windows 11, on x64 or ARM64**. Download the installer for your PC:
 - **x64 (Intel and AMD):** `VPN.Connect_x.x.x_x64.msi`
 - **ARM64 (Snapdragon):** `VPN.Connect_x.x.x_aarch64.msi`
 
-The port is new, so know what was tested. The ARM64 build is run in a Windows 11 virtual machine. The x64 build passes the tests on CI, but its window has not been opened on a PC. Both engines are tested against fake gateways. From Windows, only the Fortinet engine with a password has been used with a real one; Check Point and the browser sign-in have not yet. Windows 10 is not blocked, but it is neither tested nor supported.
+The port is new. The automated tests run on both architectures, with both engines against fake gateways, and the app has also been tried by hand on Windows, with a real gateway too. Not every gateway and sign-in method has been covered, so please [report what you find](https://github.com/walcew/vpnconnect/issues), without gateway addresses or credentials. Windows 10 is not blocked, but it is neither tested nor supported.
 
 ### The unknown publisher warning
 
