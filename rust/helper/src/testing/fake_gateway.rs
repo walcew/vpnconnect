@@ -39,8 +39,8 @@ pub const SAML_ID: &str = "Zx9-q_7Lm.42";
 /// Cookie de sessão que o `auth_id` entrega no modo `saml_cookie_on_logincheck`, no lugar do `SVPNCOOKIE`.
 const SAML_SESSION: &str = "FGTSAMLSESSION=pending-saml-session";
 /// Valores do desafio de token; `magic` leva `=` e `&` para provar o parse e o encoding.
-const CHALLENGE: [(&str, &str); 6] =
-    [("reqid", "4242"), ("polid", "pol-1"), ("grp", "vpn users"), ("portal", "full-access"), ("magic", "m4g=1&c"), ("peer", "10.0.0.1")];
+/// Sem `peer`, como o gateway real.
+const CHALLENGE: [(&str, &str); 5] = [("reqid", "4242"), ("polid", "pol-1"), ("grp", "vpn users"), ("portal", "full-access"), ("magic", "m4g=1&c")];
 
 /// Resposta do gateway ao pedido de push.
 #[derive(Clone, Copy)]
@@ -314,14 +314,19 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
             if ok { granted } else { denied }
         } else if field("reqid").is_some() {
             // Segundo passo: o cliente devolve o desafio inteiro, mais o código ou o pedido de push.
+            // No formulário do openfortivpn: `peer` vazio, sem `ajax` nem `just_logged_in`, e `magic` e `code2` só com o
+            // código.
+            let otp = field("code").is_some();
             let echoed = field("username") == Some(USERNAME)
-                && CHALLENGE.iter().all(|(k, v)| field(k) == Some(*v))
-                && field("just_logged_in") == Some("1")
-                && field("ajax") == Some("1")
+                && CHALLENGE.iter().all(|(k, v)| field(k) == Some(*v).filter(|_| otp || *k != "magic"))
+                && field("peer") == Some("")
+                && field("code2") == Some("").filter(|_| otp)
+                && field("just_logged_in").is_none()
+                && field("ajax").is_none()
                 && field("credential").is_none();
             let approved = if field("code").is_some() {
                 require_otp && field("code") == Some(OTP)
-            } else if field("ftm_push") == Some("1") {
+            } else if field("ftmpush") == Some("1") {
                 if matches!(push, Some(Push::Silent)) {
                     let _ = stream.read(&mut [0u8; 1]).await; // segura a conexão até o cliente desistir
                     return;

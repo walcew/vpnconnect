@@ -28,8 +28,8 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
 pub const ECHO_INTERVAL: Duration = Duration::from_secs(10);
 /// Alguns gateways (o do CNJ) fecham a conexão do `logincheck` sem `User-Agent`; é o mesmo do openfortivpn.
 const USER_AGENT: &str = "Mozilla/5.0 SV1";
-/// Valores do pedido de token que o segundo passo do login devolve ao gateway.
-const CHALLENGE_FIELDS: [&str; 6] = ["reqid", "polid", "grp", "portal", "peer", "magic"];
+/// Valores do pedido de token que o segundo passo do login devolve ao gateway, vazios se faltarem, como no openfortivpn.
+const CHALLENGE_FIELDS: [&str; 5] = ["reqid", "polid", "grp", "portal", "peer"];
 // shortcut: sem `sso_port` e `remoteauthtimeout` no `/remote/info` valem 8020 e 120 s, os do gateway testado; trocar por erro se aparecer gateway com outros valores e sem os campos.
 const DEFAULT_SSO_PORT: u16 = 8020;
 const DEFAULT_SAML_TIMEOUT: u64 = 120;
@@ -41,6 +41,8 @@ const MAX_REALM_LEN: usize = 64;
 /// O gateway pediu o segundo fator (OTP ou push) no primeiro passo do login.
 struct Challenge {
     fields: Vec<(&'static str, String)>,
+    /// Vai só com o código, como no openfortivpn.
+    magic: String,
     /// O gateway oferece aprovação por push do FortiToken Mobile.
     push: bool,
 }
@@ -176,29 +178,26 @@ impl Fortinet {
         let Some((_, tokeninfo)) = pairs.iter().find(|(k, _)| k == "tokeninfo") else {
             return Err(LoginError::Refused("Login failed: invalid username or password".into()));
         };
-        let fields: Vec<_> = CHALLENGE_FIELDS
-            .iter()
-            .filter_map(|name| pairs.iter().find(|(k, _)| k == name).map(|(_, v)| (*name, v.clone())))
-            .collect();
-        // shortcut: só `reqid` é exigido, o gateway real pode omitir os outros; apertar quando houver prova contra ele.
-        if !fields.iter().any(|(k, _)| *k == "reqid") {
+        let value = |name: &str| pairs.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        // shortcut: só `reqid` é exigido, o gateway real omite `peer`; apertar quando houver prova contra ele.
+        if value("reqid").is_none() {
             return Err(LoginError::Refused("Login failed: incomplete login challenge from the gateway".into()));
         }
-        Ok(Login::Challenge(Challenge { fields, push: tokeninfo == "ftm_push" }))
+        let fields = CHALLENGE_FIELDS.iter().map(|name| (*name, value(name).unwrap_or_default())).collect();
+        Ok(Login::Challenge(Challenge { fields, magic: value("magic").unwrap_or_default(), push: tokeninfo == "ftm_push" }))
     }
 
-    /// Segundo passo do login: reenvia o desafio com o OTP, ou pede o push quando não há OTP.
-    /// Com push a chamada espera a aprovação do usuário.
+    /// Segundo passo do login, no formulário do openfortivpn (sem `ajax` nem `just_logged_in`): reenvia o
+    /// desafio com o OTP, ou pede o push quando não há OTP. Com push a chamada espera a aprovação do usuário.
     async fn complete_challenge(&self, challenge: &Challenge, otp: Option<&str>) -> Result<String, LoginError> {
-        let mut form = format!("username={}", http::form_encode(&self.username));
+        let mut form = format!("username={}&realm={}", http::form_encode(&self.username), http::form_encode(&self.realm));
         for (name, value) in &challenge.fields {
             form.push_str(&format!("&{}={}", name, http::form_encode(value)));
         }
         match otp {
-            Some(code) => form.push_str(&format!("&code={}", http::form_encode(code))),
-            None => form.push_str("&ftm_push=1"),
+            Some(code) => form.push_str(&format!("&code={}&code2=&magic={}", http::form_encode(code), http::form_encode(&challenge.magic))),
+            None => form.push_str("&ftmpush=1"),
         }
-        form.push_str("&just_logged_in=1&ajax=1");
         let host = http::host_header(&self.host, self.port);
         let resp = match otp {
             Some(_) => self.request("POST", "/remote/logincheck", &host, None, Some(&form)).await,
