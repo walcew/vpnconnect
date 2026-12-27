@@ -341,8 +341,8 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
             shared.realms.lock().unwrap().push(field("realm").unwrap_or("<missing>").to_string());
             let ok = field("username") == Some(USERNAME)
                 && field("credential") == Some(PASSWORD)
-                && field("just_logged_in") == Some("1")
-                && field("redir") == Some("/remote/index")
+                && field("just_logged_in").is_none()
+                && field("redir").is_none()
                 && field("ajax") == Some("1")
                 && !shared.refuse_password.load(Ordering::SeqCst);
             if !ok {

@@ -162,10 +162,11 @@ impl Fortinet {
         self.complete_challenge(&challenge, otp).await
     }
 
-    /// `POST /remote/logincheck`: devolve o `SVPNCOOKIE` ou o pedido de token do gateway.
+    /// `POST /remote/logincheck`: devolve o `SVPNCOOKIE` ou o pedido de token do gateway. É o formulário do
+    /// openfortivpn, sem o `just_logged_in` e o `redir` que o passo depois do SAML leva.
     async fn first_step(&self, password: &str) -> Result<Login, LoginError> {
         let form = format!(
-            "username={}&credential={}&realm={}&just_logged_in=1&redir=%2Fremote%2Findex&ajax=1",
+            "username={}&credential={}&realm={}&ajax=1",
             http::form_encode(&self.username),
             http::form_encode(password),
             http::form_encode(&self.realm)

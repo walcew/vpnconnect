@@ -13,10 +13,10 @@ Cada passo HTTP abre uma conexão TLS nova com `Connection: close`. Todo passo H
 `POST /remote/logincheck` com corpo `application/x-www-form-urlencoded`:
 
 ```
-username=<usuário>&credential=<senha>&realm=<realm>&just_logged_in=1&redir=%2Fremote%2Findex&ajax=1
+username=<usuário>&credential=<senha>&realm=<realm>&ajax=1
 ```
 
-Os campos e a ordem são os do passo comum do FortiClient (**obs**), que lá vai com `username` e `credential` vazios, depois do SAML. Preencher os dois com usuário e senha no login por senha é **inf**. Um gateway real com FortiToken push aceita este formulário.
+É o formulário do openfortivpn 1.24 (`src/http.c`), sem os campos `just_logged_in` e `redir` do passo comum do FortiClient, que o Engine só manda depois do SAML.
 
 `realm` vem do campo opcional `realm` do `profile` do `connect` (string, urlencoded no formulário). Ausente, nulo ou vazio manda `realm=` vazio. O Helper recusa o `connect` com `Invalid realm` se ele passar de 64 bytes ou tiver caractere de controle. Os dois passos do login levam o realm, como o openfortivpn; o SAML não o envia (**inf**: não há fonte de que `/remote/saml/start` ou o `logincheck` pós-SAML aceitem `realm`, então não foi inventado; a confirmar contra um gateway real com realm).
 
@@ -35,7 +35,7 @@ ret=2,tokeninfo=<tipo>,chal_msg=<texto>,reqid=..,polid=..,grp=..,portal=..,peer=
 - O Engine guarda `reqid`, `polid`, `grp`, `portal`, `peer` e `magic` e ignora o resto. Valor com vírgula vem truncado (`chal_msg` não importa). Sem `reqid` o login falha com "incomplete login challenge", e não como OTP inválido; os outros não são exigidos e vão vazios quando faltam, como no openfortivpn (o gateway real não manda `peer`).
 - Um gateway real com push respondeu `ret=2,reqid=…,polid=88-1-…,grp=,portal=full-access,magic=1-…,tokeninfo=ftm_push,chal_msg=…`: sem `peer` e com `grp` vazio.
 - O segundo passo é outro `POST /remote/logincheck` no formulário do openfortivpn 1.24 (`src/http.c`): `username`, `realm`, `reqid`, `polid`, `grp`, `portal` e `peer`, mais `code=<otp>&code2=&magic=<magic>` com OTP ou só `ftmpush=1` com push. Não leva `credential`, `ajax` nem `just_logged_in`. Os dois foram conferidos contra o gateway real.
-- Sem OTP e com push oferecido, o Engine manda `ftmpush=1`. O `magic` não vai no push, como no openfortivpn: nos testes com ele, o gateway real negou na hora com a página HTML de `sslvpn_login_permission_denied` (**inf** que a causa seja o `magic`: o mesmo gateway também negou sem ele uma vez); com `ftm_push=1` (o valor de `tokeninfo`, não o nome do campo) ele não inicia o push e segura a resposta. O Engine emite o estado `waiting-push` e espera a resposta por até 60 s, prazo nosso; o gateway real a segura até a aprovação. Passado o prazo, o login falha com "push notification expired". Sem OTP e sem push, o login falha com "requires an OTP".
+- Sem OTP e com push oferecido, o Engine manda `ftmpush=1`. O `magic` não vai no push, como no openfortivpn. `ftm_push` é o valor de `tokeninfo`, não o nome do campo: com `ftm_push=1` o gateway real segurou a resposta e o login expirou. O Engine emite o estado `waiting-push` e espera a resposta por até 60 s, prazo nosso; o gateway real a segura até a aprovação. Passado o prazo, o login falha com "push notification expired". Sem OTP e sem push, o login falha com "requires an OTP".
 - Cancelar durante `waiting-push` não faz logout: o Engine ainda não tem cookie. Se o usuário aprovar o push depois de cancelar, a sessão fica aberta no gateway até expirar.
 - Sucesso é o mesmo `Set-Cookie: SVPNCOOKIE` não vazio. Sem cookie, o código errado ou expirado e o push recusado ou expirado viram `disconnected` com `reason`. OTP enviado a um gateway que não pede token é ignorado.
 - O OTP só trafega no corpo do `connect` (socket) e no corpo do `POST` (TLS); nunca em argv nem em log.
