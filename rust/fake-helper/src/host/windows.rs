@@ -49,6 +49,14 @@ pub fn fake_admin_prompt(dir: &Path) -> PathBuf {
     dir.join("admin-prompt-ran")
 }
 
+/// Põe em `dir` um falso navegador, que escreve nas duas saídas e grava os dois primeiros argumentos em `browser-args`,
+/// ao lado dele, um por linha. É um `.cmd`, como os que o npm instala. Devolve o caminho dele.
+pub fn fake_browser(dir: &Path) -> PathBuf {
+    let browser = dir.join("browser.cmd");
+    fs::write(&browser, "@echo off\r\necho noise\r\necho noise 1>&2\r\n(echo %1\r\necho %2) > \"%~dp0browser-args\"\r\n").unwrap();
+    browser
+}
+
 /// O DNS do sistema como ele o mostra a uma pessoa.
 pub fn shown_dns() -> String {
     let command = "(Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses";

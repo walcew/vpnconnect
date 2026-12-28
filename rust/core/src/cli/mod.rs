@@ -45,7 +45,7 @@ pub fn main() -> u8 {
     let out = Out { json: cli.json };
     let result = match cli.cmd {
         Cmd::Status => status::run(&out),
-        Cmd::Connect { profile, otp, timeout, no_browser } => connect::run(&out, &profile, otp.as_deref(), timeout, no_browser),
+        Cmd::Connect { profile, otp, timeout, no_browser, browser } => connect::run(&out, &profile, otp.as_deref(), timeout, no_browser, browser.as_ref()),
         Cmd::Disconnect => disconnect::run(&out),
         Cmd::Otp { otp } => otp::run(&out, &otp),
         Cmd::Watch => watch::run(),

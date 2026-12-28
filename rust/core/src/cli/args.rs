@@ -2,6 +2,7 @@
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use super::browser::BrowserCommand;
 use crate::wording::{
     helper_access, helper_admin_help, helper_install_check, helper_kind, password_example, share_skill, shares_skill, the_vault, this_computer,
 };
@@ -57,12 +58,15 @@ pub enum Cmd {
         is already active.\n\n\
         Check Point password Profile: after the password the gateway may ask for an OTP (often a code it \
         sends by e-mail). Then stderr shows the gateway's prompt and `connect` keeps waiting: send the \
-        code from another command with `vpnconnect otp <code>`. The code is a human step; raise --timeout \
-        if the e-mail is slow.\n\n\
+        code from another command with `vpnconnect otp <code>`; raise --timeout if the e-mail is slow.\n\n\
         If the session comes up in full tunnel (all of this machine's traffic through the VPN), a warning \
         goes to stderr; the exit code is still 0.\n\n\
-        SAML (Fortinet or Check Point): opens the login URL in the default browser and prints it on stderr; \
-        --no-browser only prints it. The login at the identity provider is a human step. FortiToken push: stderr says it waits for the approval on the phone.\n\n\
+        SAML (Fortinet or Check Point): opens the login URL in the default browser and prints it on stderr. \
+        --browser COMMAND opens it with that command instead, as in --browser \"firefox --private-window\": it runs without a \
+        shell, with the URL as the last argument; quotes group words and the command's output is discarded. If it \
+        fails, a warning goes to stderr and `connect` keeps waiting. --no-browser only prints the URL. The gateway \
+        limits how long the login may take (120 s on Check Point) and --timeout does not extend it. An AI agent can \
+        do this login by itself: `vpnconnect skill` says how. FortiToken push: stderr says it waits for the approval on the phone.\n\n\
         After --timeout seconds without a session, or on Ctrl-C, the pending login is cancelled \
         (exit 1 TIMEOUT, or 130). An untrusted certificate fails with CERT_UNTRUSTED and the \
         digest in the error JSON (\"cert_digest\"); only a human may decide to trust it."))]
@@ -78,6 +82,9 @@ pub enum Cmd {
         /// Print the SAML login URL without opening the browser
         #[arg(long)]
         no_browser: bool,
+        /// Open the SAML login URL with this command instead of the default browser; the URL goes as the last argument
+        #[arg(long, value_name = "COMMAND", conflicts_with = "no_browser")]
+        browser: Option<BrowserCommand>,
     },
     /// End the session or cancel a pending login (SAML, push, OTP), from the app or the CLI
     #[command(long_about = "End the VPN session, connected or still logging in (SAML, push, OTP), \
@@ -91,7 +98,7 @@ pub enum Cmd {
         itself; this command prints the state right after the Helper takes the code (\"connecting\").\n\n\
         Without a login waiting for an OTP it fails with NO_OTP_PENDING (exit 1). A code with control \
         or non-ASCII characters, or longer than 256, fails with INVALID_ARGUMENT. A wrong code ends the \
-        login with LOGIN_FAILED on the `connect`. The code comes from the human, fresh; never reuse one.")]
+        login with LOGIN_FAILED on the `connect`. Always send a fresh code.")]
     Otp {
         /// The code the gateway asked for
         otp: String,
@@ -197,7 +204,7 @@ pub enum ProfileCmd {
         unique. Defaults are the app's: Fortinet engine, port 8443, password authentication, no OTP, no \
         DNS domains. The password is not set here: pipe it to `profile set-password --password-stdin`.\n\n\
         --engine checkpoint makes a Check Point Profile, with port 443 and --auth saml as the defaults. \
-        With --auth saml it signs in through the identity provider, in the browser (a human step), without user name or \
+        With --auth saml it signs in through the identity provider, in the browser, without user name or \
         password. With --auth password it takes --username and the password from `profile set-password`, \
         and the gateway may ask for an OTP during the login (`vpnconnect otp`). --otp-required is refused \
         with INVALID_ARGUMENT, and so is `profile set-password` on a SAML one. --realm holds the login \

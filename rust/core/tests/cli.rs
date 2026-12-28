@@ -490,6 +490,75 @@ fn connect_saml_with_no_browser_only_prints_the_url() {
     assert!(home.opened_urls().is_empty(), "{:?}", home.opened_urls());
 }
 
+/// Os argumentos que o falso navegador recebeu, sem as aspas que o `cmd` do Windows deixa em volta deles.
+fn browser_args(dir: &std::path::Path) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        // A CLI não espera o navegador: ele ainda pode estar escrevendo.
+        let args = std::fs::read_to_string(dir.join("browser-args")).unwrap_or_default();
+        if args.lines().count() == 2 || std::time::Instant::now() > deadline {
+            return args.lines().map(|a| a.trim().trim_matches('"').to_string()).collect();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn connect_saml_with_a_browser_command_runs_it_with_the_url_last() {
+    let home = home_with_corp(&[saml_profile("p3", "Sso")]);
+    let url = "https://idp.example.com/sso?SAMLRequest=a%2Bb%3D&RelayState=x&y=%PATH%";
+    let _helper = FakeHelper::idle(&home.socket(), vec![state(json!({"state": "waiting-saml", "profile_id": "p3", "url": url})), connected_event()]);
+    let dir = home.0.join("my tools");
+    std::fs::create_dir_all(&dir).unwrap();
+    let command = format!("\"{}\" 'my session'", host::fake_browser(&dir).display());
+
+    let out = home.run(&["connect", "Sso", "--json", "--browser", &command]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["state"], "connected");
+    assert!(text(&out.stderr).contains(url), "{}", text(&out.stderr));
+    assert!(!text(&out.stderr).contains("noise"), "{}", text(&out.stderr));
+    assert_eq!(browser_args(&dir), ["my session", url]);
+    // O navegador padrão fica de fora.
+    assert!(home.opened_urls().is_empty(), "{:?}", home.opened_urls());
+}
+
+#[test]
+fn connect_with_a_bad_browser_command_is_refused_before_talking_to_the_helper() {
+    let home = home_with_corp(&[saml_profile("p3", "Sso")]);
+    let helper = saml_helper(&home);
+    for args in [&["--browser", ""][..], &["--browser", "  "], &["--browser", "''"], &["--browser", "\"my browser"], &["--browser", "firefox", "--no-browser"]] {
+        assert_refused(&home.run(&[&["connect", "Sso", "--json"], args].concat()), 255, "INVALID_ARGUMENT");
+    }
+    assert!(helper.requests().is_empty(), "{:?}", helper.requests());
+}
+
+#[test]
+fn connect_warns_when_the_browser_command_does_not_run_and_keeps_waiting() {
+    let home = home_with_corp(&[saml_profile("p3", "Sso")]);
+    let _helper = saml_helper(&home);
+
+    let out = home.run(&["connect", "Sso", "--browser", "no-such-browser-here open"]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("warning: could not open the browser: no-such-browser-here: "), "{}", text(&out.stderr));
+}
+
+#[test]
+fn connect_warns_when_the_browser_command_fails_and_keeps_waiting() {
+    let home = home_with_corp(&[saml_profile("p3", "Sso")]);
+    let _helper = FakeHelper::idle(&home.socket(), vec![state(json!({"state": "waiting-saml", "profile_id": "p3", "url": SAML_URL}))]);
+    // Um programa que existe nos dois sistemas e sai com erro: a própria CLI, com um comando que ela não tem.
+    let failing = format!("\"{BIN}\" no-such-command");
+
+    let out = home.run(&["connect", "Sso", "--json", "--timeout", "3", "--browser", &failing]);
+
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("warning: the browser command failed (exit "), "{stderr}");
+    assert!(stderr.contains("TIMEOUT"), "{stderr}");
+}
+
 /// Um Profile Check Point como a CLI o grava: SAML, sem usuário.
 fn checkpoint_profile(id: &str, name: &str) -> Value {
     let mut p = saml_profile(id, name);

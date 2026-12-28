@@ -26,6 +26,7 @@ The window is native on each system, SwiftUI on macOS and WinUI 3 on Windows: si
 - **Menu bar and notification area** — connect, disconnect and switch profiles without opening the window
 - **Real-time logs** — monitor connection logs and bandwidth
 - **CLI** — the `vpnconnect` command covers what the window does (connect, status, Profiles, settings), with `--json` output
+- **Browser login by an AI agent** — `vpnconnect connect --browser "<command>"` opens the SAML login in the browser the agent drives, and the skill that `vpnconnect skill install` sets up teaches it to finish the login. The agent brings its own browser, password manager and OTP source
 - **Automatic reconnect** — when the tunnel drops or the login expires on the gateway, the session comes back on its own whenever the gateway allows it without the browser, a code or an approval; it can be turned off in Settings
 - **Dead tunnel and expiry handling** — the network is restored as soon as the tunnel drops or the session expires; when the session cannot come back, a notification says why
 - **Lightweight** — small binary, minimal resource usage

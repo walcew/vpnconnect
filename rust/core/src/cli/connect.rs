@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::browser::BrowserCommand;
 use super::profile::CHECKPOINT_OTP;
 use super::{browser, console, interrupt, status, target, CliError, Out};
 use crate::helper_client::{self, Cause, Channel, HelperError};
@@ -15,7 +16,7 @@ use crate::{helper_installer, keychain, preconnect};
 
 const INSTALL_HINT: &str = "run `vpnconnect helper install`";
 
-pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser: bool) -> Result<(), CliError> {
+pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser: bool, browser: Option<&BrowserCommand>) -> Result<(), CliError> {
     let profile = target::resolve(target)?;
     if otp.is_some() && profile.engine == Engine::Checkpoint {
         return Err(CliError::failure("INVALID_ARGUMENT", format!("--otp does not apply to a Check Point Profile: {CHECKPOINT_OTP}")));
@@ -74,7 +75,7 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
                 let url = frame["url"].as_str().unwrap_or_default();
                 eprintln!("Log in through the browser: {url}");
                 if !no_browser {
-                    browser::open(url);
+                    browser::open(url, browser);
                 }
             }
             Some("waiting-push") => eprintln!("Waiting for you to approve the FortiToken push on your phone..."),
