@@ -314,10 +314,11 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
             if ok { granted } else { denied }
         } else if field("reqid").is_some() {
             // Segundo passo: o cliente devolve o desafio inteiro, mais o código ou o pedido de push.
-            // No formulário do openfortivpn: `peer` vazio, sem `ajax` nem `just_logged_in`, e `magic` e `code2` só com o
-            // código.
+            // No formulário do openfortivpn: o `realm` do primeiro passo, `peer` vazio, sem `ajax` nem `just_logged_in`, e
+            // `magic` e `code2` só com o código.
             let otp = field("code").is_some();
             let echoed = field("username") == Some(USERNAME)
+                && field("realm") == shared.realms.lock().unwrap().last().map(String::as_str)
                 && CHALLENGE.iter().all(|(k, v)| field(k) == Some(*v).filter(|_| otp || *k != "magic"))
                 && field("peer") == Some("")
                 && field("code2") == Some("").filter(|_| otp)

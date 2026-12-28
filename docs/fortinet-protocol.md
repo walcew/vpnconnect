@@ -25,13 +25,13 @@ username=<usuário>&credential=<senha>&realm=<realm>&ajax=1
 
 ### Segundo passo: OTP e push
 
-Quando o gateway exige o segundo fator, o primeiro `logincheck` volta sem cookie e com um corpo de pares `chave=valor` separados por vírgula (**inf**: formato e nomes vêm do comportamento público de clientes de terceiros, sem prova contra o gateway real):
+Quando o gateway exige o segundo fator, o primeiro `logincheck` volta sem cookie e com um corpo de pares `chave=valor` separados por vírgula (**obs**, num gateway com push):
 
 ```
 ret=2,tokeninfo=<tipo>,chal_msg=<texto>,reqid=..,polid=..,grp=..,portal=..,peer=..,magic=..
 ```
 
-- A presença da chave `tokeninfo` marca o pedido do segundo fator. `tokeninfo=ftm_push` indica que o gateway oferece push do FortiToken Mobile; outro valor (ou vazio) é código digitado (**inf**).
+- A presença da chave `tokeninfo` marca o pedido do segundo fator. `tokeninfo=ftm_push` indica que o gateway oferece push do FortiToken Mobile (**obs**); outro valor (ou vazio) é código digitado (**inf**).
 - O Engine guarda `reqid`, `polid`, `grp`, `portal`, `peer` e `magic` e ignora o resto. Valor com vírgula vem truncado (`chal_msg` não importa). Sem `reqid` o login falha com "incomplete login challenge", e não como OTP inválido; os outros não são exigidos e vão vazios quando faltam, como no openfortivpn (o gateway real não manda `peer`).
 - Um gateway real com push respondeu `ret=2,reqid=…,polid=88-1-…,grp=,portal=full-access,magic=1-…,tokeninfo=ftm_push,chal_msg=…`: sem `peer` e com `grp` vazio.
 - O segundo passo é outro `POST /remote/logincheck` no formulário do openfortivpn 1.24 (`src/http.c`): `username`, `realm`, `reqid`, `polid`, `grp`, `portal` e `peer`, mais `code=<otp>&code2=&magic=<magic>` com OTP ou só `ftmpush=1` com push. Não leva `credential`, `ajax` nem `just_logged_in`. Os dois foram conferidos contra o gateway real.

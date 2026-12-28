@@ -21,8 +21,8 @@ use crate::LogFn;
 
 const DEFAULT_MTU: u16 = 1354;
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
-/// Prazo da aprovação do push. Que o gateway segure a resposta até a aprovação é inferência
-/// (ver `docs/fortinet-protocol.md`); os 60 s são escolha nossa, não do protocolo.
+/// Prazo da aprovação do push: o gateway segura a resposta até ela (ver `docs/fortinet-protocol.md`). Os 60 s são
+/// escolha nossa, não do protocolo.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Intervalo do LCP Echo-Request com o túnel de pé; 3 sem resposta = túnel morto (~30 s).
 pub const ECHO_INTERVAL: Duration = Duration::from_secs(10);
