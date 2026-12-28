@@ -1,46 +1,25 @@
 name: Release
 
+# O macos/release.sh lança a versão: deixa os DMGs assinados num rascunho da release e envia a tag, que chega aqui
+# (ADR 0009). O disparo manual ensaia só os MSIs, que ficam como artefato da execução.
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      draft:
-        description: 'Create as draft release'
-        required: false
-        default: true
-        type: boolean
-      dry_run:
-        description: 'Validate the build only: no release, no checksums, DMGs, .app.tar.gz and MSIs as workflow artifacts'
-        required: false
-        default: false
-        type: boolean
 
 jobs:
-  build:
+  # Em contêiner Linux, como no CI e na máquina de quem desenvolve. A versão dos MSIs sai do mesmo rust/Cargo.toml.
+  build-windows:
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: aarch64
-            lipo_arch: arm64
-          - arch: x86_64
-            lipo_arch: x86_64
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.arch }}-apple-darwin
 
       # A versão sai só do rust/Cargo.toml: o app, o Helper e a CLI a leem de lá.
       - name: Check the tag against the version
@@ -54,57 +33,6 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './rust -> target'
-          shared-key: ${{ matrix.arch }}-apple-darwin
-
-      - name: Build app, DMG and .app.tar.gz
-        run: macos/build.sh release "$ARCH"
-        env:
-          ARCH: ${{ matrix.arch }}
-          DEVELOPER_DIR: /Library/Developer/CommandLineTools
-
-      # Sobre o app de dentro do DMG, que é o que se instala. O build de Intel roda num runner arm64.
-      - name: Verify the architecture, the signature and the Helper
-        run: |
-          mkdir "$RUNNER_TEMP/dmg"
-          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" macos/.build/app/release/*.dmg
-          app="$RUNNER_TEMP/dmg/VPN Connect.app"
-          lipo "$app/Contents/MacOS/vpnconnect" -verify_arch "$LIPO_ARCH"
-          lipo "$app/Contents/Resources/vpnconnect-helper" -verify_arch "$LIPO_ARCH"
-          codesign --verify --deep --strict "$app"
-          # O instalador recusa um Helper com outro hash que não o que o macos/build.sh gravou no executável.
-          helper_sha256="$(shasum -a 256 < "$app/Contents/Resources/vpnconnect-helper")"
-          if ! grep -qF "${helper_sha256%% *}" "$app/Contents/MacOS/vpnconnect"; then
-            echo "::error::The bundled Helper is not the one the app was built with"
-            exit 1
-          fi
-        env:
-          LIPO_ARCH: ${{ matrix.lipo_arch }}
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: vpnconnect-${{ matrix.arch }}
-          path: |
-            macos/.build/app/release/*.dmg
-            macos/.build/app/release/*.app.tar.gz
-          if-no-files-found: error
-          # "Re-run all jobs" sobe de novo com o mesmo nome.
-          overwrite: true
-
-  # Em contêiner Linux, como no CI e na máquina de quem desenvolve. A versão dos MSIs sai do mesmo rust/Cargo.toml.
-  build-windows:
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Build the x64 app and MSI
         run: windows/build.sh release x86_64
 
@@ -117,54 +45,50 @@ jobs:
           name: vpnconnect-windows
           path: windows/.build/app/release/*.msi
           if-no-files-found: error
+          # "Re-run all jobs" sobe de novo com o mesmo nome.
           overwrite: true
 
-  # Um job só cria a release, com os arquivos dos dois sistemas prontos: se um build falha, a conferência da tag
-  # incluída, nenhuma release sai.
+  # Só publica com os arquivos dos dois sistemas: sem o rascunho com os DMGs assinados, ou sem os MSIs, nada sai.
   release:
-    needs: [build, build-windows]
-    if: inputs.dry_run != true
+    needs: build-windows
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download artifacts
+      - name: Download the MSIs
         uses: actions/download-artifact@v4
         with:
-          pattern: vpnconnect-*
-          merge-multiple: true
+          name: vpnconnect-windows
           path: artifacts
 
-      # Publicar um rascunho cria a tag, que chega aqui de novo: a release que já existe recebe os arquivos. O
-      # disparo manual só atualiza um rascunho, para não trocar os arquivos de uma versão publicada.
-      - name: Create or update the release
+      - name: Add the MSIs to the draft and publish it
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.build.outputs.tag }}
-          DRAFT: ${{ inputs.draft == true }}
-          NOTES: 'See the assets to download and install this version: the DMG for macOS 13 or later, the MSI for Windows 11 (x64 or ARM64). The MSI is not signed, so Windows warns about an unknown publisher. On macOS, after upgrading, install the Helper when the app asks: Connect stays disabled until then. Installed from the DMG before 0.6.0? Delete the old "OpenFortiVpn Connect.app" from /Applications.'
+          TAG: ${{ needs.build-windows.outputs.tag }}
         run: |
-          if is_draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)"; then
-            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$is_draft" != true ]; then
-              echo "::error::Release $TAG is already published. Bump the version in rust/Cargo.toml to release again."
-              exit 1
-            fi
-            gh release upload "$TAG" artifacts/* --clobber
-            [ "$DRAFT" = true ] || gh release edit "$TAG" --draft=false
-          else
-            gh release create "$TAG" artifacts/* --target "$GITHUB_SHA" --title "VPN Connect $TAG" --notes "$NOTES" --draft="$DRAFT"
-          fi
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')" || assets=""
+          for arch in aarch64 x64; do
+            for asset in "VPN.Connect_${TAG#v}_$arch.dmg" "VPN.Connect_$arch.app.tar.gz"; do
+              if ! grep -qxF "$asset" <<< "$assets"; then
+                echo "::error::Release $TAG has no $asset. Release with macos/release.sh, which signs the macOS app"
+                exit 1
+              fi
+            done
+          done
+          gh release upload "$TAG" artifacts/* --clobber
+          gh release edit "$TAG" --draft=false --latest
 
   checksums:
-    needs: [build, release]
+    needs: [build-windows, release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: ${{ needs.build.outputs.tag }}
+      TAG: ${{ needs.build-windows.outputs.tag }}
     steps:
       - name: Download release DMGs and MSIs
         run: gh release download "$TAG" --pattern "*.dmg" --pattern "*.msi" --dir ./artifacts
@@ -179,14 +103,14 @@ jobs:
         run: gh release upload "$TAG" ./artifacts/checksums-sha256.txt --clobber
 
   dispatch-homebrew:
-    needs: [build, checksums]
+    needs: [build-windows, checksums]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Homebrew tap update
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAG: ${{ needs.build.outputs.tag }}
+          TAG: ${{ needs.build-windows.outputs.tag }}
         run: |
           VERSION="${TAG#v}"
           curl -fsSL -X POST \

@@ -14,7 +14,7 @@ A CLI `vpnconnect` precisa ler as senhas dos Profiles no login keychain sem o di
 - **Binário `vpnconnect` separado, no mesmo bundle**: cai no diálogo do Keychain a cada versão (ACL por binário, assinatura ad-hoc). Também exigiria manter o mesmo código em dois alvos.
 - **A CLI pede a senha à GUI por IPC**: obriga a GUI a estar aberta e cria um segundo protocolo, além do socket do Helper.
 - **Guardar a senha fora do Keychain para a CLI**: pior em segurança e diverge da GUI.
-- **Assinar com Developer ID e usar um keychain access group**: resolveria a ACL, mas exige conta paga e entitlement, e o projeto distribui ad-hoc.
+- **Assinar com Developer ID e usar um keychain access group**: resolveria a ACL, mas exige conta paga e entitlement, e o projeto distribui ad-hoc. Desde a 1.2.1 o app é assinado com Developer ID, sem access group nem entitlement ([ADR 0009](0009-developer-id-signing.md)); a CLI continua um modo do executável do app.
 
 ## Consequences
 

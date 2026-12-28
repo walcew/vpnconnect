@@ -6,7 +6,17 @@
 # Sem a arquitetura, vale a desta máquina; a outra pede o alvo do rustup (rustup target add).
 # Saída: macos/.build/app/<debug|release>/VPN Connect.app e, no release, o DMG e o .app.tar.gz ao lado. O
 # app é sempre o do último build, de qualquer arquitetura; o DMG e o .app.tar.gz têm a deles no nome.
+#
+# A assinatura é ad hoc, que basta para desenvolver. O macos/release.sh, que lança as versões, põe a do Developer ID
+# com CODESIGN_IDENTITY e CODESIGN_KEYCHAIN (ADR 0009).
 set -eu
+sign() {
+  if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+    codesign --force --sign "$CODESIGN_IDENTITY" --keychain "$CODESIGN_KEYCHAIN" --timestamp --options runtime "$1"
+  else
+    codesign --force --sign - "$1"
+  fi
+}
 usage() { echo "usage: $0 <debug|release> [aarch64|x86_64]" >&2; exit 2; }
 case "${1:-}" in
   debug) profile=dev ;;
@@ -32,7 +42,7 @@ cargo build --locked --manifest-path "$manifest" --profile "$profile" --target "
 helper=.build/helper/vpnconnect-helper
 mkdir -p .build/helper
 cp "$built/vpnconnect-helper" "$helper"
-codesign --force --sign - "$helper"
+sign "$helper"
 helper_sha256="$(shasum -a 256 < "$helper")"
 VPNCONNECT_HELPER_SHA256="${helper_sha256%% *}" \
   cargo rustc --locked --manifest-path "$manifest" --profile "$profile" --target "$target" -p vpnconnect-core --lib --crate-type staticlib
@@ -67,7 +77,7 @@ version="${version##*[#@]}"
 cp Info.plist "$app/Contents/"
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -insert CFBundleVersion -string "$version" "$app/Contents/Info.plist"
-codesign --force --sign - "$app"
+sign "$app"
 echo "$(pwd)/$app"
 [ "$config" = release ] || exit 0
 

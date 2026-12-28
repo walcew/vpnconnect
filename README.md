@@ -47,11 +47,15 @@ Download the `.dmg` for your architecture (macOS 13 or later) from [Releases](ht
 - **Apple Silicon (M1/M2/M3/M4):** `VPN.Connect_x.x.x_aarch64.dmg`
 - **Intel:** `VPN.Connect_x.x.x_x64.dmg`
 
+From 1.2.1 on, the app is signed with the Developer ID of NUVEM.ONLINE LTDA and notarized by Apple.
+
 ### First run and upgrades
 
 On first run, the app offers to install its privileged Helper, with a single admin password prompt. The Helper owns the VPN session: it logs in to the gateway, opens the tunnel and applies routes and DNS. There is nothing else to install.
 
 Each new version brings its own Helper: after an upgrade, the app asks you to update it, with the admin password, before the next connection. Profiles, saved passwords and settings stay as they are.
+
+Upgrading from 1.2.0 or earlier? macOS asks once for each saved password whether VPN Connect may read it: choose **Always Allow**. From 1.2.1 on, new versions keep that permission.
 
 Upgrading from 0.3.x or earlier? Reinstall the Helper once, when the app asks for it: the installer also removes the previous Helper. Extra openfortivpn options saved in a profile (`extra_args`) no longer apply; the app logs a warning when you connect such a profile.
 
@@ -135,7 +139,7 @@ Build:
 macos/build.sh release
 ```
 
-The script builds the Rust workspace, generates the Swift bindings and assembles `VPN Connect.app`, the `.dmg` and the `.app.tar.gz` in `macos/.build/app/release/`. For the other architecture, add its Rust target (`rustup target add x86_64-apple-darwin`) and pass it: `macos/build.sh release x86_64`.
+The script builds the Rust workspace, generates the Swift bindings and assembles `VPN Connect.app`, the `.dmg` and the `.app.tar.gz` in `macos/.build/app/release/`. For the other architecture, add its Rust target (`rustup target add x86_64-apple-darwin`) and pass it: `macos/build.sh release x86_64`. The result has an ad hoc signature: macOS asks again for the saved passwords after each build.
 
 ### Windows
 

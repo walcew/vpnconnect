@@ -83,7 +83,7 @@ vpnconnect otp <code> --json
 
 1. Run `vpnconnect status --json` first. A session already active, whoever started it, is not yours to replace: `connect` refuses with `SESSION_ACTIVE`. If it is the Profile you need, use it; otherwise tell the human.
 <!-- macos -->
-2. A password Profile needs `has_password: true` (`profile show`). The CLI reads the password from the Keychain without a prompt. Without it, `CREDENTIALS_MISSING`: ask the human for the password and save it (see Profiles).
+2. A password Profile needs `has_password: true` (`profile show`). The CLI reads the password from the Keychain without a prompt, except after an upgrade from 1.2.0 or older: macOS then asks once per saved password, in a dialog on the Mac's screen, and `profile ls`, `profile show` and `connect` hang until someone answers. If one of them hangs there, ask the human to choose **Always Allow**. Without a saved password, `CREDENTIALS_MISSING`: ask the human for the password and save it (see Profiles).
 <!-- windows -->
 2. A password Profile needs `has_password: true` (`profile show`). The CLI reads the password from Windows Credential Manager without a prompt. Without it, `CREDENTIALS_MISSING`: ask the human for the password and save it (see Profiles).
 <!-- end -->
