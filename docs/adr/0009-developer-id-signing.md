@@ -18,6 +18,7 @@ Com a assinatura ad hoc, o macOS identifica o app pelo hash do executável, que 
 
 - A NUVEM.ONLINE LTDA aparece como desenvolvedora do app. Se a Apple revogar o certificado, os outros produtos assinados com ele são afetados.
 - Na primeira versão assinada, o macOS ainda pede uma vez por senha salva, porque quem a gravou foi um app com assinatura ad hoc.
+- O instalador copia o Helper sem a marca de download. Com ela, o macOS segura até um executável notarizado na primeira partida, à espera de um clique, e o Helper não responde.
 - Trocar de time ou voltar à assinatura ad hoc traz o diálogo de volta.
 - Lançar uma versão exige um Mac com acesso ao certificado e à chave de notarização.
 - O instalador continua conferindo o Helper só pelo SHA-256 ([ADR 0002](0002-own-engine-replaces-openfortivpn.md)), e não pela assinatura.

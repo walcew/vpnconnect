@@ -133,9 +133,10 @@ const WRONG_HELPER: &str = "The Helper in this copy of the app is not the one it
 /// Script único de instalação. `set -e`: qualquer passo que falhe faz o osascript falhar.
 ///
 /// O Helper é conferido numa cópia que só o root altera, para o arquivo não mudar entre a conferência e a
-/// troca, e o nome novo do `mktemp` não segue o que alguém tenha deixado no diretório. O `chmod -N` tira a ACL,
-/// que o `go-w` não alcança e a cópia herdaria. A cópia, a conferência e a troca vêm antes de mexer no Helper
-/// que está no ar, e uma falha nelas o deixa como estava; a limpeza da 0.3.0, depois, tolera falha.
+/// troca, e o nome novo do `mktemp` não segue o que alguém tenha deixado no diretório. É `cat`, e não `cp`, para a
+/// marca de download do DMG não ir junto: com ela, o macOS segura o Helper até alguém responder a um aviso. O
+/// `chmod -N` tira a ACL, que o `go-w` não alcança e a cópia herdaria. A cópia, a conferência e a troca vêm antes de
+/// mexer no Helper que está no ar, e uma falha nelas o deixa como estava; a limpeza da 0.3.0, depois, tolera falha.
 fn install_cmd(root: &str, bundled_helper: &str, sha256: &str) -> String {
     format!(
         "set -e; \
@@ -145,7 +146,7 @@ fn install_cmd(root: &str, bundled_helper: &str, sha256: &str) -> String {
          chmod go-w {dir}; \
          new=$(mktemp -d {helper_dst}.XXXXXX); \
          trap 'rm -rf \"$new\"' EXIT; \
-         cp {helper_src} \"$new/helper\"; \
+         cat {helper_src} > \"$new/helper\"; \
          if [ \"$(/usr/bin/shasum -a 256 < \"$new/helper\")\" != '{sha256}  -' ]; then \
            echo {wrong_helper} >&2; exit 1; \
          fi; \
@@ -374,7 +375,7 @@ mod tests {
             }
             let mac = Self { bundled: bundle.join("vpnconnect-helper"), root };
             std::fs::write(&mac.bundled, "new helper").unwrap();
-            for tool in ["cp", "mv", "mkdir", "chmod", "rm", "mktemp"] {
+            for tool in ["cat", "mv", "mkdir", "chmod", "rm", "mktemp"] {
                 let real = ["/bin", "/usr/bin"].map(|dir| Path::new(dir).join(tool)).into_iter().find(|p| p.exists()).unwrap();
                 std::os::unix::fs::symlink(real, mac.root.join("bin").join(tool)).unwrap();
             }
@@ -495,9 +496,20 @@ mod tests {
     #[test]
     fn what_is_checked_is_the_copy_and_not_the_file_in_the_app() {
         let mac = FakeMac::new("copied").with_installed();
-        mac.fake("cp", "for to; do :; done; printf other > \"$to\"");
+        mac.fake("cat", "printf other");
         assert!(mac.install().unwrap_err().contains("not the one it was built with"));
         mac.assert_untouched();
+    }
+
+    /// Com a marca de download do DMG, o macOS segura o Helper na partida até alguém responder a um aviso na tela.
+    #[test]
+    fn the_quarantine_of_a_downloaded_app_does_not_reach_the_installed_helper() {
+        let mac = FakeMac::new("quarantine");
+        let xattr = |args: &[&str], file: &Path| Command::new("/usr/bin/xattr").args(args).arg(file).output().unwrap();
+        assert!(xattr(&["-w", "com.apple.quarantine", "0083;00000000;Safari;"], &mac.bundled).status.success());
+        mac.install().unwrap();
+        let left = String::from_utf8(xattr(&[], &mac.path(HELPER_INSTALL_PATH)).stdout).unwrap();
+        assert!(!left.contains("com.apple.quarantine"), "{left}");
     }
 
     #[test]
@@ -525,8 +537,8 @@ mod tests {
     fn a_failure_before_the_swap_leaves_the_installed_helper_running() {
         // A cópia para no meio; o plist novo não se grava; a troca falha.
         for (name, tool, body) in [
-            ("copy", "cp", "for to; do :; done; printf new > \"$to\"; echo 'cp: No space left' >&2; exit 1"),
-            ("missing", "cp", "exit 1"),
+            ("copy", "cat", "printf new; echo 'cat: No space left' >&2; exit 1"),
+            ("missing", "cat", "exit 1"),
             ("temporary", "mktemp", "exit 1"),
             ("swap", "mv", "exit 1"),
         ] {
