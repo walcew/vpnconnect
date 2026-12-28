@@ -52,6 +52,10 @@ _Avoid_: Token, 2FA code, TOTP code
 Segundo fator em que o gateway envia uma notificação ao celular do usuário, que a aprova sem digitar nenhum OTP.
 _Avoid_: Push token, push OTP
 
+**Login pelo agente**:
+O login no IdP que um agente de IA conclui no navegador, a pedido do usuário e com os meios dele (o navegador, o cofre de senhas, o gerador de OTP). O VPN Connect só entrega a URL e recebe o resultado: não conhece o agente nem guarda as credenciais do IdP.
+_Avoid_: Login assistido, login autônomo, autenticação assistida
+
 **CLI**:
 O comando `vpnconnect`, a linha de comando do cliente. Faz pelo terminal o que a GUI faz e é cliente do Helper, igual a ela.
 _Avoid_: Binário da CLI, app de terminal
