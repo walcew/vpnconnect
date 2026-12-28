@@ -41,11 +41,11 @@ Opção do Profile com as redes, em CIDR IPv4, que passam pelo túnel. Preenchid
 _Avoid_: Split routes, rotas customizadas
 
 **Reconexão automática**:
-Quando o túnel de uma Sessão cai ou a autenticação dela expira no gateway, o Helper traz a Sessão de volta sem pedir nada ao usuário: reabre o túnel com a autenticação que o gateway ainda aceita ou, num Profile com senha, refaz o login em silêncio. Se o gateway exige navegador, código ou aprovação, a Sessão termina com o motivo e o usuário decide se conecta de novo. É uma configuração do app, ligada por padrão. No código, `auto_reconnect`.
+Quando o túnel de uma Sessão cai ou a autenticação dela expira no gateway, o Helper traz a Sessão de volta sem pedir nada ao usuário: reabre o túnel com a autenticação que o gateway ainda aceita ou, num Profile com senha, refaz o login em silêncio. Se o gateway exige navegador, código ou aprovação, a Sessão termina com o motivo, e só um Connect novo a traz de volta, do usuário ou do agente que a abriu a pedido dele. É uma configuração do app, ligada por padrão. No código, `auto_reconnect`.
 _Avoid_: Relogin, retry, reconectar (sozinho: é o Connect manual do usuário)
 
 **OTP**:
-Código de uso único que o usuário digita para concluir o segundo fator de um Profile com senha. No Fortinet vai no `connect` (`--otp`); no Check Point o gateway o pede no meio do login (estado `waiting-otp`) e o usuário o manda com o comando `otp` (na CLI, `vpnconnect otp`).
+Código de uso único que o usuário, ou um agente a pedido dele, informa para concluir o segundo fator de um Profile com senha. No Fortinet vai no `connect` (`--otp`); no Check Point o gateway o pede no meio do login (estado `waiting-otp`), e ele vai no comando `otp` (na CLI, `vpnconnect otp`).
 _Avoid_: Token, 2FA code, TOTP code
 
 **FortiToken push**:

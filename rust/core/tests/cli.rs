@@ -490,14 +490,14 @@ fn connect_saml_with_no_browser_only_prints_the_url() {
     assert!(home.opened_urls().is_empty(), "{:?}", home.opened_urls());
 }
 
-/// Os argumentos que o falso navegador recebeu, sem as aspas que o `cmd` do Windows deixa em volta deles.
+/// Os argumentos que o falso navegador recebeu.
 fn browser_args(dir: &std::path::Path) -> Vec<String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         // A CLI não espera o navegador: ele ainda pode estar escrevendo.
         let args = std::fs::read_to_string(dir.join("browser-args")).unwrap_or_default();
         if args.lines().count() == 2 || std::time::Instant::now() > deadline {
-            return args.lines().map(|a| a.trim().trim_matches('"').to_string()).collect();
+            return args.lines().map(|a| a.trim().to_string()).collect();
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -512,8 +512,11 @@ fn connect_saml_with_a_browser_command_runs_it_with_the_url_last() {
     std::fs::create_dir_all(&dir).unwrap();
     let command = format!("\"{}\" 'my session'", host::fake_browser(&dir).display());
 
+    let start = std::time::Instant::now();
     let out = home.run(&["connect", "Sso", "--json", "--browser", &command]);
 
+    // Quem lê a CLI até o fim da saída não fica preso ao navegador, que segue aberto.
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(json_out(&out)["state"], "connected");
     assert!(text(&out.stderr).contains(url), "{}", text(&out.stderr));

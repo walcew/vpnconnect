@@ -63,8 +63,9 @@ pub enum Cmd {
         goes to stderr; the exit code is still 0.\n\n\
         SAML (Fortinet or Check Point): opens the login URL in the default browser and prints it on stderr. \
         --browser COMMAND opens it with that command instead, as in --browser \"firefox --private-window\": it runs without a \
-        shell, with the URL as the last argument; quotes group words and the command's output is discarded. If it \
-        fails, a warning goes to stderr and `connect` keeps waiting. --no-browser only prints the URL. The gateway \
+        shell, with the URL as the last argument; quotes group words and the command's output is discarded. Give it the \
+        browser itself, never a shell such as `sh -c` or `cmd /c`: the gateway chooses the URL, and a shell would \
+        run parts of it. If the command fails, a warning goes to stderr and `connect` keeps waiting. --no-browser only prints the URL. The gateway \
         limits how long the login may take (120 s on Check Point) and --timeout does not extend it. An AI agent can \
         do this login by itself: `vpnconnect skill` says how. FortiToken push: stderr says it waits for the approval on the phone.\n\n\
         After --timeout seconds without a session, or on Ctrl-C, the pending login is cancelled \

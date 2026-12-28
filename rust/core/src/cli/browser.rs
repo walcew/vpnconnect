@@ -67,6 +67,7 @@ pub fn open(url: &str, command: Option<&BrowserCommand>) {
 /// quando a janela fecha. As saídas são descartadas: ele pode viver mais que a CLI e seguraria aberta a stderr de quem
 /// a lê até o fim.
 fn run(words: &[String], url: &str) {
+    system::keep_outputs();
     let browser = Command::new(&words[0]).args(&words[1..]).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     match browser {
         Ok(mut child) => {

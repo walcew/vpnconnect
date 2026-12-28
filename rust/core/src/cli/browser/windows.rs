@@ -1,9 +1,11 @@
-//! O navegador padrão do Windows, pelo manipulador do sistema para o endereço.
+//! O navegador no Windows: o padrão, pelo manipulador do sistema para o endereço.
 
 use std::io;
 use std::ptr;
 
+use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -21,4 +23,12 @@ pub fn open(url: &str) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Tira da herança as saídas da CLI: o filho recebe todo handle herdável, além das saídas que lhe damos.
+pub fn keep_outputs() {
+    for output in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: só muda a marca de herança; sem a saída, o handle é inválido e a chamada só falha.
+        unsafe { SetHandleInformation(GetStdHandle(output), HANDLE_FLAG_INHERIT, 0) };
+    }
 }
