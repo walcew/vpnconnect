@@ -236,7 +236,12 @@ impl Fortinet {
         let timeout = Duration::from_secs(secs.unwrap_or(DEFAULT_SAML_TIMEOUT));
 
         let listener = browser_login::listen(port, "FortiClient").await.map_err(Failed)?;
-        waiting(Waiting::Browser(format!("https://{}/remote/saml/start?redirect=1", host)));
+        let mut login_url = format!("https://{host}/remote/saml/start?redirect=1");
+        if !self.realm.is_empty() {
+            login_url.push_str("&realm=");
+            login_url.push_str(&http::form_encode(&self.realm));
+        }
+        waiting(Waiting::Browser(login_url));
         let id = tokio::time::timeout(timeout, browser_login::wait_for(listener, saml::extract_id))
             .await
             .map_err(|_| Failed(format!("SAML login timed out after {} s", timeout.as_secs())))?

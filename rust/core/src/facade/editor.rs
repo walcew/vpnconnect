@@ -216,7 +216,7 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
         otp: (by_password && engine == Engine::Fortinet).then(|| "Ask for a one-time password (OTP) on connect".into()),
         advanced: "Advanced: DNS, networks, certificates".into(),
         login_option: match engine {
-            Engine::Fortinet => field("Realm", "Optional", None),
+            Engine::Fortinet => field("Realm", "Optional", Some("Enter the gateway’s realm name. For a gateway URL ending in /example, enter example.")),
             Engine::Checkpoint => field("Login option", "Optional", Some("Leave empty when the gateway offers a single option.")),
         },
         dns_domains: field(

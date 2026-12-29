@@ -1831,6 +1831,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saml_browser_url_carries_the_profile_realm() {
+        let _ports = SAML_PORTS.lock().await;
+        let gw = FakeGateway::start(GatewayOptions::default()).await;
+        let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+        let mut c = client(&path).await;
+        let mut cmd = saml_cmd(&gw);
+        cmd["profile"]["realm"] = json!("corp&x=1 \u{e7}");
+        let state = send_connect(&mut c, cmd).await;
+        assert_eq!(state["state"], "waiting-saml");
+        assert_eq!(
+            state["url"],
+            format!("https://127.0.0.1:{}/remote/saml/start?redirect=1&realm=corp%26x%3D1+%C3%A7", gw.port)
+        );
+        disconnect(&mut c).await;
+    }
+
+    #[tokio::test]
     async fn saml_login_through_the_browser_connects_without_leaking_the_cookie() {
         let _ports = SAML_PORTS.lock().await;
         let gw = FakeGateway::start(GatewayOptions::default()).await;

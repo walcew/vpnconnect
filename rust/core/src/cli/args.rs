@@ -304,7 +304,7 @@ pub struct Fields {
     /// User name, for password authentication
     #[arg(long)]
     pub username: Option<String>,
-    /// Realm of the gateway login; for Check Point, the login option id (optional)
+    /// Fortinet realm name for password or SAML login; for Check Point, the login option id (optional)
     #[arg(long)]
     pub realm: Option<String>,
     /// Ask for an OTP on every connect (Fortinet password authentication only)
