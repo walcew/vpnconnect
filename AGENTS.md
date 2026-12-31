@@ -56,8 +56,8 @@ As skills são opcionais e ficam fora do git; o `skills-lock.json` versionado re
 | Escrever ou revisar SwiftUI | `swiftui-pro`, com `write-swift` |
 | Janela, menu, barra de menus, atalhos, Ajustes | `macos-design-guidelines` |
 | Polimento de uma tela | `emil-design-eng` |
-| Criar movimento; com gesto, mola ou material, também `apple-design` | `animate` |
-| Revisar um diff com movimento | `review-animations` |
+| Criar movimento; com gesto, mola ou material, também `apple-design` | `emil-design-eng` |
+| Revisar um diff com movimento | `improve-animations`, modo `review` |
 | Tela pronta, antes do PR | `break-ui` |
 | Escrever a casca do Windows (WinUI 3) | `winui-design` |
 | Revisar a casca do Windows | `winui-code-review` |
