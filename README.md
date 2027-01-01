@@ -16,6 +16,7 @@ The window is native on each system, SwiftUI on macOS and WinUI 3 on Windows: si
 
 - **Two engines** — Fortinet SSL VPN and Check Point (SSL tunnel); each Profile picks its engine when it is created
 - **Multiple VPN profiles** — save and switch between different VPN connections
+- **Share a Profile** — export it to a `.vpnconnect` file and send it; whoever gets it imports it, checks the gateway and fills in their own user name and password, which never go in the file
 - **SAML authentication** — full support for SSO/SAML login flows (Fortinet), and the identity provider login in the browser (Check Point)
 - **Password auth** — on both engines, with the password stored in the macOS Keychain or in Windows Credential Manager
 - **Second factor** — one-time password (OTP) on both engines, and FortiToken push on Fortinet

@@ -8,6 +8,10 @@ Cliente para macOS e Windows de VPNs FortiGate SSL-VPN e Check Point, com um Eng
 A configuração salva de um gateway VPN: Engine, host, porta, método de autenticação, certificados confiáveis e domínios DNS. O Engine é fixo depois da criação; no Check Point o Profile entra pelo IdP (sem usuário nem senha) ou por senha, e nunca exige OTP antecipado: o gateway o pede no meio do login.
 _Avoid_: Connection, account, server
 
+**Arquivo de Profile**:
+Um Profile num arquivo, para enviar a outra pessoa. Leva o que é do gateway e deixa de fora o que é de cada um: usuário, senha e Auto-trust. Exportar o escreve; importar cria sempre um Profile novo, e só depois de a pessoa conferir. A extensão é `.vpnconnect`.
+_Avoid_: Backup, arquivo de configuração, template
+
 **Helper**:
 O processo privilegiado que o sistema mantém no ar: no macOS, um daemon que roda como root; no Windows, um serviço que roda como LocalSystem. É o dono da sessão: hospeda o Engine, cria o túnel, aplica rotas e DNS e desfaz tudo quando a sessão termina. A GUI e a CLI `vpnconnect` são clientes iguais do canal local dele.
 _Avoid_: Daemon, service, agent

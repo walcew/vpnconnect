@@ -12,6 +12,7 @@ sealed partial class ProfileRowItem : ListViewItem
 {
     readonly CommandMenuItem session;
     readonly CommandMenuItem edit;
+    readonly CommandMenuItem export;
     readonly CommandMenuItem delete;
 
     public ProfileRow Row { get; private set; }
@@ -19,12 +20,12 @@ sealed partial class ProfileRowItem : ListViewItem
     public ProfileRowItem(ProfileRow row, Action<Command> perform)
     {
         Row = row;
-        (session, edit, delete) = (new(perform), new(perform), new(perform));
+        (session, edit, export, delete) = (new(perform), new(perform), new(perform), new(perform));
         // 56, mais os 4 que o ListViewItem deixa livres em volta do realce.
         MinHeight = 60;
         Padding = new Thickness(12, 0, 12, 0);
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        ContextFlyout = new MenuFlyout { Items = { session, new MenuFlyoutSeparator(), edit, delete } };
+        ContextFlyout = new MenuFlyout { Items = { session, new MenuFlyoutSeparator(), edit, export, delete } };
         DoubleTapped += (_, _) => perform(new Command.Connect(Row.Id));
         // Antes da lista, que usa o Enter para a seleção.
         PreviewKeyDown += (_, e) =>
@@ -70,6 +71,7 @@ sealed partial class ProfileRowItem : ListViewItem
         ToolTipService.SetToolTip(this, $"{Row.Name}\n{Row.Host}");
         session.Render(Row.Menu.Session);
         edit.Render(Row.Menu.Edit);
+        export.Render(Row.Menu.Export);
         delete.Render(Row.Menu.Delete);
     }
 

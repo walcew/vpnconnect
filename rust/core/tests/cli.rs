@@ -1258,6 +1258,221 @@ fn profile_add_defaults_to_the_gui_new_profile() {
     assert_eq!((p["username"].clone(), p["realm"].clone(), p["ignore_cert_errors"].clone()), (Value::Null, Value::Null, json!(false)));
 }
 
+/// O arquivo que o `export` escreve do [`full_profile`]: o que é do gateway, e nada que seja da pessoa.
+fn shared_corp() -> Value {
+    json!({"version": 1, "profile": {
+        "name": "Corp", "engine": "fortinet", "host": "vpn.example.com", "port": 443, "auth": "password", "otp_required": true,
+        "realm": "corp", "dns_domains": ["corp.example.com"], "routes": ["10.0.0.0/8"], "trusted_certs": [DIGEST],
+    }})
+}
+
+#[test]
+fn profile_export_writes_what_is_the_gateways_and_leaves_out_what_is_personal() {
+    let home = Home::new();
+    let mut corp = full_profile();
+    corp["tunnel_routes"] = json!(["10.0.0.0/8"]);
+    home.profiles(json!([corp]));
+    home.password("p1", "s3cret");
+
+    let out = home.run(&["profile", "export", "Corp"]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    // Comparado inteiro: o usuário, a senha, o Auto-trust, o id e o `extra_args` não estão nele.
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), shared_corp());
+    // Com `--json`, o mesmo numa linha.
+    let line = home.run(&["profile", "export", "p1", "--json"]);
+    assert_eq!((text(&line.stdout).trim().lines().count(), json_out(&line)), (1, shared_corp()));
+}
+
+impl Home {
+    /// Um arquivo no test home, com o caminho dele.
+    fn file(&self, name: &str, content: impl AsRef<[u8]>) -> String {
+        let path = self.0.join(name);
+        std::fs::write(&path, content).unwrap();
+        path.to_str().unwrap().into()
+    }
+}
+
+#[test]
+fn profile_import_creates_the_profile_and_trusts_its_certificates_only_when_told_to() {
+    let home = Home::new();
+    let file = home.file("Corp.vpnconnect", shared_corp().to_string());
+
+    let out = home.run(&["profile", "import", &file, "--json"]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stored = home.stored_profiles();
+    let id = stored[0]["id"].as_str().unwrap();
+    assert_eq!(stored, json!([{
+        "id": id, "name": "Corp", "engine": "fortinet", "host": "vpn.example.com", "port": 443, "auth_type": "Password",
+        "username": null, "otp_required": true, "realm": "corp", "trusted_certs": [], "ignore_cert_errors": false,
+        "dns_match_domains": ["corp.example.com"], "tunnel_routes": ["10.0.0.0/8"], "extra_args": [],
+    }]));
+    let shown = json_out(&out);
+    assert_eq!((&shown["id"], &shown["trusted_certs"], &shown["skipped_certs"]), (&json!(id), &json!([]), &json!([DIGEST])));
+
+    let out = home.run(&["profile", "import", &file, "--name", "Corp 2", "--trust-certs", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let shown = json_out(&out);
+    assert_eq!((&shown["name"], &shown["trusted_certs"], &shown["skipped_certs"]), (&json!("Corp 2"), &json!([DIGEST]), &json!([])));
+    assert_eq!(home.stored_profiles()[1]["trusted_certs"], json!([DIGEST]));
+
+    // A pessoa também lê o que ficou de fora.
+    let out = home.run(&["profile", "import", &file, "--name", "Corp 3"]);
+    assert!(text(&out.stdout).contains(&format!("skipped_certs: {DIGEST}")), "{}", text(&out.stdout));
+}
+
+#[test]
+fn profile_import_never_changes_a_profile_that_exists() {
+    let home = home_with_corp(&[]);
+    let before = home.stored_profiles();
+    let file = home.file("Corp.vpnconnect", shared_corp().to_string());
+    assert_refused(&home.run(&["profile", "import", &file, "--json"]), 1, "PROFILE_NAME_TAKEN");
+    assert_eq!(home.stored_profiles(), before);
+}
+
+#[test]
+fn an_exported_profile_goes_through_a_pipe_to_the_import() {
+    let home = Home::new();
+    let mut cp = json!({"id": "cp", "name": "São Paulo", "engine": "checkpoint", "host": "ras.example.com", "port": 443, "auth_type": "Saml",
+                        "username": null, "otp_required": false, "realm": "vpn_Azure", "trusted_certs": [], "ignore_cert_errors": false,
+                        "dns_match_domains": ["intra.local"], "extra_args": []});
+    home.profiles(json!([cp]));
+    let exported = text(&home.run(&["profile", "export", "cp"]).stdout);
+
+    let other = Home::new();
+    let out = other.run_with_stdin(&["profile", "import", "-", "--json"], &exported);
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    cp["id"] = json_out(&out)["id"].clone();
+    assert_eq!(other.stored_profiles(), json!([cp]));
+}
+
+#[test]
+fn profile_import_refuses_what_is_not_a_profile_file_and_saves_nothing() {
+    let home = Home::new();
+    let with = |key: &str, value: Value| {
+        let mut file = shared_corp();
+        file["profile"][key] = value;
+        file.to_string()
+    };
+    let mut without_host = shared_corp();
+    without_host["profile"].as_object_mut().unwrap().remove("host");
+    let mut newer = shared_corp();
+    newer["version"] = json!(2);
+    newer["profile"] = json!({"something": "else"});
+    let cases = [
+        ("", "not a VPN Connect Profile file"),
+        ("config vpn ssl settings", "not a VPN Connect Profile file"),
+        (&json!([full_profile()]).to_string(), "not a VPN Connect Profile file"),
+        (&without_host.to_string(), "not a VPN Connect Profile file"),
+        (&format!("{}{}", shared_corp(), " ".repeat(300 * 1024)), "not a VPN Connect Profile file"),
+        (&newer.to_string(), "newer version of VPN Connect"),
+        (&with("port", json!(0)), "port"),
+        (&with("name", json!("  ")), "name"),
+        (&with("host", json!("")), "gateway"),
+        // Um nome assim reescreveria o terminal de quem o lê.
+        (&with("name", json!("Corp\u{1b}[2J")), "name"),
+        (&with("host", json!("vpn.example.com\nevil")), "gateway"),
+        (&with("realm", json!("a\u{7}")), "realm"),
+        // O "a" é o cirílico, e a marca de direção inverte o que vem depois.
+        (&with("host", json!("vpn.ex\u{430}mple.com")), "gateway"),
+        (&with("name", json!("Corp\u{202e}x")), "name"),
+        // Na lista, estes seriam iguais a "Corp".
+        (&with("name", json!("Co\u{200b}rp")), "name has invisible"),
+        (&with("name", json!("Corp\u{200d}")), "name has invisible"),
+        (&with("name", json!("Corp\u{e0041}")), "name has invisible"),
+        (&with("name", json!("x".repeat(70_000))), "name is too long"),
+        (&with("realm", json!("x".repeat(70_000))), "realm is too long"),
+        (&with("host", json!("-vpn.example.com")), "gateway"),
+        (&with("host", json!(format!("{}.example.com", "x".repeat(250)))), "gateway"),
+        (&json!({"version": 0, "profile": shared_corp()["profile"]}).to_string(), "not a VPN Connect Profile file"),
+        (&with("dns_domains", json!(["bad_domain!"])), "Invalid DNS domain"),
+        (&with("routes", json!(["0.0.0.0/0"])), "Invalid network"),
+        (&with("trusted_certs", json!(["abc"])), "sha256"),
+    ];
+    for (content, why) in cases {
+        let file = home.file("bad.vpnconnect", content);
+        let out = home.run(&["profile", "import", &file, "--trust-certs", "--json"]);
+        assert_refused(&out, 1, "INVALID_PROFILE_FILE");
+        let message = json_err(&out)["error"]["message"].as_str().unwrap().to_string();
+        assert!(message.contains(why), "{why:?} is not in {message:?}");
+    }
+    assert!(!home.0.join("profiles.json").exists());
+
+    let missing = home.0.join("missing.vpnconnect");
+    assert_refused(&home.run(&["profile", "import", missing.to_str().unwrap(), "--json"]), 255, "INVALID_ARGUMENT");
+}
+
+#[test]
+fn a_refused_value_of_the_file_does_not_reach_the_terminal_as_it_came() {
+    let home = Home::new();
+    for key in ["dns_domains", "routes"] {
+        let mut file = shared_corp();
+        file["profile"][key] = json!(["\u{1b}[31mbad\u{202e}\nvalue"]);
+        let file = home.file("bad.vpnconnect", file.to_string());
+        let out = home.run(&["profile", "import", &file]);
+        assert_eq!(out.status.code(), Some(1));
+        let shown = text(&out.stderr);
+        assert!(shown.contains("bad") && shown.trim_end().chars().all(|c| !c.is_control() && c != '\u{202e}'), "{shown:?}");
+    }
+}
+
+#[test]
+fn profile_import_keeps_an_emoji_in_the_name_and_a_repeated_certificate_once() {
+    let home = Home::new();
+    let mut file = shared_corp();
+    file["profile"]["name"] = json!("\u{2601}\u{fe0f} Corp \u{1f468}\u{200d}\u{1f4bb}");
+    file["profile"]["trusted_certs"] = json!([DIGEST, DIGEST.to_uppercase()]);
+    let file = home.file("Corp.vpnconnect", file.to_string());
+    let out = home.run(&["profile", "import", &file, "--trust-certs", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(home.stored_profiles()[0]["name"], "\u{2601}\u{fe0f} Corp \u{1f468}\u{200d}\u{1f4bb}");
+    assert_eq!(home.stored_profiles()[0]["trusted_certs"], json!([DIGEST]));
+}
+
+/// O host é digitado livre, e este levaria o usuário dentro do arquivo.
+#[test]
+fn profile_export_refuses_what_the_import_would_not_take() {
+    let home = Home::new();
+    let mut corp = full_profile();
+    corp["host"] = json!("https://alex@vpn.example.com");
+    home.profiles(json!([corp]));
+    let out = home.run(&["profile", "export", "Corp", "--json"]);
+    assert_refused(&out, 1, "INVALID_PROFILE_FILE");
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn profile_import_ignores_what_a_profile_file_never_carries() {
+    let home = Home::new();
+    let mut file = shared_corp();
+    for (key, value) in [("id", json!("p1")), ("username", json!("mallory")), ("password", json!("x")), ("auto_trust", json!(true)), ("ignore_cert_errors", json!(true))] {
+        file["profile"][key] = value;
+    }
+    let file = home.file("Corp.vpnconnect", file.to_string());
+    let out = home.run(&["profile", "import", &file, "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let shown = json_out(&out);
+    assert_eq!((&shown["username"], &shown["auto_trust"], &shown["has_password"]), (&Value::Null, &json!(false), &json!(false)));
+    assert_ne!(shown["id"], "p1");
+}
+
+/// O `>` do Windows PowerShell grava a saída em UTF-16, com a marca e `\r\n`, e um editor pode pôr a de UTF-8.
+#[test]
+fn profile_import_reads_the_file_as_windows_rewrites_it() {
+    let pretty = format!("{:#}", shared_corp()).replace('\n', "\r\n").replace("Corp\"", "São Paulo\"");
+    let marked = format!("\u{feff}{pretty}");
+    let utf16 = |to: fn(u16) -> [u8; 2]| marked.encode_utf16().flat_map(to).collect::<Vec<u8>>();
+    for content in [marked.clone().into_bytes(), utf16(u16::to_le_bytes), utf16(u16::to_be_bytes)] {
+        let home = Home::new();
+        let file = home.file("Corp.vpnconnect", content);
+        let out = home.run(&["profile", "import", &file, "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(home.stored_profiles()[0]["name"], "São Paulo");
+    }
+}
+
 #[test]
 fn profile_add_saml_never_requires_otp() {
     let home = Home::new();

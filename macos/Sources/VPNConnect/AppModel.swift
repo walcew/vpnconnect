@@ -26,11 +26,12 @@ final class AppModel: ObservableObject {
 
     func select(_ id: String) { facade?.selectProfile(id: id) }
     func perform(_ command: Command) {
-        // A janela de Log é da casca: o Rust só diz quando o comando dela vale.
-        if case .showLog = command {
-            AppWindows.show(LogView.id)
-        } else {
-            facade?.perform(command: command)
+        switch command {
+        // A janela de Log e os seletores de arquivo são da casca: o Rust só diz quando os comandos deles valem.
+        case .showLog: AppWindows.show(LogView.id)
+        case .importProfile: ProfileFiles.choose { self.facade?.importProfile(path: $0) }
+        case .exportProfile(let id, let name): ProfileFiles.save(as: name) { self.facade?.exportProfile(profileId: id, path: $0) }
+        default: facade?.perform(command: command)
         }
     }
     func submitCode(_ id: UInt64, _ code: String) { facade?.submitCode(id: id, code: code) }
@@ -76,6 +77,16 @@ final class AppModel: ObservableObject {
             Notifications.shared.whenHandedOver {
                 RunLoop.main.perform(inModes: [.common, .modalPanel]) { (NSApp as? Application)?.leave() }
                 CFRunLoopWakeUp(CFRunLoopGetMain())
+            }
+        }
+
+        func onAlert(alert: Alert) {
+            DispatchQueue.main.async {
+                let shown = NSAlert()
+                shown.messageText = alert.title
+                shown.informativeText = alert.message
+                shown.addButton(withTitle: alert.close)
+                if let window = AppWindows.front { shown.beginSheetModal(for: window) } else { shown.runModal() }
             }
         }
 

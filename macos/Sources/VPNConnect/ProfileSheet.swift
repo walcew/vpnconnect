@@ -11,6 +11,7 @@ struct ProfileSheet: View {
     let onAskDelete: () -> Void
     let onCancelDelete: () -> Void
     let onDelete: () -> Void
+    let onPerform: (Command) -> Void
     /// Entrega onde fica o que se digita, para a pergunta do Quit. Quem recebe o guarda por referência
     /// fraca: nada se apaga na saída de uma sheet, que assim não apaga o da seguinte.
     let onShow: (Typed) -> Void
@@ -24,6 +25,7 @@ struct ProfileSheet: View {
         onAskDelete: @escaping () -> Void,
         onCancelDelete: @escaping () -> Void,
         onDelete: @escaping () -> Void,
+        onPerform: @escaping (Command) -> Void,
         onShow: @escaping (Typed) -> Void
     ) {
         self.editor = editor
@@ -32,6 +34,7 @@ struct ProfileSheet: View {
         self.onAskDelete = onAskDelete
         self.onCancelDelete = onCancelDelete
         self.onDelete = onDelete
+        self.onPerform = onPerform
         self.onShow = onShow
         _typed = StateObject(wrappedValue: Typed(editor))
     }
@@ -50,7 +53,7 @@ struct ProfileSheet: View {
 
         init(_ editor: ProfileEditor) {
             draft = editor.draft
-            advanced = editor.focusNetworks
+            advanced = editor.advanced
         }
     }
 
@@ -112,6 +115,9 @@ struct ProfileSheet: View {
                     .padding(.horizontal, 20)
             }
             HStack(spacing: 8) {
+                if let button = editor.import {
+                    CommandButton(button: button, perform: onPerform)
+                }
                 if let delete = editor.delete {
                     Button(delete.label, role: .destructive, action: onAskDelete)
                         .foregroundStyle(.red)
@@ -140,8 +146,15 @@ struct ProfileSheet: View {
         .interactiveDismissDisabled()
         .background(ConfirmationAlert(confirmation: editor.deleteConfirmation, onCancel: onCancelDelete, onConfirm: onDelete))
         .onAppear {
-            focused = editor.focusNetworks ? .networks : .name
             onShow(typed)
+            guard editor.fills > 0 else {
+                focused = editor.focusNetworks ? .networks : .name
+                return
+            }
+            // Na volta seguinte do run loop: numa sheet já aberta, o campo de antes leva o foco embora ao sair.
+            DispatchQueue.main.async { focused = .name }
+            // Com o foco no campo, o VoiceOver não diria de onde veio o que o preencheu.
+            announce(editor.notice)
         }
         // O valor vem do parâmetro: aqui, `editor` ainda é o de antes.
         .onChange(of: editor.error) { error in

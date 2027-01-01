@@ -66,16 +66,19 @@ sealed partial class EditorPage : Grid
     /// salvaria.
     readonly Button delete = new() { AllowFocusWhenDisabled = true, Resources = Styles.Destructive() };
     readonly TextBlock deleteHint = Caption();
+    /// No lugar do Delete, que só existe na edição.
+    readonly CommandButton import;
     readonly Button save = new() { Style = Styles.Get("AccentButtonStyle"), MinWidth = 96, AllowFocusWhenDisabled = true };
     readonly Button cancel = new() { MinWidth = 96 };
     readonly Grid footer;
 
     public ulong Id { get; }
+    public ulong Fills { get; }
 
-    public EditorPage(ProfileEditor editor, Facade facade)
+    public EditorPage(ProfileEditor editor, Facade facade, Action<Command> perform)
     {
         this.facade = facade;
-        Id = editor.Id;
+        (Id, Fills) = (editor.Id, editor.Fills);
         savedAuthType = editor.SavedAuthType;
         shown = editor;
         draft = editor.Draft;
@@ -112,7 +115,7 @@ sealed partial class EditorPage : Grid
             Header = form.Advanced,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            IsExpanded = editor.FocusNetworks,
+            IsExpanded = editor.Advanced,
             Content = new StackPanel
             {
                 Spacing = 16,
@@ -179,6 +182,7 @@ sealed partial class EditorPage : Grid
         };
         cancel.Click += (_, _) => facade.CloseEditor(Id);
         delete.Click += (_, _) => facade.AskDeleteProfile(Id);
+        import = new CommandButton(perform);
         footer = new Grid
         {
             ColumnSpacing = 8,
@@ -190,7 +194,7 @@ sealed partial class EditorPage : Grid
                 new ColumnDefinition { Width = GridLength.Auto },
             },
             RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = GridLength.Auto } },
-            Children = { delete, deleteHint, save, cancel },
+            Children = { import, delete, deleteHint, save, cancel },
         };
         SetColumn(save, 2);
         SetColumn(cancel, 3);
@@ -260,6 +264,9 @@ sealed partial class EditorPage : Grid
         cancel.IsEnabled = editor.CanCancel;
         delete.Visibility = editor.Delete is null ? Visibility.Collapsed : Visibility.Visible;
         delete.Content = editor.Delete?.Label;
+        import.Visibility = editor.Import is null ? Visibility.Collapsed : Visibility.Visible;
+        if (editor.Import is not null)
+            import.Render(editor.Import);
         deleteHint.Text = editor.Delete?.Hint ?? "";
         AutomationProperties.SetHelpText(delete, deleteHint.Text);
         PlaceHint();

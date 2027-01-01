@@ -54,6 +54,7 @@ struct Sidebar: View {
                 CommandButton(button: menu.session, perform: onPerform)
                 Divider()
                 CommandButton(button: menu.edit, perform: onPerform)
+                CommandButton(button: menu.export, perform: onPerform)
                 CommandButton(button: menu.delete, perform: onPerform)
             }
         } primaryAction: { ids in

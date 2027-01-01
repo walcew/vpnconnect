@@ -20,6 +20,7 @@ sealed partial class ProfilePanel : Grid
     };
     readonly CommandButton edit;
     readonly CommandButton showLog;
+    readonly CommandMenuItem export;
     readonly CommandMenuItem delete;
     readonly NoticeBar helperNotice;
     readonly PanelHeaderView header;
@@ -35,6 +36,7 @@ sealed partial class ProfilePanel : Grid
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
         edit = new CommandButton(perform, "\uE70F") { Style = Styles.Get("ToolbarButtonStyle") };
         showLog = new CommandButton(perform, "\uE8E4") { Style = Styles.Get("ToolbarButtonStyle") };
+        export = new CommandMenuItem(perform);
         delete = new CommandMenuItem(perform);
         Shortcut.Delete.Describe(delete);
         var texts = VpnconnectCoreMethods.AppMenuTexts();
@@ -45,7 +47,7 @@ sealed partial class ProfilePanel : Grid
         {
             Style = Styles.Get("ToolbarButtonStyle"),
             Content = new FontIcon { Glyph = "\uE712", FontSize = 16 },
-            Flyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight, Items = { delete, help } },
+            Flyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight, Items = { export, delete, help } },
         };
         AutomationProperties.SetName(more, texts.More);
         ToolTipService.SetToolTip(more, texts.More);
@@ -90,6 +92,7 @@ sealed partial class ProfilePanel : Grid
         edit.Render(snapshot.Edit);
         edit.Visibility = snapshot.SelectedId is null ? Visibility.Collapsed : Visibility.Visible;
         showLog.Render(snapshot.Commands.ShowLog);
+        export.Render(snapshot.Commands.Export);
         delete.Render(snapshot.Commands.Delete);
         // Enquanto o Helper é trocado, o aviso é o andamento, e não o defeito.
         var helper = snapshot.Settings.Helper;

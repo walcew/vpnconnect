@@ -13,7 +13,7 @@ mod throughput;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -24,10 +24,12 @@ use crate::helper_client::{Cause, Credentials, Question, Totals};
 use crate::helper_installer::{HelperStatus, Installer};
 use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices, STILL_UP_NOTICE};
+use crate::paths::write_atomic;
+use crate::plain_text::plain;
 use crate::profile_store::{DeleteProfileError, ProfileStore};
 use crate::settings_store::SettingsStore;
 use crate::wording::the_vault;
-use crate::{cli, helper_client, keychain, preconnect};
+use crate::{cli, helper_client, keychain, preconnect, profile_file};
 use editor::{Editor, Phase};
 pub use editor::*;
 use helper::{Requester, Requests, SavedPassword};
@@ -55,10 +57,20 @@ pub trait FacadeObserver: Send {
     fn on_show_window(&self);
     /// Mostrar esta notificação do sistema, uma vez. Vem antes do snapshot do que a causou.
     fn on_notify(&self, title: String, body: String);
+    /// Mostrar este aviso na janela, uma vez: algo que a pessoa pediu não saiu, e nada no snapshot o diz.
+    fn on_alert(&self, alert: Alert);
     /// O log mudou: ler com [`Facade::log_since`]. Até essa leitura não chega outro aviso.
     fn on_log_changed(&self);
     /// O [`Facade::quit`] terminou: o app pode sair. Uma vez só.
     fn on_ready_to_quit(&self);
+}
+
+/// Um aviso com um botão só.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Alert {
+    pub title: String,
+    pub message: String,
+    pub close: String,
 }
 
 /// O que muda o estado: as ações da casca e o que o Helper conta.
@@ -77,6 +89,13 @@ enum Action {
     ChooseLoginOption(u64, String),
     /// O Save da sheet `id`, com a senha digitada.
     SaveProfile { id: u64, draft: ProfileDraft, password: String },
+    /// A pessoa escolheu este arquivo para importar.
+    ImportProfile { path: String },
+    /// O que havia nele. `into` é a sheet que estava aberta na escolha.
+    FileRead { into: Option<u64>, file: String, result: Result<VpnProfile, String> },
+    ExportProfile { profile_id: String, path: String },
+    /// O arquivo não foi gravado, por este motivo.
+    ExportFailed(String),
     CloseEditor(u64),
     /// O fim da gravação da senha da sheet `id`.
     PasswordSaved { id: u64, result: Result<SavedPassword, String> },
@@ -290,6 +309,18 @@ impl Facade {
         let _ = self.actions.send(Action::SaveProfile { id, draft, password });
     }
 
+    /// Preenche a sheet de New Profile, aberta se preciso, com o Arquivo de Profile em `path`, ou diz nela por que
+    /// não deu. Nada é gravado antes do Save.
+    pub fn import_profile(&self, path: String) {
+        let _ = self.actions.send(Action::ImportProfile { path });
+    }
+
+    /// Grava o Arquivo de Profile em `path`, por cima do que houver. Se não der, avisa por
+    /// [`FacadeObserver::on_alert`].
+    pub fn export_profile(&self, profile_id: String, path: String) {
+        let _ = self.actions.send(Action::ExportProfile { profile_id, path });
+    }
+
     /// Pede a confirmação para excluir o Profile da sheet `id`.
     pub fn ask_delete_profile(&self, id: u64) {
         let _ = self.actions.send(Action::AskDelete(id));
@@ -364,6 +395,9 @@ impl Facade {
                         | Action::Trust(_)
                         | Action::ChooseLoginOption(..)
                         | Action::SaveProfile { .. }
+                        // E não o `ImportProfile`, que só começa a leitura.
+                        | Action::FileRead { .. }
+                        | Action::ExportProfile { .. }
                         | Action::CloseEditor(_)
                         | Action::AskDelete(_)
                         | Action::CancelDelete(_)
@@ -379,6 +413,9 @@ impl Facade {
                 // Antes da saída, que pode levar um aviso junto.
                 for (title, body) in state.notify.drain(..) {
                     observer.on_notify(title, body);
+                }
+                for alert in state.alerts.drain(..) {
+                    observer.on_alert(alert);
                 }
                 if leaving {
                     observer.on_ready_to_quit();
@@ -444,6 +481,8 @@ struct State {
     read: bool,
     /// As notificações que a casca ainda tem de mostrar: título e corpo.
     notify: Vec<(String, String)>,
+    /// Os avisos que a casca ainda tem de mostrar.
+    alerts: Vec<Alert>,
     push_hint: Option<PushHint>,
     /// O canal de eventos está aberto. Sem Helper, o aviso de que ele sumiu se repete a cada tentativa.
     channel_open: bool,
@@ -486,6 +525,7 @@ impl State {
             notices: SessionNotices::default(),
             read: false,
             notify: Vec::new(),
+            alerts: Vec::new(),
         };
         state.reload();
         state.helper.check_helper();
@@ -527,7 +567,7 @@ impl State {
                     self.disconnect();
                 }
             }
-            Action::Perform(Command::ShowLog) => {}
+            Action::Perform(Command::ShowLog | Command::ImportProfile | Command::ExportProfile { .. }) => {}
             Action::Perform(Command::SetAutoReconnect { on }) => self.settings.change(|s| s.auto_reconnect = on),
             Action::Perform(Command::SetDnsFallback { on }) => self.settings.change(|s| s.dns_fallback = on),
             Action::Perform(Command::InstallHelper) => {
@@ -552,6 +592,49 @@ impl State {
                 self.open_editor(|id, profiles| profiles.iter().find(|p| p.id == profile_id).map(|p| Editor::edit(id, p, focus_networks)));
             }
             Action::SaveProfile { id, draft, password } => self.save(id, draft, password),
+            Action::ExportProfile { profile_id, path } => {
+                // O que está gravado agora: a CLI pode ter mudado o Profile com o seletor aberto.
+                let found = self.store.as_ref().map_err(Clone::clone).and_then(|store| store.get_by_id(&profile_id));
+                let actions = self.actions.clone();
+                std::thread::spawn(move || {
+                    let content = found.and_then(|p| p.ok_or("This Profile was removed.".into())).and_then(|p| profile_file::content(&p));
+                    let written = content.and_then(|content| write_atomic(Path::new(&path), &format!("{content:#}\n")).map_err(|e| format!("{e}.")));
+                    if let Err(reason) = written {
+                        let _ = actions.send(Action::ExportFailed(reason));
+                    }
+                });
+            }
+            Action::ExportFailed(reason) => {
+                self.alerts.push(Alert { title: "Couldn’t export this Profile".into(), message: reason, close: "OK".into() });
+            }
+            Action::ImportProfile { path } => {
+                let into = self.editor.as_ref().map(|e| e.id);
+                let actions = self.actions.clone();
+                // O arquivo pode estar na nuvem ou na rede, e demorar.
+                std::thread::spawn(move || {
+                    let bytes = std::fs::File::open(&path).and_then(profile_file::read).map_err(|e| format!("{e}."));
+                    let result = bytes.and_then(|bytes| profile_file::parse(&bytes));
+                    let file = Path::new(&path).file_name().unwrap_or_default().to_string_lossy();
+                    let _ = actions.send(Action::FileRead { into, file: shortened(&plain(&file)), result });
+                });
+            }
+            Action::FileRead { into, file, result } => {
+                if into.is_none() {
+                    // Um pedido de login, ou outra sheet, chegou antes.
+                    if !snapshot::can_open_editor(self.editor.as_ref(), &self.session) {
+                        let message = "Close what is open in the window and import it again.".into();
+                        self.alerts.push(Alert { title: format!("Couldn’t import “{file}”"), message, close: "OK".into() });
+                        return;
+                    }
+                    self.open_editor(|id, _| Some(Editor::create(id)));
+                }
+                // Fechada durante a leitura, a sheet não volta, nem o arquivo dela vai para outra.
+                let Some(editor) = self.editor.as_mut().filter(|e| into.is_none_or(|id| e.id == id) && e.imports()) else { return };
+                match result {
+                    Ok(profile) => editor.fill(&file, &profile),
+                    Err(reason) => editor.refuse(format!("Couldn’t import “{file}”. {reason}")),
+                }
+            }
             Action::CloseEditor(id) => {
                 // Com o Keychain já mexido, o resto do Save ou da exclusão está na fila: ele termina.
                 let busy = self.editor.as_ref().is_some_and(Editor::busy);

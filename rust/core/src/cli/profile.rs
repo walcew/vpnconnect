@@ -1,17 +1,20 @@
 //! `vpnconnect profile`: os Profiles e o que a GUI faz com eles. Grava pelo `ProfileStore` e pelo
 //! Keychain, os mesmos da GUI, então a validação e o formato em disco são os dela.
 
+use std::fs::File;
 use std::io::{IsTerminal, Read};
+use std::path::Path;
 
 use serde_json::{json, Value};
 
 use super::args::{self, Auth, Fields, ProfileCmd};
-use super::{output, target, CliError, Out};
+use super::{console, output, target, CliError, Out};
 
 /// Por que o Check Point recusa o OTP antecipado; nas mensagens de `INVALID_ARGUMENT`.
 pub(super) const CHECKPOINT_OTP: &str = "its gateway asks for the OTP during the login: send it with `vpnconnect otp <code>`";
 use crate::keychain;
 use crate::models::{AuthType, Engine, VpnProfile};
+use crate::profile_file;
 use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, DeleteProfileError, ProfileStore};
 
 pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
@@ -40,6 +43,24 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
                 ensure_name_free(&store, &p)?;
             }
             save(out, &store, p)?;
+        }
+        ProfileCmd::Export { profile } => {
+            let p = target::resolve(&profile)?;
+            let file = profile_file::content(&p)
+                .map_err(|m| CliError::refused("INVALID_PROFILE_FILE", format!("Cannot export '{}': {m}", p.name)))?;
+            out.emit(&file, || format!("{}\n", console::json(format!("{file:#}"))));
+        }
+        ProfileCmd::Import { file, name, trust_certs } => {
+            let mut p = profile_file::parse(&read_file(&file)?)
+                .map_err(|m| CliError::refused("INVALID_PROFILE_FILE", format!("Cannot import '{}': {m}", file.display())))?;
+            if let Some(name) = name {
+                p.name = required("name", name)?;
+            }
+            ensure_name_free(&store, &p)?;
+            let skipped = if trust_certs { Vec::new() } else { std::mem::take(&mut p.trusted_certs) };
+            let mut created = view(&store.save_profile(p, None).map_err(CliError::cli)?)?;
+            created["skipped_certs"] = json!(skipped);
+            print_view(out, &created);
         }
         ProfileCmd::Rm { profile } => {
             let p = target::resolve(&profile)?;
@@ -85,12 +106,15 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Aplica as flags passadas, e só elas, ao Profile.
-fn apply(p: &mut VpnProfile, name: Option<String>, host: Option<String>, f: &Fields) -> Result<(), CliError> {
-    let required = |flag: &str, value: String| match value.trim() {
+fn required(flag: &str, value: String) -> Result<String, CliError> {
+    match value.trim() {
         "" => Err(CliError::failure("INVALID_ARGUMENT", format!("--{flag} cannot be empty"))),
         v => Ok(v.to_string()),
-    };
+    }
+}
+
+/// Aplica as flags passadas, e só elas, ao Profile.
+fn apply(p: &mut VpnProfile, name: Option<String>, host: Option<String>, f: &Fields) -> Result<(), CliError> {
     if p.engine == Engine::Checkpoint && f.otp_required {
         return Err(CliError::failure("INVALID_ARGUMENT", format!("--otp-required does not apply to a Check Point Profile: {CHECKPOINT_OTP}")));
     }
@@ -176,6 +200,18 @@ fn read_password() -> Result<String, CliError> {
     Ok(password.to_string())
 }
 
+/// O conteúdo do arquivo, ou da stdin com `-`. Nunca espera alguém digitar: com um terminal na stdin, falha.
+fn read_file(path: &Path) -> Result<Vec<u8>, CliError> {
+    let bytes = if path != Path::new("-") {
+        File::open(path).and_then(profile_file::read)
+    } else if std::io::stdin().is_terminal() {
+        return Err(CliError::failure("INVALID_ARGUMENT", "stdin is a terminal: pipe the file in, this command never prompts"));
+    } else {
+        profile_file::read(std::io::stdin())
+    };
+    bytes.map_err(|e| CliError::failure("INVALID_ARGUMENT", format!("Cannot read '{}': {e}", path.display())))
+}
+
 /// O Profile como a CLI o mostra: sem `extra_args`, nunca com a senha, só se ela existe.
 fn view(p: &VpnProfile) -> Result<Value, CliError> {
     let has_password = keychain::get_password(&p.id).map_err(CliError::cli)?.is_some_and(|s| !s.is_empty());
@@ -189,14 +225,17 @@ fn view(p: &VpnProfile) -> Result<Value, CliError> {
 }
 
 fn print(out: &Out, p: &VpnProfile) -> Result<(), CliError> {
-    let v = view(p)?;
-    out.emit(&v, || {
-        ["id", "name", "engine", "host", "port", "auth", "username", "realm", "otp_required", "auto_trust", "trusted_certs", "dns_domains", "routes", "has_password"]
+    print_view(out, &view(p)?);
+    Ok(())
+}
+
+fn print_view(out: &Out, v: &Value) {
+    out.emit(v, || {
+        ["id", "name", "engine", "host", "port", "auth", "username", "realm", "otp_required", "auto_trust", "trusted_certs", "skipped_certs", "dns_domains", "routes", "has_password"]
             .into_iter()
             .filter_map(|key| output::text(&v[key]).map(|text| format!("{:<14} {text}\n", format!("{key}:"))))
             .collect()
     });
-    Ok(())
 }
 
 fn table(views: &[Value]) -> String {

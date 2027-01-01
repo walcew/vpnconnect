@@ -1,5 +1,7 @@
 //! A linha de comando. Nomes de comando e de opção em inglês e estáveis; help só em inglês.
 
+use std::path::PathBuf;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use super::browser::BrowserCommand;
@@ -135,8 +137,8 @@ pub enum Cmd {
         password itself is never printed. `ls` prints an array of them.\n\n\
         \"routes\" are the networks that go through the VPN (--route). Empty, the gateway decides, and it may send \
         everything through the VPN (full tunnel). Set, only those networks use the tunnel, whatever the gateway sends.\n\n\
-        Profile names are unique. Refusals (exit 1): PROFILE_NAME_TAKEN, INVALID_DNS_DOMAIN, INVALID_ROUTE, \
-        INVALID_CERT_DIGEST. Bad usage (exit 255): INVALID_ARGUMENT.")]
+        Profile names are unique. Refusals (exit 1): PROFILE_NAME_TAKEN, INVALID_PROFILE_FILE, INVALID_DNS_DOMAIN, \
+        INVALID_ROUTE, INVALID_CERT_DIGEST. Bad usage (exit 255): INVALID_ARGUMENT.")]
     Profile(ProfileCmd),
     /// Show or change the app settings
     #[command(subcommand, long_about = "Show or change the app settings, stored in the same file the app uses. \
@@ -246,6 +248,34 @@ pub enum ProfileCmd {
         host: Option<String>,
         #[command(flatten)]
         fields: Fields,
+    },
+    /// Write a Profile as a file to send to someone else
+    #[command(long_about = "Write a Profile to stdout as a Profile file, for someone else to import: \
+        `vpnconnect profile export Corp > Corp.vpnconnect`. It carries the name, engine, gateway, port, \
+        authentication, OTP flag, realm, DNS domains, networks and trusted certificates. The user name, the password \
+        and auto-trust never go in it: each person has their own. A Profile with a value no import would take, such as \
+        an invalid host, is refused with INVALID_PROFILE_FILE. The output is JSON either way; --json puts it on one line.")]
+    Export {
+        /// Profile id or exact name
+        profile: String,
+    },
+    /// Create a Profile from a file someone sent you, and print it
+    #[command(long_about = "Create a Profile from a Profile file (`profile export`, or Export Profile in the app), and \
+        print it. It always creates a new Profile: one that exists is never changed. A name already in use is \
+        refused with PROFILE_NAME_TAKEN; --name gives another. A file that is not a Profile file, or has an invalid \
+        value, is refused with INVALID_PROFILE_FILE.\n\n\
+        The file has no user name or password: set them with `profile edit --username` and `profile set-password`. \
+        Its trusted certificates stay out unless --trust-certs is passed, and \"skipped_certs\" lists the ones left \
+        out; `profile trust` adds one later. Only a human decides whether to trust a certificate.")]
+    Import {
+        /// Path of the file, or - to read it from stdin
+        file: PathBuf,
+        /// Name for the new Profile, instead of the one in the file
+        #[arg(long)]
+        name: Option<String>,
+        /// Trust the certificates the file lists
+        #[arg(long)]
+        trust_certs: bool,
     },
     /// Delete a Profile and its saved password; asks nothing
     #[command(long_about = concat!("Delete a Profile and its saved password; asks nothing. Refused with SESSION_ACTIVE \

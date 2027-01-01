@@ -7,7 +7,7 @@ using WinRT;
 namespace VPNConnect;
 
 /// As confirmações da janela na vaga de diálogo: a da exclusão, que o Rust abre e retira, e a de sair. Nas duas, o
-/// Cancel é o padrão, e só o outro botão é um sim.
+/// Cancel é o padrão, e só o outro botão é um sim. Os avisos saem pela mesma vaga.
 sealed class Confirmations(DialogSlot slot, Facade facade)
 {
     /// A da exclusão, até o Rust a retirar: já respondida, um snapshot de antes da resposta não a reabre.
@@ -35,6 +35,23 @@ sealed class Confirmations(DialogSlot slot, Facade facade)
     /// e um que chegue a fecha.
     public async Task<bool> MayQuit(Confirmation question) =>
         await slot.Confirm(Dialog(question)) == ContentDialogResult.Primary;
+
+    /// Um aviso sem nada a decidir. Espera a vez: com um pedido de login na vaga ele se perderia, e de outra
+    /// confirmação tomaria o lugar.
+    public void Tell(Alert alert)
+    {
+        if (!slot.Busy)
+        {
+            _ = slot.Confirm(Dialog(new Confirmation(alert.Title, alert.Message, alert.Close, "")));
+            return;
+        }
+        void Later()
+        {
+            slot.Emptied -= Later;
+            Tell(alert);
+        }
+        slot.Emptied += Later;
+    }
 
     async void AskToDelete(ulong editor, Confirmation question)
     {
