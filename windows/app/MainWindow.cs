@@ -60,7 +60,7 @@ sealed partial class MainWindow : Window
         this.KeepMinimumSize(root, 720, 480);
 
         facade = new Facade(new Observer(
-            DispatcherQueue, Render, panel.RenderThroughput, Open, () => log?.Read(), readyToQuit, Leave));
+            DispatcherQueue, Render, panel.RenderThroughput, Open, alert => confirmations!.Tell(alert), () => log?.Read(), readyToQuit, Leave));
         var slot = new DialogSlot(root);
         slot.Emptied += () => editor?.TakeFocus();
         logins = new LoginDialogs(slot, facade);
@@ -92,11 +92,22 @@ sealed partial class MainWindow : Window
 
     void Perform(Command command)
     {
-        // A janela de Log é da casca: o Rust só diz quando o comando dela vale.
-        if (command is Command.ShowLog)
-            ShowLog();
-        else
-            facade.Perform(command);
+        switch (command)
+        {
+            // A janela de Log e os seletores de arquivo são da casca: o Rust só diz quando os comandos deles valem.
+            case Command.ShowLog:
+                ShowLog();
+                break;
+            case Command.ImportProfile:
+                ImportProfile();
+                break;
+            case Command.ExportProfile export:
+                ExportProfile(export.ProfileId, export.FileName);
+                break;
+            default:
+                facade.Perform(command);
+                break;
+        }
     }
 
     /// Abre a que o X escondeu, no painel, ou traz para a frente a que já está aberta.
@@ -171,10 +182,11 @@ sealed partial class MainWindow : Window
 
     void RenderEditor(ProfileEditor? shown)
     {
-        if (shown?.Id != editor?.Id)
+        // Um arquivo importado recomeça a página, e o que estava digitado vai embora com a anterior.
+        if (shown?.Id != editor?.Id || shown?.Fills != editor?.Fills)
         {
             var closed = editor;
-            editor = shown is null ? null : new EditorPage(shown, facade);
+            editor = shown is null ? null : new EditorPage(shown, facade, Perform);
             if (editor is not null)
                 CloseSettings();
             panel.Visibility = editor is null ? Visibility.Visible : Visibility.Collapsed;
@@ -199,12 +211,13 @@ sealed partial class MainWindow : Window
     /// Recebe os snapshots na thread do Rust e os leva, na ordem, para a da interface.
     sealed class Observer(
         DispatcherQueue ui, Action<Snapshot> render, Action<Throughput> renderThroughput, Action showWindow,
-        Action readLog, ManualResetEventSlim readyToQuit, Action leave) : FacadeObserver
+        Action<Alert> tell, Action readLog, ManualResetEventSlim readyToQuit, Action leave) : FacadeObserver
     {
         public void OnSnapshot(Snapshot snapshot) => ui.TryEnqueue(() => render(snapshot));
         public void OnThroughput(Throughput throughput) => ui.TryEnqueue(() => renderThroughput(throughput));
         public void OnOpenUrl(string url) => ui.TryEnqueue(() => OpenUrl(url));
         public void OnShowWindow() => ui.TryEnqueue(() => showWindow());
+        public void OnAlert(Alert alert) => ui.TryEnqueue(() => tell(alert));
         public void OnNotify(string title, string body) => Notifications.Show(title, body);
         // Atrás do desenho e do teclado, para uma rajada de linhas não os atrasar.
         public void OnLogChanged() => ui.TryEnqueue(DispatcherQueuePriority.Low, () => readLog());
