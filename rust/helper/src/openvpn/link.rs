@@ -36,15 +36,15 @@ impl Link {
             }
             self.buf.reserve(READ_CHUNK);
             match self.stream.read_buf(&mut self.buf).await {
-                Ok(0) => return Err("connection closed by the gateway".into()),
+                Ok(0) => return Err("Connection closed by the gateway".into()),
                 Ok(_) => {}
-                Err(e) => return Err(format!("read failed: {}", e)),
+                Err(e) => return Err(format!("Read failed: {}", e)),
             }
         }
     }
 
     pub async fn send(&mut self, packet: &[u8]) -> Result<(), String> {
-        let len = u16::try_from(packet.len()).map_err(|_| "packet too large")?;
-        self.stream.write_all(&[&len.to_be_bytes()[..], packet].concat()).await.map_err(|e| format!("write failed: {}", e))
+        let len = u16::try_from(packet.len()).map_err(|_| "Packet too large")?;
+        self.stream.write_all(&[&len.to_be_bytes()[..], packet].concat()).await.map_err(|e| format!("Write failed: {}", e))
     }
 }

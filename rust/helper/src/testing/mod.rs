@@ -6,6 +6,7 @@ pub mod fake_gateway;
 pub mod fake_openvpn;
 pub mod fake_os;
 pub mod fake_server;
+pub mod weak_certs;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};

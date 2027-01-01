@@ -72,7 +72,7 @@ pub struct OpenVpnOptions {
     pub mute: Option<Mute>,
     /// Responde ao começo do TLS com estes bytes, e mais nada.
     pub raw_tls: Option<&'static [u8]>,
-    pub tls: &'static [&'static SupportedProtocolVersion],
+    pub tls: Vec<&'static SupportedProtocolVersion>,
     /// Fecha a conexão ao receber as credenciais.
     pub hang_up: bool,
 }
@@ -86,7 +86,7 @@ impl Default for OpenVpnOptions {
             certificate: GatewayCert::Server,
             mute: None,
             raw_tls: None,
-            tls: rustls::ALL_VERSIONS,
+            tls: rustls::ALL_VERSIONS.to_vec(),
             hang_up: false,
         }
     }
@@ -112,6 +112,7 @@ enum Order {
     Say(&'static str),
     /// Um pacote cru, sem o canal de controle.
     Raw(Vec<u8>),
+    HangUp,
 }
 
 struct Shared {
@@ -189,7 +190,7 @@ impl FakeOpenVpn {
         let cert = if let GatewayCert::Ready(der) = options.certificate { BASE64.decode(der.as_bytes()).unwrap().into() } else { cert };
         let signer = provider::sign::any_supported_type(&key).unwrap();
         let provider = Arc::new(provider::default_provider());
-        let builder = ServerConfig::builder_with_provider(provider.clone()).with_protocol_versions(options.tls).unwrap();
+        let builder = ServerConfig::builder_with_provider(provider.clone()).with_protocol_versions(&options.tls).unwrap();
         let builder = if options.client_cert {
             let mut roots = RootCertStore::empty();
             roots.add(authority.cert.der().clone()).unwrap();
@@ -290,6 +291,11 @@ impl FakeOpenVpn {
     /// O pedido de chaves novas do gateway.
     pub fn renew_keys(&self) {
         let _ = self.orders.send(Order::Raw([&[3 << 3 | 1][..], &SESSION, &[0], &[0; 4]].concat()));
+    }
+
+    /// Fecha o túnel aberto.
+    pub fn hang_up(&self) {
+        let _ = self.orders.send(Order::HangUp);
     }
 
     /// Espera o cliente abrir a primeira conexão.
@@ -471,7 +477,9 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
     let accepted = !options.password || (login.username == USERNAME && login.password == PASSWORD);
     shared.logins.lock().unwrap().push(login);
     if options.hang_up {
-        return None;
+        // Fecha só o lado que escreve: fechar com bytes por ler viraria um reset, e não um fim.
+        let _ = peer.tcp.shutdown().await;
+        return peer.stay_mute().await;
     }
     if options.mute == Some(Mute::Keys) {
         return peer.stay_mute().await;
@@ -519,6 +527,10 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
                 }
                 Order::Say(message) => peer.say(&[message.as_bytes(), b"\0"].concat()).await,
                 Order::Raw(packet) => peer.send(&packet).await,
+                Order::HangUp => {
+                    let _ = peer.tcp.shutdown().await;
+                    return peer.stay_mute().await;
+                }
             }
         }
     }

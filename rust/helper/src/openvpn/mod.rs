@@ -99,8 +99,13 @@ impl OpenVpn {
         if ciphers.is_empty() {
             return Err(format!("None of the Profile's ciphers is supported yet: {}", file.data_ciphers.join(", ")));
         }
+        let tls = tls::config(&file, key)?;
+        // O Profile mostra o primeiro gateway do arquivo, que pode ser o do UDP.
+        if (&remote.host, remote.port) != (&profile.host, profile.port) {
+            log(format!("using the TCP gateway {}:{}", remote.host, remote.port));
+        }
         Ok(Self {
-            tls: tls::config(&file, key)?,
+            tls,
             remote,
             auth: profile.auth,
             username,
@@ -378,7 +383,7 @@ async fn run(
                 match tokio::time::timeout_at(heard + silence, channel.handle(&packet)).await {
                     Ok(Ok(())) => heard = Instant::now(),
                     Ok(Err(e)) => return format!("Tunnel dropped: {}", e),
-                    Err(_) => return "Tunnel dropped: write timed out".into(),
+                    Err(_) => return "Tunnel dropped: Write timed out".into(),
                 }
                 for message in channel.messages.drain(..) {
                     let text = String::from_utf8_lossy(&message);
@@ -389,16 +394,16 @@ async fn run(
             Some(packet) = from_iface.recv() => packet,
             _ = tokio::time::sleep_until(sent + ping) => PING.to_vec(),
             _ = probe.notified() => PING.to_vec(),
-            _ = tokio::time::sleep_until(heard + silence) => return "Tunnel dropped: no response from the gateway".into(),
+            _ = tokio::time::sleep_until(heard + silence) => return "Tunnel dropped: No response from the gateway".into(),
         };
         let Some(packet) = data.seal(&out) else {
-            return "Tunnel dropped: the keys need to be renewed, which is not supported yet".into();
+            return "Tunnel dropped: The keys need to be renewed, which is not supported yet".into();
         };
         // Num TCP meio aberto a escrita travaria o laço: ela tem o mesmo prazo do silêncio do gateway.
         match tokio::time::timeout_at(heard + silence, channel.link.send(&packet)).await {
             Ok(Ok(())) => sent = Instant::now(),
             Ok(Err(e)) => return format!("Tunnel dropped: {}", e),
-            Err(_) => return "Tunnel dropped: write timed out".into(),
+            Err(_) => return "Tunnel dropped: Write timed out".into(),
         }
     }
 }

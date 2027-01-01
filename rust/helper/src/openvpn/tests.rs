@@ -1,14 +1,18 @@
 //! O Engine OpenVPN no seam da sessão: cliente do socket, sessão real, `FakeOs` e gateway OpenVPN falso.
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::engine::Tuning;
 use crate::net::Route;
-use crate::testing::fake_gateway::PROFILE_ID;
+use crate::session::Session;
+use crate::testing::fake_gateway::{FakeGateway, GatewayOptions, PROFILE_ID};
 use crate::testing::fake_openvpn::*;
 use crate::testing::fake_os::{FakeOs, OsCall};
-use crate::testing::{client, disconnect, start_with_os, Client};
+use crate::testing::{allow_all, client, disconnect, quick_reconnect, start_session, start_with_bandwidth_interval, start_with_os, weak_certs, Client};
 
 fn connect_cmd(profile: Value, password: &str, private_key: &str) -> Value {
     json!({"v": 2, "cmd": "connect", "profile": profile, "password": password, "private_key": private_key})
@@ -117,4 +121,579 @@ async fn certificate_and_password_go_together_and_no_secret_leaves_the_connect_b
             assert!(!frame.to_string().contains(secret), "secret leaked: {}", frame);
         }
     }
+}
+
+/// Conecta a um gateway com estas opções e devolve o estado `disconnected` em que o login termina.
+async fn failed_login(options: OpenVpnOptions, cmd: impl FnOnce(&FakeOpenVpn) -> Value) -> Value {
+    let gw = FakeOpenVpn::start(options).await;
+    let (path, _session, os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    let (state, _) = connect(&mut c, cmd(&gw)).await;
+    assert_eq!(state["state"], "disconnected", "{}", state);
+    assert!(os.calls().is_empty(), "{:?}", os.calls());
+    state
+}
+
+#[tokio::test]
+async fn refused_login_ends_with_login_failed_and_the_gateway_reason() {
+    let wrong = |gw: &FakeOpenVpn| connect_cmd(gw.profile(), "wrong", "");
+    let state = failed_login(OpenVpnOptions { password: true, ..Default::default() }, wrong).await;
+    assert_eq!((&state["cause"], &state["reason"]), (&json!("login-failed"), &json!("The gateway refused the login")));
+
+    let locked = OpenVpnOptions { push: vec!["AUTH_FAILED,Account\u{1b} locked".into()], ..Default::default() };
+    let state = failed_login(locked, |gw| connect_cmd(gw.profile(), PASSWORD, "")).await;
+    assert_eq!((&state["cause"], &state["reason"]), (&json!("login-failed"), &json!("The gateway refused the login: Account locked")));
+}
+
+#[tokio::test]
+async fn other_login_failures_are_not_a_refused_login() {
+    let cmd = |gw: &FakeOpenVpn| connect_cmd(gw.profile(), PASSWORD, "");
+    let code = |message: &str| OpenVpnOptions { push: vec![message.into()], ..Default::default() };
+    for (options, reason) in [
+        (OpenVpnOptions { hang_up: true, ..Default::default() }, "Connection closed by the gateway"),
+        (code("AUTH_FAILED,CRV1:R,E:abc:YW5h:Enter the code"), "The gateway asked for a code after the password, which is not supported yet"),
+        (code("INFO_PRE,WEB_AUTH::https://idp.example/"), "The gateway asked for another login step, which is not supported yet"),
+        (code("PUSH_REPLY,ping 10"), "The gateway assigned no tunnel address"),
+    ] {
+        let state = failed_login(options, cmd).await;
+        assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
+    }
+
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let state = failed_login(OpenVpnOptions::default(), |gw| connect_cmd(gw.profile_with("remotes", json!([{"host": "127.0.0.1", "port": closed, "proto": "tcp"}])), PASSWORD, "")).await;
+    assert_eq!(state["cause"], Value::Null);
+    assert!(state["reason"].as_str().unwrap().starts_with(&format!("Cannot reach 127.0.0.1:{}", closed)), "{}", state);
+}
+
+#[tokio::test]
+async fn gateway_certificate_must_come_from_the_file_authority_and_be_for_a_server() {
+    const NOT_A_SERVER: &str = "The gateway's certificate is not a server certificate";
+    for (certificate, reason) in [
+        (GatewayCert::OtherAuthority, "The gateway's certificate was not issued by the certificate authority in the .ovpn file"),
+        (GatewayCert::Client, NOT_A_SERVER),
+        (GatewayCert::NoUsage, NOT_A_SERVER),
+    ] {
+        // Nas duas versões do TLS que o Engine aceita.
+        for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+            let state = failed_login(OpenVpnOptions { certificate, tls: vec![version], ..Default::default() }, |gw| connect_cmd(gw.profile(), PASSWORD, "")).await;
+            assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
+            assert_eq!(state["cert_digest"], Value::Null);
+        }
+    }
+    // Sem o `remote-cert-tls` do arquivo, o certificado que não diz o uso passa.
+    let gw = FakeOpenVpn::start(OpenVpnOptions { certificate: GatewayCert::NoUsage, ..Default::default() }).await;
+    let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+    let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile_with("remote_cert_tls", json!(false)), PASSWORD, "")).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+}
+
+#[tokio::test]
+async fn verify_x509_name_is_checked_against_the_subject_or_the_common_name() {
+    for (name, matches, accepted) in [
+        ("vpn.example", "name", true),
+        ("vpn.", "name-prefix", true),
+        ("C=BR, O=Example, CN=vpn.example", "subject", true),
+        ("vpn", "name", false),
+        ("gw.", "name-prefix", false),
+        ("CN=vpn.example", "subject", false),
+    ] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+        let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+        let profile = gw.profile_with("verify_x509_name", json!({"name": name, "matches": matches}));
+        let (state, _) = connect(&mut client(&path).await, connect_cmd(profile, PASSWORD, "")).await;
+        if accepted {
+            assert_eq!(state["state"], "connected", "{} {}: {}", matches, name, state);
+        } else {
+            assert_eq!(state["reason"], "The gateway's certificate is for \"C=BR, O=Example, CN=vpn.example\", not for the name in the .ovpn file");
+        }
+    }
+}
+
+#[tokio::test]
+async fn weak_tls_and_weak_certificates_end_with_a_clear_reason() {
+    /// ServerHello do TLS 1.0, sem extensões, e o alerta de versão.
+    const TLS_1_0_HELLO: &[u8] = &[
+        0x16, 0x03, 0x01, 0x00, 0x2a, 0x02, 0x00, 0x00, 0x26, 0x03, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+        27, 28, 29, 30, 31, 32, 0x00, 0x00, 0x2f, 0x00,
+    ];
+    const VERSION_ALERT: &[u8] = &[0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x46];
+    const NO_CIPHER_ALERT: &[u8] = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+    for (answer, reason) in [
+        (TLS_1_0_HELLO, "The gateway only offers a TLS version older than 1.2, which is not safe"),
+        (VERSION_ALERT, "The gateway only offers a TLS version older than 1.2, which is not safe"),
+        (NO_CIPHER_ALERT, "The gateway accepts none of the TLS ciphers this app considers safe"),
+    ] {
+        let state = failed_login(OpenVpnOptions { raw_tls: Some(answer), ..Default::default() }, |gw| connect_cmd(gw.profile(), PASSWORD, "")).await;
+        assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
+    }
+    for (certificate, ca, reason) in [
+        (weak_certs::RSA_1024, weak_certs::CA, "The gateway's certificate has an RSA key of 1024 bits; at least 2048 are required"),
+        (weak_certs::SHA1, weak_certs::CA, "The gateway's certificate has a signature with SHA-1, which is not safe; the gateway needs a new one"),
+        (weak_certs::BY_CA_1024, weak_certs::CA_1024, "The certificate authority in the .ovpn file has an RSA key of 1024 bits; at least 2048 are required"),
+    ] {
+        let options = OpenVpnOptions { certificate: GatewayCert::Ready(certificate), ..Default::default() };
+        let state = failed_login(options, |gw| connect_cmd(gw.profile_with("ca", json!([ca])), PASSWORD, "")).await;
+        assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
+    }
+}
+
+/// Conecta a um gateway que manda esta configuração, com este Profile. Devolve o estado, os quadros e o SO.
+async fn connected_with(push: &[&str], profile: impl FnOnce(&FakeOpenVpn) -> Value) -> (Value, Vec<Value>, Vec<OsCall>) {
+    let gw = FakeOpenVpn::start(OpenVpnOptions { push: push.iter().map(|p| p.to_string()).collect(), ..Default::default() }).await;
+    let (path, _session, os) = start_with_os(FakeOs::default()).await;
+    let (state, frames) = connect(&mut client(&path).await, connect_cmd(profile(&gw), PASSWORD, "")).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+    (state, frames, os.calls())
+}
+
+/// As rotas pelo túnel, na ordem, sem as que a camada de rede dá a cada servidor DNS.
+fn routes(calls: &[OsCall]) -> Vec<Route> {
+    calls.iter().filter_map(|c| if let OsCall::AddRoute(r) = c { Some(*r) } else { None }).filter(|r| r.mask != Ipv4Addr::BROADCAST).collect()
+}
+
+fn tunnel(calls: &[OsCall]) -> (String, String, u16) {
+    calls.iter().find_map(|c| if let OsCall::Up { ip, peer, mtu } = c { Some((ip.to_string(), peer.to_string(), *mtu)) } else { None }).expect("no interface")
+}
+
+const TUNNEL_NET: &str = "10.8.0.0/24";
+
+#[tokio::test]
+async fn configuration_in_several_parts_is_joined() {
+    let parts = [
+        "PUSH_REPLY,route 10.1.0.0 255.255.0.0,dhcp-option DNS 10.1.0.53,push-continuation 2",
+        "PUSH_REPLY,route 10.2.0.0 255.255.0.0,route 192.0.2.7,dhcp-option DNS 10.1.0.54,dhcp-option DOMAIN corp.example,push-continuation 2",
+        "PUSH_REPLY,dhcp-option DOMAIN-SEARCH lab.example,topology subnet,ifconfig 10.8.0.6 255.255.255.0,push-continuation 1",
+    ];
+    // Sem `cipher`, vale a do arquivo.
+    let (state, _, calls) = connected_with(&parts, |gw| gw.profile_with("data_ciphers_fallback", json!("AES-128-GCM"))).await;
+    assert_eq!(routes(&calls), [route(TUNNEL_NET), route("10.1.0.0/16"), route("10.2.0.0/16")]);
+    assert!(calls.contains(&OsCall::AddRoute(route("192.0.2.7"))), "{:?}", calls);
+    assert_eq!(state["dns_servers"], json!(["10.1.0.53", "10.1.0.54"]));
+    assert_eq!(state["dns_suffixes"], json!(["corp.example", "lab.example"]));
+}
+
+#[tokio::test]
+async fn file_routes_and_dns_add_to_the_gateway_ones_and_replace_them_with_route_nopull() {
+    let push = format!("{},redirect-gateway def1", PUSH);
+    let file = |gw: &FakeOpenVpn, nopull: bool| {
+        let mut profile = gw.profile_with("route_nopull", json!(nopull));
+        profile["openvpn"]["routes"] = json!(["172.20.0.0/16", "10.1.0.0/16"]);
+        profile["openvpn"]["dns_servers"] = json!(["172.20.0.53"]);
+        profile["openvpn"]["dns_domains"] = json!(["intra.example"]);
+        profile
+    };
+    let (state, _, calls) = connected_with(&[PUSH], |gw| file(gw, false)).await;
+    assert_eq!(routes(&calls), [route(TUNNEL_NET), route("10.1.0.0/16"), route("172.20.0.0/16")]);
+    assert_eq!(state["dns_servers"], json!(["10.1.0.53", "172.20.0.53"]));
+    assert_eq!(state["dns_suffixes"], json!(["corp.example", "intra.example"]));
+
+    let (state, frames, calls) = connected_with(&[&push], |gw| file(gw, true)).await;
+    assert_eq!(routes(&calls), [route(TUNNEL_NET), route("172.20.0.0/16"), route("10.1.0.0/16")]);
+    assert_eq!(state["full_tunnel"], false);
+    assert_eq!(state["dns_servers"], json!(["172.20.0.53"]));
+    assert_eq!(state["dns_suffixes"], json!(["intra.example"]));
+    let ignored = "ignoring from the gateway routes and DNS, because the .ovpn file has route-nopull: \
+                   route 10.1.0.0 255.255.0.0; dhcp-option DNS 10.1.0.53; dhcp-option DOMAIN corp.example; redirect-gateway def1";
+    assert!(lines(&frames).contains(&ignored), "{:?}", lines(&frames));
+}
+
+#[tokio::test]
+async fn full_tunnel_comes_from_the_gateway_or_from_the_file() {
+    let halves = [route("0.0.0.0/1"), route("128.0.0.0/1")];
+    let redirect = format!("{},redirect-gateway def1 bypass-dhcp", PUSH);
+    let default_route = format!("{},route 0.0.0.0 0.0.0.0 vpn_gateway", PUSH);
+    for (push, field, value) in [
+        (redirect.as_str(), "redirect_gateway", json!(false)),
+        (default_route.as_str(), "redirect_gateway", json!(false)),
+        (PUSH, "redirect_gateway", json!(true)),
+        (PUSH, "routes", json!(["0.0.0.0/0"])),
+    ] {
+        let (state, _, calls) = connected_with(&[push], |gw| gw.profile_with(field, value)).await;
+        assert_eq!((&state["full_tunnel"], &state["dns_servers"]), (&json!(true), &json!(["10.1.0.53"])), "{}", push);
+        assert_eq!(routes(&calls), halves, "{}", push);
+    }
+    // Só o IPv6 desviado não é Full tunnel.
+    let (state, _, _) = connected_with(&[&format!("{},redirect-gateway ipv6 !ipv4", PUSH)], FakeOpenVpn::profile).await;
+    assert_eq!(state["full_tunnel"], false);
+}
+
+#[tokio::test]
+async fn profile_networks_and_domains_replace_what_the_gateway_and_the_file_say() {
+    let push = format!("{},redirect-gateway def1", PUSH);
+    let (state, _, calls) = connected_with(&[&push], |gw| {
+        let mut profile = gw.profile_with("routes", json!(["172.20.0.0/16"]));
+        profile["tunnel_routes"] = json!(["192.0.2.0/24"]);
+        profile["dns_match_domains"] = json!(["only.example"]);
+        profile
+    })
+    .await;
+    assert_eq!(routes(&calls), [route("192.0.2.0/24")]);
+    assert_eq!((&state["full_tunnel"], &state["dns_suffixes"]), (&json!(false), &json!(["only.example"])));
+}
+
+#[tokio::test]
+async fn subnet_net30_and_point_to_point_topologies_set_the_tunnel_addresses() {
+    let base = "PUSH_REPLY,route 10.1.0.0 255.255.0.0,cipher AES-256-GCM";
+    for (options, peer, network) in [
+        ("topology subnet,ifconfig 10.8.0.6 255.255.255.0", "10.8.0.6", Some(TUNNEL_NET)),
+        // A topologia pode estar só no arquivo.
+        ("ifconfig 10.8.0.6 255.255.255.0", "10.8.0.6", Some(TUNNEL_NET)),
+        ("topology net30,ifconfig 10.8.0.6 10.8.0.5", "10.8.0.5", None),
+        ("topology p2p,ifconfig 10.8.0.6 10.8.0.1", "10.8.0.1", None),
+    ] {
+        let (state, _, calls) = connected_with(&[&format!("{},{}", base, options)], FakeOpenVpn::profile).await;
+        assert_eq!(state["ip"], "10.8.0.6");
+        assert_eq!(tunnel(&calls), ("10.8.0.6".into(), peer.into(), 1422), "{}", options);
+        let expected: Vec<Route> = network.into_iter().chain(["10.1.0.0/16"]).map(route).collect();
+        assert_eq!(routes(&calls), expected, "{}", options);
+        // O par ponto a ponto também é alcançado pelo túnel.
+        assert_eq!(calls.contains(&OsCall::AddRoute(route(peer))), network.is_none(), "{}", options);
+    }
+}
+
+#[tokio::test]
+async fn routes_outside_the_vpn_and_ipv6_are_ignored_with_a_log_line() {
+    let push = format!(
+        "{},route 10.2.0.0 255.255.0.0 vpn_gateway,route 10.3.0.0 255.255.0.0 10.8.0.1 5,route 10.4.0.0 255.255.0.0 10.8.0.9,\
+         route 198.51.100.0 255.255.255.0 net_gateway,route 203.0.113.0 255.255.255.0 192.168.0.1,route host.example,route 10.5.0.0 255.0.255.0,\
+         route-ipv6 2001:db8::/32,ifconfig-ipv6 2001:db8::6/64 2001:db8::1,dhcp-option DNS 2001:db8::53,sndbuf 393216,auth-token s3cret-token",
+        PUSH
+    );
+    let (state, frames, calls) = connected_with(&[&push], FakeOpenVpn::profile).await;
+    assert_eq!(routes(&calls), [TUNNEL_NET, "10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16", "10.4.0.0/16"].map(route));
+    assert_eq!(state["dns_servers"], json!(["10.1.0.53"]));
+    for line in [
+        "ignoring from the gateway routes that do not go through the VPN: route 198.51.100.0 255.255.255.0 net_gateway; \
+         route 203.0.113.0 255.255.255.0 192.168.0.1; route host.example; route 10.5.0.0 255.0.255.0",
+        "ignoring from the gateway IPv6, which is not supported: route-ipv6 2001:db8::/32; ifconfig-ipv6 2001:db8::6/64 2001:db8::1",
+        "ignoring from the gateway DNS servers that are not IPv4 addresses: dhcp-option DNS 2001:db8::53",
+        "ignoring from the gateway options with no use here: sndbuf; auth-token",
+    ] {
+        assert!(lines(&frames).contains(&line), "{:?}", lines(&frames));
+    }
+}
+
+#[tokio::test]
+async fn interface_mtu_is_the_smaller_of_the_configured_one_and_what_fits_the_physical_network() {
+    let pushed = format!("{},tun-mtu 1300", PUSH);
+    for (push, file, mtu) in [(PUSH, 1380, 1380), (PUSH, 9000, 1422), (PUSH, 100, 576), (pushed.as_str(), 1380, 1300)] {
+        let (_, _, calls) = connected_with(&[push], |gw| gw.profile_with("tun_mtu", json!(file))).await;
+        assert_eq!(tunnel(&calls).2, mtu, "{} {}", push, file);
+    }
+}
+
+/// Um pacote IPv4 de mentira, com este conteúdo.
+fn ip_packet(content: &[u8]) -> Vec<u8> {
+    [&[0x45; 20][..], content].concat()
+}
+
+/// Próximo pacote que chega à interface.
+async fn inbound(iface: &mut crate::net::Packets) -> Vec<u8> {
+    tokio::time::timeout(Duration::from_secs(5), iface.rx.recv()).await.expect("timeout waiting for a packet").unwrap()
+}
+
+#[tokio::test]
+async fn packets_flow_both_ways_with_keys_from_the_prf_and_from_the_tls_exporter() {
+    let base = "PUSH_REPLY,topology subnet,ifconfig 10.8.0.6 255.255.255.0";
+    for options in [
+        "peer-id 7,cipher AES-256-GCM",
+        "peer-id 7,cipher AES-128-GCM",
+        // Sem o id do par, o formato antigo do pacote.
+        "cipher AES-256-GCM",
+        "peer-id 7,cipher AES-256-GCM,key-derivation tls-ekm",
+        "peer-id 7,cipher AES-128-GCM,protocol-flags tls-ekm",
+    ] {
+        for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+            let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![format!("{},{}", base, options)], tls: vec![version], ..Default::default() }).await;
+            let (path, _session, os) = start_with_os(FakeOs::default()).await;
+            let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile(), PASSWORD, "")).await;
+            assert_eq!(state["state"], "connected", "{}: {}", options, state);
+            let mut iface = os.take_packets();
+            for content in [&b"first"[..], b"second"] {
+                iface.tx.send(ip_packet(content)).await.unwrap();
+                assert_eq!(gw.recv().await, ip_packet(content), "{}", options);
+                gw.send_ip(ip_packet(content));
+                assert_eq!(inbound(&mut iface).await, ip_packet(content), "{}", options);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn repeated_packets_are_dropped_and_bandwidth_counts_only_ip_traffic() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    let (path, _session, os) = start_with_bandwidth_interval(Duration::from_millis(50)).await;
+    let mut c = client(&path).await;
+    let (state, _) = connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+    let mut iface = os.take_packets();
+
+    iface.tx.send(ip_packet(&[1; 80])).await.unwrap();
+    assert_eq!(gw.recv().await.len(), 100);
+    gw.send_twice(ip_packet(b"once"));
+    // A sondagem do gateway não é tráfego e não chega à interface.
+    gw.send_ip(PING.to_vec());
+    gw.send_ip(ip_packet(b"last"));
+    assert_eq!(inbound(&mut iface).await, ip_packet(b"once"));
+    assert_eq!(inbound(&mut iface).await, ip_packet(b"last"));
+    loop {
+        let v = c.recv().await.expect("server closed the connection");
+        if v["event"] == "bandwidth" {
+            let (rx, tx) = (v["rx_bytes"].as_u64().unwrap(), v["tx_bytes"].as_u64().unwrap());
+            assert!(rx <= 48 && tx <= 100, "{} {}", rx, tx);
+            if (rx, tx) == (48, 100) {
+                break;
+            }
+        }
+    }
+}
+
+/// Próximo estado.
+async fn next_state(c: &mut Client) -> Value {
+    loop {
+        let v = c.recv().await.expect("server closed the connection");
+        if v["event"] == "state" {
+            return v;
+        }
+    }
+}
+
+#[tokio::test]
+async fn silent_gateway_drops_the_session_at_the_ping_restart_deadline() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![PUSH.replace("ping 10,ping-restart 120", "ping 1,ping-restart 3")], ..Default::default() }).await;
+    let (path, _session, os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    let (state, _) = connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+
+    // Sem nada a mandar, sai uma sondagem por intervalo; ouvir o gateway adia o prazo.
+    assert_eq!(gw.recv().await, PING);
+    assert_eq!(gw.recv().await, PING);
+    gw.send_ip(PING.to_vec());
+    let heard = Instant::now();
+    let state = next_state(&mut c).await;
+    let silence = heard.elapsed();
+    assert!((Duration::from_millis(2900)..Duration::from_millis(4000)).contains(&silence), "{:?}", silence);
+    assert_eq!((&state["state"], &state["cause"]), (&json!("disconnected"), &json!("tunnel-dropped")));
+    assert_eq!(state["reason"], "Tunnel dropped: No response from the gateway");
+    assert!(os.applied().is_empty(), "{:?}", os.applied());
+    gw.closed().await;
+}
+
+#[tokio::test]
+async fn closed_connection_and_key_renewal_drop_the_session_with_the_reason() {
+    for (order, reason) in [
+        (FakeOpenVpn::hang_up as fn(&FakeOpenVpn), "Tunnel dropped: Connection closed by the gateway"),
+        (FakeOpenVpn::renew_keys, "Tunnel dropped: The gateway asked to renew the keys, which is not supported yet"),
+    ] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+        let (path, _session, os) = start_with_os(FakeOs::default()).await;
+        let mut c = client(&path).await;
+        let (state, _) = connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await;
+        assert_eq!(state["state"], "connected", "{}", state);
+        order(&gw);
+        let state = next_state(&mut c).await;
+        assert_eq!((&state["cause"], &state["reason"]), (&json!("tunnel-dropped"), &json!(reason)));
+        assert!(os.applied().is_empty(), "{:?}", os.applied());
+    }
+}
+
+#[tokio::test]
+async fn control_messages_during_the_session_are_acknowledged_and_only_their_kind_is_logged() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    let (path, _session, os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await;
+    gw.say("PUSH_REPLY,auth-token s3cret-token");
+    loop {
+        let v = c.recv().await.expect("server closed the connection");
+        assert!(!v.to_string().contains("s3cret-token"), "secret leaked: {}", v);
+        if v["line"] == "gateway message: PUSH_REPLY" {
+            break;
+        }
+    }
+    // O túnel continua.
+    os.take_packets().tx.send(ip_packet(b"on")).await.unwrap();
+    assert_eq!(gw.recv().await, ip_packet(b"on"));
+}
+
+#[tokio::test]
+async fn disconnect_and_cancel_undo_everything_at_each_step_of_a_mute_gateway() {
+    for mute in [Mute::Reset, Mute::Tls, Mute::Keys, Mute::Push] {
+        for cmd in ["disconnect", "cancel"] {
+            let gw = FakeOpenVpn::start(OpenVpnOptions { mute: Some(mute), ..Default::default() }).await;
+            let (path, _session, os) = start_with_os(FakeOs::default()).await;
+            let mut c = client(&path).await;
+            c.send(connect_cmd(gw.profile(), PASSWORD, "")).await;
+            assert_eq!(next_state(&mut c).await["state"], "connecting");
+            gw.opened().await;
+            if matches!(mute, Mute::Keys | Mute::Push) {
+                while gw.logins().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+            c.send(json!({"v": 2, "cmd": cmd})).await;
+            let asked = Instant::now();
+            let state = next_state(&mut c).await;
+            assert_eq!((&state["state"], &state["reason"]), (&json!("disconnected"), &Value::Null), "{}", state);
+            assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+            gw.closed().await;
+            assert!(os.calls().is_empty(), "{:?}", os.calls());
+        }
+    }
+}
+
+#[tokio::test]
+async fn disconnect_with_a_mute_gateway_undoes_the_network() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    let (path, _session, os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await;
+    // O gateway falso não responde a sondagem nem a despedida.
+    let asked = Instant::now();
+    assert_eq!(disconnect(&mut c).await["reason"], Value::Null);
+    assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+    gw.closed().await;
+    assert!(os.applied().is_empty(), "{:?}", os.applied());
+}
+
+#[tokio::test]
+async fn mute_gateway_ends_the_login_at_the_deadline() {
+    for mute in [Mute::Reset, Mute::Push] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions { mute: Some(mute), ..Default::default() }).await;
+        let tuning = Tuning { login_timeout: Some(Duration::from_millis(300)), ..Default::default() };
+        let (path, _session) = start_session(allow_all(), Session::new(Arc::new(FakeOs::default())).with_tuning(tuning)).await;
+        let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile(), PASSWORD, "")).await;
+        assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!("The gateway did not answer in time")));
+    }
+}
+
+/// Manda um `connect` que o Helper recusa na hora, sem mudar de estado, e devolve o motivo.
+async fn refused_connect(c: &mut Client, cmd: Value) -> String {
+    c.send(cmd).await;
+    let v = c.recv_skipping_logs().await;
+    assert_eq!((&v["type"], &v["ok"]), (&json!("response"), &json!(false)), "{}", v);
+    v["error"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn connect_is_refused_while_a_session_of_another_engine_is_up() {
+    let fortinet = FakeGateway::start(GatewayOptions::default()).await;
+    let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    let (path, _session, os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    let (state, _) = connect(&mut c, json!({"v": 2, "cmd": "connect", "profile": fortinet.profile(), "password": crate::testing::fake_gateway::PASSWORD})).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+    let applied = os.applied();
+    assert_eq!(refused_connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await, "A session is already active");
+    assert_eq!(os.applied(), applied);
+    assert_eq!(disconnect(&mut c).await["reason"], Value::Null);
+
+    // E o contrário.
+    connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await;
+    assert_eq!(refused_connect(&mut c, json!({"v": 2, "cmd": "connect", "profile": fortinet.profile(), "password": "x"})).await, "A session is already active");
+}
+
+#[tokio::test]
+async fn what_the_engine_does_not_do_yet_is_refused_before_any_connection() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    let remote = |proto: &str| json!([{"host": "127.0.0.1", "port": gw.port, "proto": proto}]);
+    for (field, value, reason) in [
+        ("control_key", json!({"kind": "tls-crypt", "direction": null}), "This gateway needs tls-crypt, which is not supported yet"),
+        ("remotes", remote("udp"), "This gateway only takes UDP, which is not supported yet"),
+        ("data_ciphers", json!(["AES-256-CBC", "CHACHA20-POLY1305"]), "None of the Profile's ciphers is supported yet: AES-256-CBC, CHACHA20-POLY1305"),
+        ("compress", json!("stub-v2"), "This gateway uses compression framing, which is not supported yet"),
+        ("static_challenge", json!({"text": "Code", "echo": true}), "This gateway asks for a code along with the password, which is not supported yet"),
+        ("ca", json!([]), "The Profile has no certificate authority to check the gateway with"),
+    ] {
+        assert_eq!(refused_connect(&mut c, connect_cmd(gw.profile_with(field, value), PASSWORD, "")).await, reason);
+    }
+    let mut no_user = gw.profile();
+    no_user["username"] = json!(" ");
+    assert_eq!(refused_connect(&mut c, connect_cmd(no_user, PASSWORD, "")).await, "An OpenVPN password Profile needs a user name");
+    let mut no_block = gw.profile();
+    no_block.as_object_mut().unwrap().remove("openvpn");
+    assert_eq!(refused_connect(&mut c, connect_cmd(no_block, PASSWORD, "")).await, "The Profile has no OpenVPN settings");
+
+    // Com um gateway em TCP no arquivo, é por ele que a conexão sai.
+    let both = json!([{"host": "127.0.0.1", "port": 9, "proto": "udp"}, {"host": "127.0.0.1", "port": gw.port, "proto": "tcp"}]);
+    let mut profile = gw.profile_with("remotes", both);
+    profile["port"] = json!(9);
+    let (state, frames) = connect(&mut c, connect_cmd(profile, PASSWORD, "")).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+    assert!(lines(&frames).contains(&format!("using the TCP gateway 127.0.0.1:{}", gw.port).as_str()), "{:?}", lines(&frames));
+}
+
+#[tokio::test]
+async fn bad_certificates_and_keys_are_refused_without_showing_them() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    let other = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    let weak = {
+        let mut profile = certificate_profile(&gw);
+        profile["openvpn"]["cert"] = json!([weak_certs::RSA_1024]);
+        profile
+    };
+    for (profile, key, reason) in [
+        (certificate_profile(&gw), "", "The Profile's certificate needs its private key"),
+        (certificate_profile(&gw), "bm90IGEga2V5", "Invalid private key"),
+        (certificate_profile(&gw), other.client_key.as_str(), "The private key is not the one of the Profile's certificate"),
+        (weak, gw.client_key.as_str(), "The Profile's certificate has an RSA key of 1024 bits; at least 2048 are required"),
+        (gw.profile_with("ca", json!(["%%"])), "", "Invalid certificate in the Profile"),
+    ] {
+        assert_eq!(refused_connect(&mut c, connect_cmd(profile, PASSWORD, key)).await, reason);
+    }
+    // Só o OpenVPN entra só com o certificado.
+    let mut fortinet = certificate_profile(&gw);
+    fortinet["engine"] = json!("fortinet");
+    assert_eq!(refused_connect(&mut c, connect_cmd(fortinet, "", "")).await, "Only the OpenVPN Engine logs in with a certificate alone");
+}
+
+#[tokio::test]
+async fn gateway_cipher_outside_the_file_and_compression_end_the_login() {
+    for (push, reason) in [
+        (PUSH.replace("AES-256-GCM", "AES-128-GCM"), "The gateway picked the cipher AES-128-GCM, which is not one of the Profile's"),
+        (PUSH.replace(",cipher AES-256-GCM", ""), "The gateway picked no cipher and the .ovpn file has no fallback one"),
+        (format!("{},comp-lzo no", PUSH), "The gateway asked for compression, which is not supported yet"),
+    ] {
+        let options = OpenVpnOptions { push: vec![push], ..Default::default() };
+        let state = failed_login(options, |gw| connect_cmd(gw.profile_with("data_ciphers", json!(["AES-256-GCM"])), PASSWORD, "")).await;
+        assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
+    }
+    // Sem negociação e com uma cifra que o Engine ainda não fala, o motivo diz qual.
+    let options = OpenVpnOptions { push: vec![PUSH.replace(",cipher AES-256-GCM", "")], ..Default::default() };
+    let state = failed_login(options, |gw| connect_cmd(gw.profile_with("cipher", json!("AES-256-CBC")), PASSWORD, "")).await;
+    assert_eq!(state["reason"], "The cipher AES-256-CBC is not supported yet");
+}
+
+#[tokio::test]
+async fn long_certificate_chain_goes_through_the_control_window() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions { client_cert: true, ..Default::default() }).await;
+    let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+    let mut profile = certificate_profile(&gw);
+    // Mais pacotes do que a janela deixa sair sem confirmação; o certificado do cliente é o primeiro.
+    profile["openvpn"]["cert"] = json!(vec![&gw.client_cert; 20]);
+    let (state, _) = connect(&mut client(&path).await, connect_cmd(profile, "", &gw.client_key)).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+}
+
+#[tokio::test]
+async fn auto_reconnect_logs_in_again_with_the_password_when_the_connection_drops() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions { password: true, ..Default::default() }).await;
+    let os = Arc::new(FakeOs::default());
+    let (path, _session) = start_session(allow_all(), Session::new(os.clone()).with_reconnect(quick_reconnect())).await;
+    let mut c = client(&path).await;
+    let mut cmd = connect_cmd(gw.profile(), PASSWORD, "");
+    cmd["auto_reconnect"] = json!(true);
+    connect(&mut c, cmd).await;
+    gw.hang_up();
+    let state = next_state(&mut c).await;
+    assert_eq!((&state["state"], &state["resuming"]), (&json!("connecting"), &json!(true)), "{}", state);
+    assert_eq!(next_state(&mut c).await["state"], "connected");
+    assert_eq!(gw.logins().len(), 2);
+    assert_eq!(disconnect(&mut c).await["reason"], Value::Null);
+    assert!(os.applied().is_empty(), "{:?}", os.applied());
 }

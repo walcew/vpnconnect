@@ -50,15 +50,16 @@ impl Settings {
         let second = address("ifconfig", 1).ok_or("The gateway assigned no tunnel address")?;
         // Na topologia `subnet` o segundo endereço é a máscara; nas outras, o par, que nunca começa com
         // 255. Isto vale também se a topologia está só no arquivo.
-        let (peer, subnet) = if second.octets()[0] == 255 {
-            (ip, Some(network(ip, second).ok_or("The gateway assigned an invalid tunnel network")?))
+        let (peer, own) = if second.octets()[0] == 255 {
+            (ip, network(ip, second).ok_or("The gateway assigned an invalid tunnel network")?)
         } else {
-            (second, None)
+            (second, Route { addr: second, mask: Ipv4Addr::BROADCAST })
         };
         let mut settings = Self {
             ip,
             peer,
-            routes: subnet.into_iter().collect(),
+            // A rede do túnel, ou o par: no Windows a interface não dá rota a nenhum dos dois.
+            routes: vec![own],
             full_tunnel: file.redirect_gateway,
             dns_servers: Vec::new(),
             dns_suffixes: Vec::new(),
@@ -73,7 +74,7 @@ impl Settings {
         let through_tunnel = |gateway: Option<&&str>| match gateway {
             None | Some(&("default" | "vpn_gateway")) => true,
             Some(gateway) => gateway.parse().is_ok_and(|g: Ipv4Addr| {
-                Some(g) == address("route-gateway", 0) || g == peer || subnet.is_some_and(|n| network(g, n.mask) == Some(n))
+                Some(g) == address("route-gateway", 0) || network(g, own.mask) == Some(own)
             }),
         };
         // Uma linha no log por motivo, com tudo o que ele deixou de fora.

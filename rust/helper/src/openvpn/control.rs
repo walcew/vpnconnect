@@ -59,10 +59,10 @@ impl Control {
         let op = opcode(packet);
         match op {
             CONTROL_V1 | ACK_V1 | HARD_RESET_SERVER_V2 => {}
-            SOFT_RESET_V1 => return Err("the gateway asked to renew the keys, which is not supported yet".into()),
-            _ => return Err(format!("unexpected packet type {} from the gateway", op)),
+            SOFT_RESET_V1 => return Err("The gateway asked to renew the keys, which is not supported yet".into()),
+            _ => return Err(format!("Unexpected packet type {} from the gateway", op)),
         }
-        let (session, acks, peer, rest) = header(packet).ok_or("invalid control packet from the gateway")?;
+        let (session, acks, peer, rest) = header(packet).ok_or("Invalid control packet from the gateway")?;
         // Outra sessão, ou resposta a uma que não é esta: o pacote não é desta conversa.
         if peer.is_some_and(|p| p != self.session) || self.peer.is_some_and(|p| p != session) {
             return Ok(&[]);
@@ -74,7 +74,7 @@ impl Control {
         if op == ACK_V1 {
             return Ok(&[]);
         }
-        let (id, payload) = rest.split_first_chunk().ok_or("invalid control packet from the gateway")?;
+        let (id, payload) = rest.split_first_chunk().ok_or("Invalid control packet from the gateway")?;
         let id = u32::from_be_bytes(*id);
         // Um número já recebido só é confirmado de novo; um adiantado, que o TCP não produz, é ignorado.
         if id <= self.expected {
