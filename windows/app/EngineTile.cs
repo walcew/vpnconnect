@@ -12,8 +12,8 @@ namespace VPNConnect;
 /// no Profile conectado.
 static class EngineTile
 {
-    // As marcas oficiais, as mesmas da casca do macOS: a da Fortinet vem do Simple Icons, e a da Check
-    // Point, do logo no site dela.
+    // As marcas oficiais, as mesmas da casca do macOS: a da Fortinet e a do OpenVPN vêm do Simple
+    // Icons, e a da Check Point, do logo no site dela.
     const string Fortinet =
         "F1 M0 9.785h6.788v4.454H0zm8.666-6.33h6.668v4.453H8.666zm0 12.637h6.668v4.454H8.666z" +
         "m8.522-6.307H24v4.454h-6.812zM2.792 3.455C1.372 3.814.265 5.404 0 7.425v.506h6.788V3.454z" +
@@ -28,6 +28,14 @@ static class EngineTile
         " 17.8 18.1 9.8 0 17.8-8 17.9-18 0-1.5-.2-2.9-.5-4.2z" +
         "M44.2 11.2c-2.3 2.9-6.5 3.4-9.4 1-2.9-2.3-3.3-6.6-1-9.5 2.3-2.9 6.5-3.4 9.4-1 2.9 2.3 3.3 6.6 1 9.5z";
 
+    const string OpenVpn =
+        "F1 M12 0.36C5.38 0.36 0 5.69 0 12.25C0 16.61 2.36 20.41 5.9 22.46L6.67 17.38C5.49 16.09 4.83 14.41 4.82 " +
+        "12.66C4.82 8.77 8 5.59 11.95 5.59C15.9 5.59 19.08 8.77 19.08 12.66C19.08 14.51 18.36 16.15 17.23 " +
+        "17.43L18 22.51C21.59 20.46 24 16.61 24 12.25C24 5.69 18.61 0.36 12 0.36zM11.95 8.51C10.94 8.51 9.98 8.91 " +
+        "9.26 9.62C8.55 10.33 8.15 11.3 8.15 12.31C8.14 13.89 9.13 15.31 10.62 15.85L9.13 23.64L14.77 23.64L13.33 " +
+        "15.85C14.72 15.28 15.74 13.95 15.74 12.31C15.75 11.3 15.35 10.33 14.64 9.62C13.92 8.91 12.96 8.51 11.95 " +
+        "8.51z";
+
     public static UIElement Create(Engine engine, bool connected) => new Border
     {
         Style = Styles.Get(connected ? "ConnectedTileStyle" : "EngineTileStyle"),
@@ -38,6 +46,7 @@ static class EngineTile
             {
                 Engine.Fortinet => Fortinet,
                 Engine.Checkpoint => CheckPoint,
+                Engine.Openvpn => OpenVpn,
                 _ => throw new ArgumentOutOfRangeException(nameof(engine)),
             }).As<Geometry>(),
         },

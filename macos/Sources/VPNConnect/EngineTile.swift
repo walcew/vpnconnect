@@ -18,8 +18,8 @@ struct EngineTile: View {
     }
 }
 
-/// As marcas oficiais, convertidas do SVG para uma grade de 24 por 24: a da Fortinet vem do Simple Icons,
-/// e a da Check Point, do logo no site dela.
+/// As marcas oficiais, convertidas do SVG para uma grade de 24 por 24: a da Fortinet e a do OpenVPN vêm do
+/// Simple Icons, e a da Check Point, do logo no site dela.
 private struct EngineGlyph: Shape {
     let engine: Engine
 
@@ -27,6 +27,7 @@ private struct EngineGlyph: Shape {
         let glyph = switch engine {
         case .fortinet: Self.fortinetMark
         case .checkpoint: Self.checkPointMark
+        case .openvpn: Self.openVPNMark
         }
         return glyph.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
     }
@@ -123,6 +124,32 @@ private struct EngineGlyph: Shape {
         p.addCurve(to: CGPoint(x: 17.51, y: 1.69), control1: CGPoint(x: 16.53, y: 5.4), control2: CGPoint(x: 16.32, y: 3.18))
         p.addCurve(to: CGPoint(x: 22.35, y: 1.18), control1: CGPoint(x: 18.69, y: 0.2), control2: CGPoint(x: 20.85, y: -0.06))
         p.addCurve(to: CGPoint(x: 22.86, y: 6.07), control1: CGPoint(x: 23.84, y: 2.36), control2: CGPoint(x: 24.05, y: 4.57))
+        p.closeSubpath()
+    }
+
+    private static let openVPNMark = Path { p in
+        p.move(to: CGPoint(x: 12, y: 0.36))
+        p.addCurve(to: CGPoint(x: 0, y: 12.25), control1: CGPoint(x: 5.38, y: 0.36), control2: CGPoint(x: 0, y: 5.69))
+        p.addCurve(to: CGPoint(x: 5.9, y: 22.46), control1: CGPoint(x: 0, y: 16.61), control2: CGPoint(x: 2.36, y: 20.41))
+        p.addLine(to: CGPoint(x: 6.67, y: 17.38))
+        p.addCurve(to: CGPoint(x: 4.82, y: 12.66), control1: CGPoint(x: 5.49, y: 16.09), control2: CGPoint(x: 4.83, y: 14.41))
+        p.addCurve(to: CGPoint(x: 11.95, y: 5.59), control1: CGPoint(x: 4.82, y: 8.77), control2: CGPoint(x: 8, y: 5.59))
+        p.addCurve(to: CGPoint(x: 19.08, y: 12.66), control1: CGPoint(x: 15.9, y: 5.59), control2: CGPoint(x: 19.08, y: 8.77))
+        p.addCurve(to: CGPoint(x: 17.23, y: 17.43), control1: CGPoint(x: 19.08, y: 14.51), control2: CGPoint(x: 18.36, y: 16.15))
+        p.addLine(to: CGPoint(x: 18, y: 22.51))
+        p.addCurve(to: CGPoint(x: 24, y: 12.25), control1: CGPoint(x: 21.59, y: 20.46), control2: CGPoint(x: 24, y: 16.61))
+        p.addCurve(to: CGPoint(x: 12, y: 0.36), control1: CGPoint(x: 24, y: 5.69), control2: CGPoint(x: 18.61, y: 0.36))
+        p.closeSubpath()
+        p.move(to: CGPoint(x: 11.95, y: 8.51))
+        p.addCurve(to: CGPoint(x: 9.26, y: 9.62), control1: CGPoint(x: 10.94, y: 8.51), control2: CGPoint(x: 9.98, y: 8.91))
+        p.addCurve(to: CGPoint(x: 8.15, y: 12.31), control1: CGPoint(x: 8.55, y: 10.33), control2: CGPoint(x: 8.15, y: 11.3))
+        p.addCurve(to: CGPoint(x: 10.62, y: 15.85), control1: CGPoint(x: 8.14, y: 13.89), control2: CGPoint(x: 9.13, y: 15.31))
+        p.addLine(to: CGPoint(x: 9.13, y: 23.64))
+        p.addLine(to: CGPoint(x: 14.77, y: 23.64))
+        p.addLine(to: CGPoint(x: 13.33, y: 15.85))
+        p.addCurve(to: CGPoint(x: 15.74, y: 12.31), control1: CGPoint(x: 14.72, y: 15.28), control2: CGPoint(x: 15.74, y: 13.95))
+        p.addCurve(to: CGPoint(x: 14.64, y: 9.62), control1: CGPoint(x: 15.75, y: 11.3), control2: CGPoint(x: 15.35, y: 10.33))
+        p.addCurve(to: CGPoint(x: 11.95, y: 8.51), control1: CGPoint(x: 13.92, y: 8.91), control2: CGPoint(x: 12.96, y: 8.51))
         p.closeSubpath()
     }
 }
