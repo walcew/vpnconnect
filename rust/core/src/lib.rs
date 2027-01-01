@@ -11,6 +11,7 @@ mod models;
 mod notices;
 mod paths;
 mod preconnect;
+mod profile_file;
 mod profile_store;
 mod settings_store;
 mod wording;

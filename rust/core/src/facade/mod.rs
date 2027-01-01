@@ -32,6 +32,7 @@ use editor::{Editor, Phase};
 pub use editor::*;
 use helper::{Requester, Requests, SavedPassword};
 use log_buffer::Log;
+pub(crate) use log_buffer::hidden;
 pub use log_buffer::{log_texts, LogLine, LogPage, LogTexts};
 pub use menu::{app_menu_texts, AboutCredits, AppMenuTexts, Menu, MenuIcon, MenuProfile};
 use session::{still_lacks_option, CertAsk, Ending, Session, Status, Step};

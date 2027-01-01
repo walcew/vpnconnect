@@ -57,13 +57,15 @@ pub struct LogPage {
     pub count: String,
 }
 
+/// Um caractere que muda como o resto aparece sem aparecer ele mesmo.
+pub(crate) fn hidden(c: char) -> bool {
+    // Os separadores de linha e de parágrafo e as marcas de direção, que `is_control` não cobre.
+    c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// O texto vem do gateway: fica numa linha só, sem controle nem marca de direção, e com tamanho
 /// limitado.
 pub(super) fn plain(line: &str) -> String {
-    // Os separadores de linha e de parágrafo e as marcas de direção, que `is_control` não cobre.
-    let hidden = |c: char| {
-        c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    };
     let mut chars = line.chars().map(|c| if hidden(c) { ' ' } else { c });
     let mut text: String = chars.by_ref().take(MAX_CHARS).collect();
     if chars.next().is_some() {
