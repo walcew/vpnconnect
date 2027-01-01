@@ -30,6 +30,10 @@ pub fn secrets_gone(engine: Engine) -> &'static str {
     }
 }
 
+/// O que não se edita num Profile OpenVPN, e o que fazer (ADR 0011).
+pub const OPENVPN_FIXED: &str = "The gateway and the sign-in come from its .ovpn file, and only the certificate authority in it is trusted. \
+    If you get a new file, import it as a new Profile.";
+
 pub struct ProfileStore {
     profiles_path: PathBuf,
 }

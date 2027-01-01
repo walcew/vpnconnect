@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use super::browser::BrowserCommand;
+use crate::models::Engine;
 use crate::wording::{
     helper_access, helper_admin_help, helper_install_check, helper_kind, openvpn_connect_profiles, password_example, share_skill, shares_skill,
     the_vault, this_computer,
@@ -230,7 +231,7 @@ pub enum ProfileCmd {
         #[arg(long)]
         host: String,
         /// VPN engine, fixed after creation: fortinet (default) or checkpoint
-        #[arg(long, value_enum, default_value = "fortinet")]
+        #[arg(long, value_parser = engine, default_value = "fortinet")]
         engine: Engine,
         #[command(flatten)]
         fields: Fields,
@@ -392,10 +393,14 @@ pub struct Fields {
     pub clear_routes: bool,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-pub enum Engine {
-    Fortinet,
-    Checkpoint,
+/// O `--engine`. Uma função, e não um `ValueEnum`: a recusa do OpenVPN diz por onde se cria, mesmo sem as outras opções.
+fn engine(name: &str) -> Result<Engine, &'static str> {
+    match name {
+        "fortinet" => Ok(Engine::Fortinet),
+        "checkpoint" => Ok(Engine::Checkpoint),
+        "openvpn" => Err("an OpenVPN Profile comes only from an .ovpn file: use `vpnconnect profile import <file.ovpn>`"),
+        _ => Err("it must be fortinet or checkpoint"),
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]

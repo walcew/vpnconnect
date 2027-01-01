@@ -77,7 +77,7 @@ pub fn name(name: &str) -> String {
 }
 
 /// Um Profile OpenVPN nasce só do Arquivo .ovpn (ADR 0011), e as chaves dele nunca saem do cofre.
-const OPENVPN: &str = "An OpenVPN Profile has no Profile file: its original .ovpn file is what other people import.";
+pub const OPENVPN: &str = "An OpenVPN Profile has no Profile file: to share it, send its original .ovpn file, for the other person to import.";
 
 /// O que vai no arquivo, ou por que quem o recebesse não o importaria. O host é digitado livre: num
 /// `https://pessoa@gateway`, o usuário iria junto.
