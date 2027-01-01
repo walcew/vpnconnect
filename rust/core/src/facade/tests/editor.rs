@@ -95,6 +95,7 @@ fn the_form_follows_the_engine_and_the_sign_in() {
     assert_eq!(sign_ins(&checkpoint), ["Password", "Browser (identity provider)"]);
     assert_eq!((fortinet.port.placeholder.as_str(), checkpoint.port.placeholder.as_str()), ("8443", "443"));
     assert_eq!((fortinet.login_option.label.as_str(), checkpoint.login_option.label.as_str()), ("Realm", "Login option"));
+    assert_eq!(checkpoint.login_option.help.as_deref(), Some("Leave empty: the app asks if the gateway offers several."));
     assert_eq!(checkpoint.sign_in_help.as_deref(), Some("If the gateway asks for a code (for example, sent by e-mail), the app asks for it while connecting."));
     assert_eq!(fortinet.sign_in_help, None);
 }

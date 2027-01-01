@@ -9,8 +9,8 @@ use serde_json::Value;
 use super::browser::BrowserCommand;
 use super::profile::CHECKPOINT_OTP;
 use super::{browser, console, interrupt, status, target, CliError, Out};
-use crate::helper_client::{self, Cause, Channel, HelperError};
-use crate::models::Engine;
+use crate::helper_client::{self, Cause, Channel, HelperError, Question};
+use crate::models::{AuthType, Engine, VpnProfile};
 use crate::settings_store::SettingsStore;
 use crate::{helper_installer, keychain, preconnect};
 
@@ -70,7 +70,7 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
                 status::print(out, frame);
                 return Ok(());
             }
-            Some("disconnected") => return Err(failure(&frame)),
+            Some("disconnected") => return Err(failure(&profile, &frame)),
             Some("waiting-saml") => {
                 let url = frame["url"].as_str().unwrap_or_default();
                 eprintln!("Log in through the browser: {url}");
@@ -110,14 +110,34 @@ fn check_helper(socket: &Path) -> Result<(), CliError> {
 }
 
 /// O `disconnected` que encerrou a tentativa, no código da tabela.
-fn failure(frame: &Value) -> CliError {
+fn failure(profile: &VpnProfile, frame: &Value) -> CliError {
     let reason = frame["reason"].as_str().filter(|r| !r.is_empty());
-    if let Some(digest) = frame["cert_digest"].as_str() {
-        let message = format!(
-            "{}. Only a human may trust it, after checking the digest: `vpnconnect profile trust <profile> {digest}`",
-            reason.unwrap_or("The gateway certificate is not trusted")
-        );
-        return CliError { cert_digest: Some(digest.to_string()), ..CliError::refused("CERT_UNTRUSTED", message) };
+    if let Some(question) = Question::parse(frame) {
+        let (code, message) = match &question {
+            Question::Certificate(digest) => (
+                "CERT_UNTRUSTED",
+                format!(
+                    "{}. Only a human may trust it, after checking the digest: `vpnconnect profile trust <profile> {digest}`",
+                    reason.unwrap_or("The gateway certificate is not trusted")
+                ),
+            ),
+            Question::LoginOption(_) => {
+                let kind = match profile.auth_type {
+                    AuthType::Password => "password",
+                    AuthType::Saml => "identity provider",
+                };
+                // O nome só se o shell o lê inteiro, sem aspas.
+                let plain = profile.name.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c)) && !profile.name.starts_with('-');
+                let target = if plain { &profile.name } else { &profile.id };
+                (
+                    "LOGIN_OPTION_REQUIRED",
+                    format!(
+                        "The gateway offers several {kind} logins. Save one in the Profile and connect again: vpnconnect profile edit {target} --realm <id>"
+                    ),
+                )
+            }
+        };
+        return CliError { question: Some(question), ..CliError::refused(code, message) };
     }
     match reason {
         Some(r) if Cause::parse(&frame["cause"]) == Some(Cause::LoginFailed) => CliError::refused("LOGIN_FAILED", r),

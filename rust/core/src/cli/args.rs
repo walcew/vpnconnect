@@ -44,8 +44,8 @@ pub enum Cmd {
         the Helper cannot do alone (browser, code, phone approval, or a refused password), \"tunnel-dropped\" that the \
         gateway could not be reached for 5 minutes or the tunnel kept dropping.\n\n\
         With --json, prints the Helper's state as-is (state, profile_id, resuming, ip, since, expires_at, \
-        dns_servers, dns_suffixes, full_tunnel, url, prompt, reason, cause, cert_digest; only the fields of the current \
-        state) plus \"profile\": {\"id\", \"name\"}, or null when no session is active. \"name\" is \
+        dns_servers, dns_suffixes, full_tunnel, url, prompt, reason, cause, cert_digest, login_options; only the fields of the \
+        current state) plus \"profile\": {\"id\", \"name\"}, or null when no session is active. \"name\" is \
         null when the Profile no longer exists on ", this_computer!(), "."))]
     Status,
     /// Connect a Profile and wait until the session is up or has failed
@@ -56,6 +56,10 @@ pub enum Cmd {
         no password flag), an OTP Profile needs --otp (else OTP_REQUIRED), --otp on a Check Point \
         Profile is refused with INVALID_ARGUMENT, extra_args only print a warning, and the DNS fallback setting applies. Refused with SESSION_ACTIVE when a session \
         is already active.\n\n\
+        Check Point Profile without a login option: when the gateway offers several, it fails with \
+        LOGIN_OPTION_REQUIRED and the list in the error JSON (\"login_options\": [{\"id\", \"name\"}]), before \
+        any credential is sent. Only a human knows which one is theirs: save it with `profile edit <profile> \
+        --realm <id>` and connect again. The app asks for it by itself.\n\n\
         Check Point password Profile: after the password the gateway may ask for an OTP (often a code it \
         sends by e-mail). Then stderr shows the gateway's prompt and `connect` keeps waiting: send the \
         code from another command with `vpnconnect otp <code>`; raise --timeout if the e-mail is slow.\n\n\
@@ -116,7 +120,7 @@ pub enum Cmd {
         after_help = "Each line has an \"event\" field that says which one it is:\n\
             \x20 {\"event\":\"state\",\"state\":\"connected\",\"profile_id\":\"...\",\"ip\":\"10.0.0.2\",\"since\":\"...\",\"expires_at\":\"...\",\"dns_servers\":[...],\"dns_suffixes\":[...],\"full_tunnel\":false,\"profile\":{\"id\":\"...\",\"name\":\"...\"}}\n\
             \x20   the session state, the same fields as `status --json` plus \"event\"; the other states are \"connecting\" (with \"resuming\": true while the Helper reconnects a session that was up),\n\
-            \x20   \"waiting-saml\" (with \"url\"), \"waiting-push\", \"waiting-otp\" (with \"prompt\") and \"disconnected\" (with \"reason\", \"cause\" (tunnel-dropped, expired, login-failed) or \"cert_digest\" when they apply)\n\
+            \x20   \"waiting-saml\" (with \"url\"), \"waiting-push\", \"waiting-otp\" (with \"prompt\") and \"disconnected\" (with \"reason\", \"cause\" (tunnel-dropped, expired, login-failed), \"cert_digest\" or \"login_options\" when they apply)\n\
             \x20 {\"event\":\"log\",\"line\":\"...\"}                                  a line of the Helper's session log\n\
             \x20 {\"event\":\"bandwidth\",\"rx_bytes\":1024,\"tx_bytes\":512}      session totals in IP bytes, every few seconds\n\
             \x20 {\"event\":\"expiring\",\"expires_at\":\"...\"}                      the session expires soon (once per session)\n\
@@ -209,8 +213,8 @@ pub enum ProfileCmd {
         password. With --auth password it takes --username and the password from `profile set-password`, \
         and the gateway may ask for an OTP during the login (`vpnconnect otp`). --otp-required is refused \
         with INVALID_ARGUMENT, and so is `profile set-password` on a SAML one. --realm holds the login \
-        option id; leave it out when the gateway offers a single option of the Profile's method. The \
-        engine is fixed after creation.")]
+        option id; leave it out: only a gateway with several options of the Profile's method needs it, \
+        and then `connect` lists them. The engine is fixed after creation.")]
     Add {
         /// Profile name, unique among Profiles
         #[arg(long)]

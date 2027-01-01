@@ -19,7 +19,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, Notify};
 
 use crate::browser_login;
-use crate::engine::{self, Credentials, LoginError, Tuning, Tunnel, TunnelError, Waiting};
+use crate::engine::{self, Credentials, LoginError, LoginOption, Tuning, Tunnel, TunnelError, Waiting};
 use crate::http;
 use crate::net::{Packets, Route, TunnelConfig};
 use crate::profile::{Auth, Profile};
@@ -80,7 +80,8 @@ pub struct CheckPoint {
     /// Porta do Profile, para o canal de controle e o túnel.
     // shortcut: ignora o `tcpt_port` das informações do servidor (o gateway de validação usa a mesma porta), usar se algum gateway separar as portas.
     port: u16,
-    /// Id da opção de login do Profile; vazio usa a única opção do método do Profile.
+    /// Id da opção de login do Profile; vazio usa a única opção do método do Profile, ou devolve as várias
+    /// para a pessoa escolher.
     login_option: String,
     auth: Auth,
     /// Vazio no SAML.
@@ -103,7 +104,7 @@ impl CheckPoint {
             return Err("A Check Point password Profile needs a user name".into());
         }
         let login_option = profile.realm.clone().unwrap_or_default();
-        if login_option.len() > MAX_LOGIN_OPTION_LEN || !login_option.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) {
+        if !login_option.is_empty() && !valid_login_option(&login_option) {
             return Err("Invalid login option".into());
         }
         Ok(Self {
@@ -171,10 +172,11 @@ impl CheckPoint {
     }
 
     /// Escolhe a opção de login nas informações do servidor; falha se o gateway não oferece o túnel SSL.
-    fn choose_login_option(&self, info: &Sexp) -> Result<String, String> {
+    fn choose_login_option(&self, info: &Sexp) -> Result<String, LoginError> {
+        use LoginError::{Failed, NeedsOption};
         let protocols = info.get("connectivity_info:supported_data_tunnel_protocols").map(Sexp::children).unwrap_or_default();
         if !protocols.iter().any(|p| matches!(p, Sexp::Value(v) if v == "SSL")) {
-            return Err("The gateway does not offer the SSL tunnel".into());
+            return Err(Failed("The gateway does not offer the SSL tunnel".into()));
         }
         let options = info.get("login_options_data:login_options_list").map(Sexp::children).unwrap_or_default();
         // O fator que a opção precisa ter para o método do Profile, e como as mensagens o chamam.
@@ -187,15 +189,33 @@ impl CheckPoint {
         if !self.login_option.is_empty() {
             return match options.iter().find(|o| o.text("id") == Some(&self.login_option)) {
                 Some(o) if fits(o) => Ok(self.login_option.clone()),
-                Some(_) => Err(format!("Login option {} is not {} {} login", self.login_option, article, kind)),
-                None => Err(format!("The gateway has no login option {}; available: {}", self.login_option, ids(&options))),
+                Some(_) => Err(Failed(format!("Login option {} is not {} {} login", self.login_option, article, kind))),
+                None => Err(Failed(format!("The gateway has no login option {}; available: {}", self.login_option, ids(&options)))),
             };
         }
-        let fitting: Vec<&Sexp> = options.into_iter().filter(|o| fits(o)).collect();
+        let mut fitting: Vec<&Sexp> = options.into_iter().filter(|o| fits(o)).collect();
+        // A opção que o gateway esconde da pessoa (`show_realm (0)`) só conta se nenhuma visível serve.
+        let hidden = |o: &&Sexp| o.text("show_realm") == Some("0");
+        if !fitting.iter().all(hidden) {
+            fitting.retain(|o| !hidden(o));
+        }
         match fitting.as_slice() {
-            [one] => one.text("id").map(str::to_string).ok_or_else(|| "Login option without an id".into()),
-            [] => Err(format!("The gateway offers no {} login", kind)),
-            several => Err(format!("The gateway offers several {} logins; set the login option to one of: {}", kind, ids(several))),
+            [one] => one.text("id").map(str::to_string).ok_or_else(|| Failed("Login option without an id".into())),
+            [] => Err(Failed(format!("The gateway offers no {} login", kind))),
+            several => {
+                let reason = format!("The gateway offers several {} logins; set the login option to one of: {}", kind, ids(several));
+                // A de id fora do formato fica de fora: escolhida, o próximo `connect` a recusaria.
+                let option = |o: &&Sexp| {
+                    let id = o.text("id").filter(|id| valid_login_option(id))?;
+                    let name = o.text("display_name").map(clean).filter(|n| !n.is_empty()).unwrap_or_else(|| id.into());
+                    Some(LoginOption { id: id.into(), name })
+                };
+                let mut offered: Vec<_> = several.iter().filter_map(option).collect();
+                match offered.len() {
+                    1 => Ok(offered.remove(0).id),
+                    _ => Err(NeedsOption(reason, offered)),
+                }
+            }
         }
     }
 
@@ -271,6 +291,11 @@ impl CheckPoint {
     }
 }
 
+/// O id de opção de login que um Profile pode guardar.
+fn valid_login_option(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_LOGIN_OPTION_LEN && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+}
+
 /// Texto do gateway que chega ao usuário: sem caracteres de controle e cortado em `MAX_ERROR_MESSAGE`.
 fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(MAX_ERROR_MESSAGE).collect::<String>().trim().to_string()
@@ -337,7 +362,7 @@ impl engine::Engine for CheckPoint {
             vec![("client_info", Sexp::obj("", vec![("client_type", Sexp::val(CLIENT_TYPE)), ("client_version", Sexp::val("1")), ("client_support_saml", Sexp::val("true"))]))],
         );
         let info = self.request("ClientHello", "", client_info).await.map_err(Failed)?;
-        let option = self.choose_login_option(&info).map_err(Failed)?;
+        let option = self.choose_login_option(&info)?;
 
         // O Engine se declara como é: cliente macOS (ver a doc de protocolo).
         let identity = Sexp::obj(

@@ -47,7 +47,7 @@ sealed class LoginDialogs(DialogSlot slot, Facade facade)
     }
 }
 
-/// O que um login pede à pessoa: um código, ou a confiança num certificado. Quem o fecha é a pessoa, com um botão,
+/// O que um login pede à pessoa: um código, a confiança num certificado ou a opção de login. Quem o fecha é a pessoa, com um botão,
 /// ou o Rust, que desiste do pedido.
 sealed class LoginDialog
 {
@@ -111,8 +111,40 @@ sealed class LoginDialog
                 View.DefaultButton = ContentDialogButton.Close;
                 View.PrimaryButtonClick += (_, _) => facade.TrustCertificate(this.request.Id);
                 break;
+            case LoginInput.Choice input:
+                var options = new RadioButtons();
+                AutomationProperties.SetName(options, input.Label);
+                foreach (var option in input.Options)
+                    options.Items.Add(Option(option));
+                options.SelectedIndex = 0;
+                // O gateway pode oferecer muitas: a lista rola, e os botões seguem à vista. Nesta altura, a última
+                // aparece cortada e mostra que há mais.
+                content.Children.Add(new ScrollViewer { MaxHeight = 230, Content = options });
+                View.DefaultButton = ContentDialogButton.Primary;
+                View.PrimaryButtonClick += (_, _) => facade.ChooseLoginOption(this.request.Id, input.Options[options.SelectedIndex].Id);
+                break;
         }
         Render(request);
+    }
+
+    /// O nome e, embaixo, o id, que é o que o administrador costuma informar.
+    static RadioButton Option(LoginOption option)
+    {
+        var button = new RadioButton
+        {
+            Content = new StackPanel
+            {
+                Children =
+                {
+                    new TextBlock { Text = option.Name, TextWrapping = TextWrapping.Wrap },
+                    new TextBlock { Style = Styles.Get("SecondaryCaptionStyle"), Text = option.Id, TextWrapping = TextWrapping.Wrap },
+                },
+            },
+        };
+        AutomationProperties.SetName(button, $"{option.Name}, {option.Id}");
+        // O `RadioButtons` troca o foco pelas setas sem rolar a lista.
+        button.GotFocus += (_, _) => button.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        return button;
     }
 
     /// O pedido como está agora ou, com o código recusado, o que o gateway fez no lugar dele, com o campo vazio.

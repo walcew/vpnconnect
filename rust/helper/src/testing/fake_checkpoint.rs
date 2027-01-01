@@ -66,6 +66,8 @@ pub struct CheckpointOptions {
     pub huge_timeouts: bool,
     /// Opções de login como (id, factor_type), no lugar da única opção de IdP `LOGIN_OPTION`.
     pub login_options: Option<Vec<(&'static str, &'static str)>>,
+    /// Os ids que o gateway anuncia com `show_realm (0)`; os outros vão com 1.
+    pub hidden_options: Vec<&'static str>,
     /// As informações do servidor não oferecem o túnel `SSL`.
     pub no_ssl: bool,
     /// Responde só aos primeiros n keepalives; `Some(0)` nunca responde.
@@ -111,6 +113,8 @@ struct Shared {
     refuse_password: AtomicBool,
     /// O login por senha pede o OTP depois da senha.
     ask_otp: AtomicBool,
+    /// As informações do servidor trazem mais uma opção por senha.
+    another_password_option: AtomicBool,
     from_client: mpsc::UnboundedSender<Vec<u8>>,
     to_client: Mutex<Option<mpsc::UnboundedReceiver<Vec<u8>>>>,
 }
@@ -150,6 +154,7 @@ impl FakeCheckpoint {
             logins: AtomicUsize::new(0),
             refuse_password: AtomicBool::new(false),
             ask_otp: AtomicBool::new(ask_otp),
+            another_password_option: AtomicBool::new(false),
             from_client: from_tx,
             to_client: Mutex::new(Some(to_rx)),
         });
@@ -217,6 +222,11 @@ impl FakeCheckpoint {
     /// Daqui em diante o login por senha pede o OTP depois da senha, mesmo com `no_otp`.
     pub fn require_otp(&self) {
         self.shared.ask_otp.store(true, Ordering::SeqCst);
+    }
+
+    /// Daqui em diante o gateway oferece também a opção por senha `vpn_Corp_Pass`.
+    pub fn offer_another_password_option(&self) {
+        self.shared.another_password_option.store(true, Ordering::SeqCst);
     }
 
     /// Fecha o túnel do lado do gateway (close_notify do TLS).
@@ -287,7 +297,7 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
     }
     shared.requests.lock().unwrap().push(body.clone());
     let reply = match kind.as_str() {
-        "ClientHello" => server_info(&shared.options),
+        "ClientHello" => server_info(&shared.options, shared.another_password_option.load(Ordering::SeqCst)),
         "UserPass" if shared.options.no_authn_status => response("UserPass", "", RETURN_OK, &format!("\t\t:session_id ({})", AUTH_SESSION)),
         "UserPass" if body.text("RequestData:selectedLoginOption") == Some(LOGIN_OPTION) => response(
             "UserPass",
@@ -370,16 +380,24 @@ fn response(kind: &str, session_id: &str, code: &str, data: &str) -> String {
     )
 }
 
-fn server_info(options: &CheckpointOptions) -> String {
-    let login_options = options.login_options.clone().unwrap_or_else(|| vec![(LOGIN_OPTION, "identity_provider")]);
+/// O nome legível de cada opção é o id sem o `vpn_` e com espaços.
+fn server_info(options: &CheckpointOptions, another_password_option: bool) -> String {
+    let mut login_options = options.login_options.clone().unwrap_or_else(|| vec![(LOGIN_OPTION, "identity_provider")]);
+    if another_password_option {
+        login_options.push(("vpn_Corp_Pass", "password"));
+    }
     let list: String = login_options
         .iter()
         .enumerate()
         .map(|(i, (id, factor))| {
             format!(
-                "\n\t\t\t\t:{} (\n\t\t\t\t\t:id ({})\n\t\t\t\t\t:display_name (\"{}\")\n\t\t\t\t\t:show_realm (1)\n\
+                "\n\t\t\t\t:{} (\n\t\t\t\t\t:id ({})\n\t\t\t\t\t:display_name (\"{}\")\n\t\t\t\t\t:show_realm ({})\n\
                  \t\t\t\t\t:factors (\n\t\t\t\t\t\t:0 (\n\t\t\t\t\t\t\t:factor_type ({}))))",
-                i, id, id, factor
+                i,
+                id,
+                id.trim_start_matches("vpn_").replace('_', " "),
+                u8::from(!options.hidden_options.contains(id)),
+                factor
             )
         })
         .collect();

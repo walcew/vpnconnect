@@ -40,6 +40,14 @@ impl Engine {
     }
 }
 
+/// Uma opção de login que o gateway Check Point oferece: o `id`, que o Profile guarda no `realm`, e o nome
+/// que a pessoa reconhece.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, uniffi::Record)]
+pub struct LoginOption {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct VpnProfile {
     pub id: String,

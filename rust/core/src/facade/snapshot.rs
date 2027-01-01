@@ -6,7 +6,7 @@ use super::editor::{Editor, ProfileEditor};
 use super::menu::{menu, Menu};
 use super::session::{Asking, Before, Session, Status, Up};
 use super::settings::{Holder, Settings, SettingsPanel};
-use crate::models::{is_web_url, AuthType, Engine, VpnProfile};
+use crate::models::{is_web_url, AuthType, Engine, LoginOption, VpnProfile};
 use crate::wording::this_computer;
 
 /// Tudo o que a janela desenha.
@@ -69,6 +69,8 @@ pub enum LoginInput {
     Code { label: String, placeholder: String },
     /// A impressão digital inteira, para conferir antes de `Facade::trust_certificate`.
     Certificate { label: String, fingerprint: String },
+    /// Uma das opções, com a primeira já marcada, devolvida em `Facade::choose_login_option`. Nunca vazia.
+    Choice { label: String, options: Vec<LoginOption> },
 }
 
 /// Se o código digitado pode ser enviado, e o que há de errado nele.
@@ -418,6 +420,15 @@ fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {
             let input = LoginInput::Certificate { label: "SHA-256 fingerprint".into(), fingerprint: fingerprint(digest) };
             ("Trust this gateway’s certificate?", message, None, input, "Trust and Connect")
         }
+        Asking::LoginOption(_, to, options) => {
+            let how = match to.auth_type {
+                AuthType::Password => "a password",
+                AuthType::Saml => "an identity provider",
+            };
+            let message = format!("{} offers more than one way to sign in with {how}. Your choice is saved once you’re connected.", to.host);
+            let input = LoginInput::Choice { label: "Login options".into(), options: options.to_vec() };
+            ("Choose a login option", message, None, input, "Connect")
+        }
     };
     LoginRequest { id, title: title.into(), message, error, input, cancel: "Cancel".into(), confirm: confirm.into() }
 }
@@ -632,6 +643,9 @@ fn reconnecting(host: &str, before: Option<&Before>) -> String {
 
 /// O que o Connect que ainda não saiu espera.
 fn waiting<'a>(p: &VpnProfile, name_of: impl Fn(&str) -> Option<&'a str>, session: &Session) -> String {
+    if matches!(session.asking(), Some(Asking::LoginOption(..))) {
+        return format!("{} is waiting for a login option.", p.host);
+    }
     let Some((owner, status)) = session.live() else { return format!("Signing in to {}", p.host) };
     let owner = name_of(owner);
     if matches!(status, Status::Disconnecting) {

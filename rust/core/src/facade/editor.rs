@@ -217,7 +217,7 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
         advanced: "Advanced: DNS, networks, certificates".into(),
         login_option: match engine {
             Engine::Fortinet => field("Realm", "Optional", Some("Enter the gateway’s realm name. For a gateway URL ending in /example, enter example.")),
-            Engine::Checkpoint => field("Login option", "Optional", Some("Leave empty when the gateway offers a single option.")),
+            Engine::Checkpoint => field("Login option", "Optional", Some("Leave empty: the app asks if the gateway offers several.")),
         },
         dns_domains: field(
             "DNS domains",

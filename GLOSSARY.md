@@ -25,7 +25,7 @@ A implementação de um protocolo de VPN dentro do Helper: faz o login e o túne
 _Avoid_: Motor externo, backend, driver
 
 **Login option**:
-O id da opção de login do gateway Check Point, a do método do Profile (IdP ou senha). Fica no campo `realm` do Profile e é opcional: vazio, vale a única opção do gateway para esse método.
+Uma das formas de login que o gateway Check Point oferece, com um id e um nome legível. Servem a um Profile as do método dele (IdP ou senha). O Profile pode guardar o id de uma; sem ele, vale a única que serve ou, com várias, a que a pessoa escolher no Connect. No código, `realm`.
 _Avoid_: Realm (no Check Point), login method
 
 **Auto-trust**:

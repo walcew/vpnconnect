@@ -12,7 +12,7 @@ use std::time::Instant;
 use super::settings::HelperJob;
 use super::{Action, Keychain, Patience};
 use crate::helper_installer::{refuse_in_session, Installer};
-use crate::helper_client::{self, Cause, Credentials, Incoming, SessionEnd, Watched};
+use crate::helper_client::{self, Cause, Credentials, Incoming, Question, SessionEnd, Watched};
 use crate::models::{ConnectionState, VpnProfile};
 use crate::preconnect;
 use crate::profile_store::{has_session, DeleteProfileError};
@@ -41,7 +41,7 @@ pub(super) fn listen(socket: PathBuf, woken: Receiver<()>, patience: Patience, a
         helper_client::watch(&socket, pause, |watched| {
             let action = match watched {
                 Watched::Opened => Action::HelperOpened,
-                Watched::Frame(Incoming::State { state, cert_digest, cause }) => Action::HelperState(state, cert_digest, cause),
+                Watched::Frame(Incoming::State { state, question, cause }) => Action::HelperState(state, question, cause),
                 Watched::Frame(Incoming::Bandwidth(totals)) => Action::HelperTotals(totals, Instant::now()),
                 Watched::Frame(Incoming::Expiring(expires_at)) => Action::Expiring(expires_at),
                 Watched::Frame(Incoming::Log(line)) => Action::HelperLog(line),
@@ -232,8 +232,8 @@ impl Requests {
                         Action::SessionChecked { id, held: has_session(&requester.socket, &profile_id) }
                     }
                     HelperRequest::Status => {
-                        let (state, cert_digest, cause) = requester.status();
-                        Action::Status { id, state, cert_digest, cause }
+                        let (state, question, cause) = requester.status();
+                        Action::Status { id, state, question, cause }
                     }
                     HelperRequest::EndSession => {
                         let result = requester.end_session(None);
@@ -376,11 +376,11 @@ impl Requester {
         }
     }
 
-    fn status(&self) -> (ConnectionState, Option<String>, Option<Cause>) {
+    fn status(&self) -> (ConnectionState, Option<Question>, Option<Cause>) {
         let failed = |e: String| (ConnectionState::Error { message: e }, None, None);
         match helper_client::status_frame(&self.socket) {
             Ok(frame) => match helper_client::parse_frame(&frame) {
-                Some(Incoming::State { state, cert_digest, cause }) => (state, cert_digest, cause),
+                Some(Incoming::State { state, question, cause }) => (state, question, cause),
                 _ => failed("Helper returned no state".into()),
             },
             Err(e) => failed(e.into()),

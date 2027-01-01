@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -29,6 +30,13 @@ pub enum Waiting {
     Otp { prompt: String, answer: tokio::sync::oneshot::Sender<String> },
 }
 
+/// Uma forma de login que o gateway oferece: o `id` que o Profile guarda e o nome que a pessoa reconhece.
+#[derive(Debug, Clone, Serialize)]
+pub struct LoginOption {
+    pub id: String,
+    pub name: String,
+}
+
 /// Por que o login falhou.
 pub enum LoginError {
     /// O gateway recusou o login; a sessão marca o `disconnected` com `cause: login-failed`. No
@@ -41,6 +49,9 @@ pub enum LoginError {
     /// O gateway exige um OTP que as credenciais não trazem e não oferece push (Fortinet): só o
     /// usuário resolve, e a Reconexão automática desiste em vez de tentar de novo.
     NeedsOtp(String),
+    /// O gateway oferece várias opções de login e o Profile não diz qual (Check Point): só o usuário
+    /// escolhe. Nenhuma credencial saiu.
+    NeedsOption(String, Vec<LoginOption>),
 }
 
 /// Por que a abertura do túnel falhou.

@@ -714,6 +714,30 @@ fn connect_with_an_untrusted_certificate_fails_with_the_digest() {
 }
 
 #[test]
+fn connect_to_a_gateway_with_several_login_options_fails_with_the_list_and_the_command_to_save_one() {
+    let home = home_with_corp(&[checkpoint_profile("p4", "Cp"), checkpoint_profile("p5", "Cp; lab")]);
+    let reason = "The gateway offers several identity provider logins; set the login option to one of: vpn_Corp_SSO, vpn";
+    let options = json!([{"id": "vpn_Corp_SSO", "name": "Corp SSO"}, {"id": "vpn", "name": "Standard"}]);
+    let _helper = FakeHelper::idle(&home.socket(), vec![state(json!({"state": "disconnected", "reason": reason, "login_options": options}))]);
+
+    let out = home.run(&["connect", "Cp", "--json"]);
+    assert_refused(&out, 1, "LOGIN_OPTION_REQUIRED");
+    assert_eq!(json_err(&out)["error"]["login_options"], options);
+
+    let out = home.run(&["connect", "Cp"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr).trim_end(),
+        "The gateway offers several identity provider logins. Save one in the Profile and connect again: vpnconnect profile edit Cp --realm <id>\n\
+         \x20 vpn_Corp_SSO  Corp SSO\n\
+         \x20 vpn           Standard"
+    );
+    // Um nome que o shell não leria inteiro dá lugar ao id.
+    assert!(text(&home.run(&["connect", "Cp; lab"]).stderr).contains("vpnconnect profile edit p5 --realm <id>"));
+    assert_eq!(home.stored_profiles()[1]["realm"], Value::Null);
+}
+
+#[test]
 fn connect_with_a_wrong_password_fails_with_login_failed() {
     let home = home_with_corp(&[]);
     let _helper = FakeHelper::idle(&home.socket(), vec![state(json!({"state": "disconnected", "reason": "Login failed: invalid username or password", "cause": "login-failed"}))]);
