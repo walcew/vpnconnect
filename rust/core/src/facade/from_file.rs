@@ -5,7 +5,7 @@ use chrono::Utc;
 use super::editor::{cut, shortened};
 use crate::keychain::Item;
 use crate::models::{AuthType, OpenVpn, Proto, VpnProfile};
-use crate::ovpn::{authorities, Authority, Import};
+use crate::ovpn::{self, Authority, Import};
 
 /// No lugar dos campos de gateway, sign-in, login option, certificados e Auto-trust da sheet.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -68,6 +68,19 @@ impl FromFile {
             has_password: import.is_some_and(|i| i.secrets.iter().any(|(item, _)| *item == Item::Password)),
         })
     }
+}
+
+/// As autoridades, sempre com um nome: o certificado pode não ter um, ou não dar para ler.
+fn authorities(openvpn: &OpenVpn) -> Vec<Authority> {
+    let unnamed = || "Authority from the .ovpn file".to_string();
+    let mut all = ovpn::authorities(openvpn);
+    if all.is_empty() {
+        all.push(Authority { name: unnamed(), expires_at: None });
+    }
+    for a in all.iter_mut().filter(|a| a.name.trim().is_empty()) {
+        a.name = unnamed();
+    }
+    all
 }
 
 fn authority(authorities: &[Authority], importing: bool) -> FixedField {

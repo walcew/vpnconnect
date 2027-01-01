@@ -1382,6 +1382,10 @@ fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save
         let form = profile_form(editor.clone(), editor.draft.clone());
         // A forma de login é a do arquivo.
         assert_eq!(form.sign_ins.iter().map(|o| &o.auth_type).collect::<Vec<_>>(), [&profile.auth_type]);
+        // Um certificado que não dá para ler não deixa o campo vazio.
+        let file = editor.from_file.as_ref().unwrap();
+        assert_eq!((file.authority.value.as_str(), &file.authority.help), ("Authority from the .ovpn file", &None));
+        assert_eq!(field(profile.clone(), "Certificate"), "Authority from the .ovpn file");
         shell.facade.save_profile(editor.id, ProfileDraft { name: "Office".into(), ..editor.draft }, "".into());
         shell.until("the sheet to close", |s| s.editor.is_none());
         assert_eq!(shell.saved(), [VpnProfile { name: "Office".into(), ..profile }]);
