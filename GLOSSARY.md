@@ -1,11 +1,11 @@
 # VPN Connect
 
-Cliente para macOS e Windows de VPNs FortiGate SSL-VPN e Check Point, com um Engine próprio para cada um rodando no Helper.
+Cliente para macOS e Windows de VPNs FortiGate SSL-VPN, Check Point e OpenVPN, com um Engine próprio para cada um rodando no Helper.
 
 ## Language
 
 **Profile**:
-A configuração salva de um gateway VPN: Engine, host, porta, método de autenticação, certificados confiáveis e domínios DNS. O Engine é fixo depois da criação; no Check Point o Profile entra pelo IdP (sem usuário nem senha) ou por senha, e nunca exige OTP antecipado: o gateway o pede no meio do login.
+A configuração salva de um gateway VPN: Engine, host, porta, método de autenticação, certificados confiáveis e domínios DNS. O Engine é fixo depois da criação; no Check Point o Profile entra pelo IdP (sem usuário nem senha) ou por senha, e nunca exige OTP antecipado: o gateway o pede no meio do login. O Profile OpenVPN só nasce de um Arquivo .ovpn, que decide se ele entra por senha ou só com o certificado do cliente.
 _Avoid_: Connection, account, server
 
 **Arquivo de Profile**:
@@ -33,7 +33,7 @@ A conexão viva de um Profile com o seu gateway, do login até o Disconnect, ou 
 _Avoid_: Conexão, connection, túnel (o túnel é só a parte de rede da sessão)
 
 **Engine**:
-A implementação de um protocolo de VPN dentro do Helper: faz o login e o túnel e entrega a configuração à camada de rede. Existem dois: o Fortinet SSL VPN e o Check Point (túnel SSL, com o login pelo IdP ou por senha). O Profile escolhe o seu na criação (`engine`).
+A implementação de um protocolo de VPN dentro do Helper: faz o login e o túnel e entrega a configuração à camada de rede. São três: o Fortinet SSL VPN, o Check Point (túnel SSL, com o login pelo IdP ou por senha) e o OpenVPN, que por enquanto só importa o Profile e ainda não conecta. O Profile escolhe o seu na criação (`engine`).
 _Avoid_: Motor externo, backend, driver
 
 **Login option**:

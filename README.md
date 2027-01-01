@@ -111,6 +111,10 @@ Not supported: IPsec/IKEv2, certificate login, the Mobile Access portal, posture
 
 If the internal names live outside the DNS suffixes the gateway announces, set the Profile DNS domains (`--dns-domain` on the CLI): that list replaces the gateway's.
 
+## OpenVPN
+
+OpenVPN is the third engine, and it is still being built: this version imports the `.ovpn` file, but **an OpenVPN Profile cannot connect yet**. `vpnconnect profile import <file.ovpn>` creates the Profile, puts its keys and password in the Keychain or in Credential Manager, and never runs a script from the file. An option that VPN Connect does not support refuses the whole file, with the line it is on.
+
 The protocol the engines speak is documented in [docs/fortinet-protocol.md](docs/fortinet-protocol.md) and [docs/checkpoint-protocol.md](docs/checkpoint-protocol.md).
 
 ## Platforms and Roadmap
@@ -187,7 +191,7 @@ Development guidelines, for people and coding agents alike, are in [AGENTS.md](A
 
 ## Disclaimer
 
-This project is **not affiliated with, endorsed by, or associated with Fortinet, FortiClient, FortiGate, FortiVPN, or Check Point Software Technologies** in any way. These are registered trademarks of their owners; the app shows the Fortinet and Check Point marks only to tell which firewall a Profile connects to. This is an independent, open-source project.
+This project is **not affiliated with, endorsed by, or associated with Fortinet, FortiClient, FortiGate, FortiVPN, Check Point Software Technologies, or OpenVPN Inc.** in any way. These are registered trademarks of their owners; the app shows the Fortinet, Check Point and OpenVPN marks only to tell what kind of gateway a Profile connects to. This is an independent, open-source project.
 
 ## License
 
