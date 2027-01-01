@@ -25,6 +25,9 @@ dirs = "6"
 clap = { version = "4", features = ["derive"] }
 # A ponte com as cascas nativas. Versão exata: os bindings gerados conferem a da biblioteca.
 uniffi = { version = "=0.31.0", default-features = false }
+# O Arquivo .ovpn: o PEM, o nome e a validade dos certificados, e o base64 e o hexadecimal das chaves.
+x509-parser = "0.18.1"
+data-encoding = "2.12.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"

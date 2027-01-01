@@ -76,9 +76,15 @@ pub fn name(name: &str) -> String {
     format!("{name}.{EXTENSION}")
 }
 
+/// Um Profile OpenVPN nasce só do Arquivo .ovpn (ADR 0011), e as chaves dele nunca saem do cofre.
+const OPENVPN: &str = "An OpenVPN Profile has no Profile file: its original .ovpn file is what other people import.";
+
 /// O que vai no arquivo, ou por que quem o recebesse não o importaria. O host é digitado livre: num
 /// `https://pessoa@gateway`, o usuário iria junto.
 pub fn content(p: &VpnProfile) -> Result<Value, String> {
+    if p.engine == Engine::Openvpn {
+        return Err(OPENVPN.into());
+    }
     let profile = Shared {
         name: p.name.clone(),
         engine: p.engine,
@@ -87,6 +93,7 @@ pub fn content(p: &VpnProfile) -> Result<Value, String> {
         auth: match p.auth_type {
             AuthType::Password => Auth::Password,
             AuthType::Saml => Auth::Saml,
+            AuthType::Certificate => return Err(OPENVPN.into()),
         },
         otp_required: p.otp_required,
         realm: p.realm.clone(),
@@ -122,6 +129,9 @@ fn checked(bytes: &[u8]) -> Result<VpnProfile, String> {
         _ => return Err(not_one()),
     }
     let File { profile: shared, .. } = serde_json::from_value(content).map_err(|_| not_one())?;
+    if shared.engine == Engine::Openvpn {
+        return Err(OPENVPN.into());
+    }
     if shared.port == 0 {
         return Err("Its port must be from 1 to 65535.".into());
     }
@@ -157,7 +167,7 @@ fn checked(bytes: &[u8]) -> Result<VpnProfile, String> {
 }
 
 /// Um texto que a pessoa vai conferir: nem vazio, nem enorme, nem com o que o faria parecer outro.
-fn visible(what: &str, text: &str) -> Result<String, String> {
+pub(crate) fn visible(what: &str, text: &str) -> Result<String, String> {
     let text = text.trim();
     // Os que unem emojis, colados numa letra comum, não aparecem.
     let joins = |c: char| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}');
@@ -174,7 +184,7 @@ fn visible(what: &str, text: &str) -> Result<String, String> {
 }
 
 /// O `>` do Windows PowerShell grava em UTF-16, com a marca; outros programas podem pôr a de UTF-8.
-fn decoded(bytes: &[u8]) -> Option<String> {
+pub(crate) fn decoded(bytes: &[u8]) -> Option<String> {
     let utf16 = |from: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|unit| from([unit[0], unit[1]])).collect();
         String::from_utf16(&units).ok()

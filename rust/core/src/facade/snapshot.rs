@@ -440,8 +440,8 @@ fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {
         }
         Asking::LoginOption(_, to, options) => {
             let how = match to.auth_type {
-                AuthType::Password => "a password",
                 AuthType::Saml => "an identity provider",
+                AuthType::Password | AuthType::Certificate => "a password",
             };
             let message = format!("{} offers more than one way to sign in with {how}. Your choice is saved once you’re connected.", to.host);
             let input = LoginInput::Choice { label: "Login options".into(), options: options.to_vec() };
@@ -756,19 +756,23 @@ pub(super) fn engine_label(engine: Engine) -> &'static str {
     match engine {
         Engine::Fortinet => "Fortinet SSL VPN",
         Engine::Checkpoint => "Check Point",
+        Engine::Openvpn => "OpenVPN",
     }
 }
+
+pub(super) const CERTIFICATE_SIGN_IN: &str = "Client certificate";
 
 pub(super) fn browser_label(engine: Engine) -> &'static str {
     match engine {
         Engine::Fortinet => "Browser (SAML)",
-        Engine::Checkpoint => "Browser (identity provider)",
+        Engine::Checkpoint | Engine::Openvpn => "Browser (identity provider)",
     }
 }
 
 fn profile_section(p: &VpnProfile) -> InfoSection {
     let list_or = |items: &[String], empty: &str| if items.is_empty() { empty.into() } else { items.join(", ") };
     let certificate = match p.trusted_certs.len() {
+        _ if p.openvpn.is_some() => "Authority from the .ovpn file".into(),
         _ if p.ignore_cert_errors => "Auto-trust".into(),
         0 => "System trust".into(),
         1 => "1 trusted certificate".into(),
@@ -789,6 +793,7 @@ fn profile_section(p: &VpnProfile) -> InfoSection {
 fn sign_in(p: &VpnProfile) -> String {
     let method = match (&p.auth_type, p.engine) {
         (AuthType::Saml, engine) => return browser_label(engine).into(),
+        (AuthType::Certificate, _) => return CERTIFICATE_SIGN_IN.into(),
         (AuthType::Password, _) if p.needs_otp() => "Password + OTP",
         (AuthType::Password, _) => "Password",
     };

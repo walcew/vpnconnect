@@ -13,6 +13,7 @@ use super::settings::HelperJob;
 use super::{Action, Keychain, Patience};
 use crate::helper_installer::{refuse_in_session, Installer};
 use crate::helper_client::{self, Cause, Credentials, Incoming, Question, SessionEnd, Watched};
+use crate::keychain::Item;
 use crate::models::{ConnectionState, VpnProfile};
 use crate::preconnect;
 use crate::profile_store::{has_session, DeleteProfileError};
@@ -83,7 +84,7 @@ impl SavedPassword {
         // Se o Keychain recusar também isto, não há mais o que fazer.
         let _ = match self.previous {
             Ok(Some(password)) => (keychain.set)(&self.profile_id, &password),
-            Ok(None) => (keychain.delete)(&self.profile_id),
+            Ok(None) => (keychain.delete)(&self.profile_id, Item::Password),
             Err(_) => Ok(()),
         };
     }
@@ -204,7 +205,7 @@ impl Requests {
                             Err(DeleteProfileError::SessionActive.into())
                         } else {
                             let _ = done.send(Action::DeletionStarted(id));
-                            (keychain.delete)(&profile_id)
+                            Item::ALL.into_iter().try_for_each(|item| (keychain.delete)(&profile_id, item))
                         };
                         Action::PasswordDeleted { id, result }
                     }

@@ -8,11 +8,14 @@ const SERVICE: &str = "com.openvpngui.app";
 /// `errSecItemNotFound`.
 const NOT_FOUND: i32 = -25300;
 
-pub fn set(account: &str, password: &str) -> Result<(), String> {
+/// O Keychain não tem um limite por item.
+pub const MAX_BYTES: usize = usize::MAX;
+
+pub fn set(account: &str, secret: &[u8]) -> Result<(), String> {
     // Recria o item em vez de atualizá-lo: a permissão de ler sem diálogo é da assinatura que o criou, e a ad hoc
     // muda a cada build, ao contrário da do Developer ID (ADR 0009). Regravar a senha a devolve a este build.
     let _ = delete_generic_password(SERVICE, account);
-    set_generic_password(SERVICE, account, password.as_bytes()).map_err(|e| e.to_string())
+    set_generic_password(SERVICE, account, secret).map_err(|e| e.to_string())
 }
 
 /// `None` se não há item da conta.

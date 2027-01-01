@@ -1,9 +1,9 @@
 ---
 name: vpnconnect
 <!-- macos -->
-description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on macOS) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, import, export, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile."
+description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on macOS) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, import an `.ovpn` or a shared Profile, export, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile. Not for OpenVPN Connect, which is another app."
 <!-- windows -->
-description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on Windows) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, import, export, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile."
+description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on Windows) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, import an `.ovpn` or a shared Profile, export, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile. Not for OpenVPN Connect, which is another app."
 <!-- end -->
 ---
 
@@ -204,7 +204,7 @@ vpnconnect watch
 
 ## Profiles
 
-A Profile is a saved gateway: engine (`fortinet` or `checkpoint`), host, port, authentication (`password` or `saml`), username, realm, OTP flag, trusted certificates, split-DNS domains, networks through the VPN (`routes`). A Profile saved before engines existed is `fortinet`.
+A Profile is a saved gateway: engine (`fortinet`, `checkpoint` or `openvpn`), host, port, authentication (`password`, `saml` or, only in OpenVPN, `certificate`), username, realm, OTP flag, trusted certificates, split-DNS domains, networks through the VPN (`routes`). A Profile saved before engines existed is `fortinet`.
 
 ```bash
 vpnconnect profile ls --json
@@ -222,11 +222,12 @@ vpnconnect profile trust <profile> <sha256>
 vpnconnect profile untrust <profile> <sha256>
 vpnconnect profile export <profile>
 vpnconnect profile import <file> --json
+vpnconnect profile import <file.ovpn> --name <name> --username <user> --json
 ```
 
 - Target a Profile by id or exact name. A partial or ambiguous name is refused (`PROFILE_NOT_FOUND`, `PROFILE_AMBIGUOUS`); take the id from `profile ls`.
 - `profile add` and `profile edit` take the same flags, and `edit` changes only the flags passed. `--dns-domain` repeats and replaces the whole list; `--clear-dns-domains` empties it. `--route` and `--clear-routes` work the same way for the networks (see Full tunnel).
-- `--engine fortinet|checkpoint` is a `profile add` flag only: the engine is chosen at creation and `profile edit` cannot change it. Fortinet is the default. Ask the human which one the gateway is; there is no detection.
+- `--engine fortinet|checkpoint` is a `profile add` flag only: the engine is chosen at creation and `profile edit` cannot change it. Fortinet is the default. Ask the human which one the gateway is; there is no detection. An `openvpn` Profile comes only from an `.ovpn` file (see OpenVPN files).
 - For Fortinet, `--realm` selects the gateway realm for password or SAML login. For a gateway URL ending in `/example`, pass `--realm example`. Leave it empty for the default realm.
 - A Check Point Profile has port 443 and `--auth saml` as defaults. With `saml` it signs in through the identity provider, in the browser, without user name or password (`profile set-password` on it is refused with `INVALID_ARGUMENT`). With `--auth password` it takes `--username` and a saved password, like a Fortinet one, and the gateway may ask for an OTP during the login (see Connect). `--otp-required` is refused with `INVALID_ARGUMENT` on any Check Point Profile, on `add` and on `edit`. Which method the gateway uses is the human's answer, not a guess. `--realm` holds the login option id (the gateway's id for its identity provider or password login); leave it out when you create the Profile. Only a gateway with several options of the Profile's method needs it, and `connect` then fails with `LOGIN_OPTION_REQUIRED` and lists them (see Connect); no command lists them before that. `--realm ""` clears it, to choose again.
 - A Check Point gateway announces DNS suffixes, and only names under them go to the VPN DNS. If the internal names fall outside those suffixes (an internal host does not resolve although `status` is `connected`), the Profile needs `--dns-domain` for each domain: `profile edit <profile> --dns-domain corp.example.com`. The Profile list replaces the gateway's, so include every domain you still need. Ask the human which domains; do not guess them.
@@ -236,14 +237,31 @@ vpnconnect profile import <file> --json
 - The password goes in through stdin only, never as an argument: `$env:PW | vpnconnect profile set-password <profile> --password-stdin`. Read `$env:PW` from the human or a secret store into the pipe, not into a file. Windows PowerShell pipes ASCII to programs: run `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first, or accented characters of the password are silently saved as `?`. `profile show` reports `has_password`; no command prints the password.
 <!-- end -->
 <!-- macos -->
-- `profile rm` asks nothing and deletes the saved password too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If the Keychain refuses to delete the password, it fails with `CLI_ERROR` and the Profile stays: report the message.
+- `profile rm` asks nothing and deletes the saved password and the keys of an OpenVPN Profile too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If the Keychain refuses to delete the password, it fails with `CLI_ERROR` and the Profile stays: report the message.
 <!-- windows -->
-- `profile rm` asks nothing and deletes the saved password too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If Windows Credential Manager refuses to delete the password, it fails with `CLI_ERROR` and the Profile stays: report the message.
+- `profile rm` asks nothing and deletes the saved password and the keys of an OpenVPN Profile too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If Windows Credential Manager refuses to delete the password, it fails with `CLI_ERROR` and the Profile stays: report the message.
 <!-- end -->
 - `profile export` prints a Profile as a file to send to someone else: redirect it to `<name>.vpnconnect`. It has the gateway, the authentication, the realm, the DNS domains, the networks and the trusted certificates. The user name, the password and auto-trust are never in it, so say what the other person still has to fill in.
-- `profile import <file>` (`-` reads stdin) creates a new Profile from such a file and never changes one that exists: a name in use is `PROFILE_NAME_TAKEN`, and `--name` gives another. Then set what is personal with `profile edit --username` and `profile set-password`. The file decides which gateway gets the human's password: import one only when they ask, and show them the `host` it printed before you save a password or connect.
+- `profile import <file>` (`-` reads stdin) creates a new Profile from such a file and never changes one that exists: a name in use is `PROFILE_NAME_TAKEN`, and `--name` gives another. Then set what is personal with `--username` (or `profile edit --username`) and `profile set-password`. The file decides which gateway gets the human's password: import one only when they ask, and show them the `host` it printed before you save a password or connect.
 - `profile import` leaves the certificates of the file out and lists them in `skipped_certs`. Show the human the digests; pass `--trust-certs`, or run `profile trust` later, only when they tell you to.
 - `--auto-trust` accepts whatever certificate the gateway presents. Set it only when the human asks for it for that Profile.
+
+### OpenVPN files
+
+`profile import` also takes the `.ovpn` file that the administrator of an OpenVPN server hands out; it tells the two formats apart by the content. **This version only imports them: `connect` on an `openvpn` Profile fails with `CONNECT_FAILED`.** Say so to the human before you import.
+
+OpenVPN Connect is another app, the official client of OpenVPN Inc., and this skill does not operate it. When the human says "OpenVPN Connect", do not assume VPN Connect.
+<!-- macos -->
+It keeps the files it imported in `~/Library/Application Support/OpenVPN Connect/profiles`, with numbers for names: pass `--name`, with a name the human gives you. Read that folder only when the human asks you to bring a Profile from there.
+<!-- windows -->
+It keeps the files it imported in `%APPDATA%\OpenVPN Connect\profiles`, with numbers for names: pass `--name`, with a name the human gives you. Read that folder only when the human asks you to bring a Profile from there.
+<!-- end -->
+
+- Tell the human what came in: `remotes` (the gateways, tried in order), `ca` (the certificate authority, the only one that is trusted), `client_cert`, `ignored_options` (no effect here) and `skipped_scripts`. VPN Connect never runs a script, so something the VPN depends on may be missing.
+- With `auth` `password`, the Profile needs a user name (`--username`) and a password, by `profile set-password`, unless the file brought them (`has_password`). With `auth` `certificate` it needs neither, and `--username` is refused with `INVALID_ARGUMENT`. So is `--trust-certs` with any `.ovpn` file.
+- `UNSUPPORTED_OPTION` carries `option` and `line`. Report both: the human asks the administrator for another file. Do not edit the file to get past it, because the option may be what the connection needs.
+- The file holds private keys, and may hold a password: never print it or copy it elsewhere. A certificate or key that it points to is read only from the same folder; from stdin, everything has to be inside the file.
+- A renewed file makes a new Profile. To replace the old one, import the new file, and delete the old Profile when the human says so.
 
 ## Settings
 
@@ -271,7 +289,7 @@ vpnconnect helper uninstall
 
 ## Output and exit codes
 
-Without `--json`, stdout is for people. With `--json`, stdout carries only JSON, on one line (`watch` is NDJSON either way). Progress, warnings and the SAML URL go to stderr. Errors go to stderr as `{"error":{"code","message"}}`, plus `cert_digest` for `CERT_UNTRUSTED` and `login_options` for `LOGIN_OPTION_REQUIRED`. The CLI never prompts, even with a terminal. Branch on `code`, not on the message; the one exception is the timed-out login of Agent login.
+Without `--json`, stdout is for people. With `--json`, stdout carries only JSON, on one line (`watch` is NDJSON either way). Progress, warnings and the SAML URL go to stderr. Errors go to stderr as `{"error":{"code","message"}}`, plus `cert_digest` for `CERT_UNTRUSTED`, `login_options` for `LOGIN_OPTION_REQUIRED`, and `option` and `line` for `UNSUPPORTED_OPTION`. The CLI never prompts, even with a terminal. Branch on `code`, not on the message; the one exception is the timed-out login of Agent login.
 
 | Exit | Meaning |
 |---|---|
@@ -286,7 +304,8 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `PROFILE_NOT_FOUND` | 1 | No Profile with that id or exact name; check `profile ls` |
 | `PROFILE_AMBIGUOUS` | 1 | The name matches several Profiles; use the id |
 | `PROFILE_NAME_TAKEN` | 1 | Profile names are unique; pick another |
-| `INVALID_PROFILE_FILE` | 1 | `profile import` got something that is not a Profile file, has an invalid value or was made by a newer version, or `profile export` found such a value in the Profile; report the message, do not repair the file |
+| `INVALID_PROFILE_FILE` | 1 | `profile import` got something that is neither a Profile file nor an `.ovpn` file, has an invalid value, lacks something it needs or was made by a newer version, or `profile export` found such a value in the Profile; report the message, do not repair the file |
+| `UNSUPPORTED_OPTION` | 1 | The `.ovpn` file has an option that VPN Connect does not support, in `option` and `line`; report it, do not edit the file (see OpenVPN files) |
 | `INVALID_DNS_DOMAIN` | 1 | A `--dns-domain` the app would reject; fix the value |
 | `INVALID_ROUTE` | 1 | A `--route` that is not an IPv4 network in CIDR (`10.0.0.0/8`), is `0.0.0.0/0` or one of too many; fix the value |
 | `INVALID_CERT_DIGEST` | 1 | Not a sha256 (64 hex characters); copy it again |
@@ -297,13 +316,13 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `LOGIN_OPTION_REQUIRED` | 1 | The Check Point gateway offers several logins; the human picks one of `login_options`, then `profile edit --realm <id>` |
 | `NO_OTP_PENDING` | 1 | `otp` found no login waiting for an OTP; check `status`, do not loop |
 | `LOGIN_FAILED` | 1 | The gateway rejected the login (password, OTP, push or the browser login, SAML/IdP); ask the human, do not loop |
-| `CONNECT_FAILED` | 1 | The connection failed for another reason, such as the network or a login that timed out; report the message (a timed-out Agent login may be tried once more) |
+| `CONNECT_FAILED` | 1 | The connection failed for another reason, such as the network, a login that timed out or an OpenVPN Profile, which cannot connect yet; report the message (a timed-out Agent login may be tried once more) |
 | `CONNECT_CANCELLED` | 1 | The login ended before the session came up; ask whether to retry |
 | `TIMEOUT` | 1 | No session within `--timeout`; the login was cancelled. Retry once: by yourself in an Agent login, else after asking the human |
 | `HELPER_INSTALL_CANCELLED` | 1 | The human closed the administrator dialog; do not retry |
 | `ELEVATION_DENIED` | 1 | Windows did not give administrator permission: refused, or nobody to answer the prompt; report the message, do not retry |
 | `HELPER_INSTALL_FAILED` | 1 | The install failed; report the message |
-| `INVALID_ARGUMENT` | 255 | An unknown or missing flag, a bad value or flag combination (`--otp-required` or `--otp` on a Check Point Profile, `set-password` on a Check Point SAML Profile, an OTP with control or non-ASCII characters); read `--help` of the command |
+| `INVALID_ARGUMENT` | 255 | An unknown or missing flag, a bad value or flag combination (`--otp-required` or `--otp` on a Check Point Profile, `set-password` on a Check Point SAML Profile, `--trust-certs` with an `.ovpn` file, an OTP with control or non-ASCII characters); read `--help` of the command |
 | `CLI_ERROR` | 255 | An unexpected CLI failure (IO, closed output); report the message |
 | `HELPER_UNAVAILABLE` | 255 | The Helper does not answer; `helper status`, then the human |
 <!-- macos -->

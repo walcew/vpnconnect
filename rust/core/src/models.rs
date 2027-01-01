@@ -1,3 +1,5 @@
+use std::net::Ipv4Addr;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -5,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub enum AuthType {
     Password,
     Saml,
+    /// Só com o certificado de cliente, no OpenVPN.
+    Certificate,
 }
 
 impl Default for AuthType {
@@ -21,6 +25,8 @@ pub enum Engine {
     #[default]
     Fortinet,
     Checkpoint,
+    /// O Profile vem só de um Arquivo .ovpn (ADR 0011).
+    Openvpn,
 }
 
 impl Engine {
@@ -28,13 +34,14 @@ impl Engine {
         match self {
             Engine::Fortinet => 8443,
             Engine::Checkpoint => 443,
+            Engine::Openvpn => 1194,
         }
     }
 
     /// A forma de login de um Profile novo: o Check Point começa pelo IdP.
     pub fn default_auth_type(self) -> AuthType {
         match self {
-            Engine::Fortinet => AuthType::Password,
+            Engine::Fortinet | Engine::Openvpn => AuthType::Password,
             Engine::Checkpoint => AuthType::Saml,
         }
     }
@@ -46,6 +53,105 @@ impl Engine {
 pub struct LoginOption {
     pub id: String,
     pub name: String,
+}
+
+/// O que um Profile OpenVPN guarda do Arquivo .ovpn, com os nomes das diretivas. As chaves ficam no cofre.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OpenVpn {
+    /// Na ordem do arquivo. O host e a porta do Profile são os do primeiro.
+    pub remotes: Vec<Remote>,
+    pub remote_random: bool,
+    /// As autoridades certificadoras, em DER e base64.
+    pub ca: Vec<String>,
+    /// O certificado de cliente e os intermediários dele, em DER e base64; vazio sem ele.
+    pub cert: Vec<String>,
+    /// O tipo da chave do canal de controle, que está no cofre.
+    pub control_key: Option<ControlKey>,
+    pub cipher: Option<String>,
+    /// As que se oferecem ao gateway; vazio se o arquivo não diz.
+    pub data_ciphers: Vec<String>,
+    pub data_ciphers_fallback: Option<String>,
+    /// O digest dos pacotes.
+    pub auth: Option<String>,
+    pub static_challenge: Option<StaticChallenge>,
+    pub remote_cert_tls: bool,
+    pub verify_x509_name: Option<VerifyName>,
+    pub tls_version_min: Option<String>,
+    pub reneg_sec: Option<u32>,
+    pub ping: Option<u32>,
+    pub ping_restart: Option<u32>,
+    pub explicit_exit_notify: Option<u32>,
+    pub tun_mtu: Option<u16>,
+    /// Em CIDR IPv4, pela VPN. Aqui a `0.0.0.0/0` vale.
+    pub routes: Vec<String>,
+    pub route_nopull: bool,
+    pub redirect_gateway: bool,
+    pub dns_servers: Vec<Ipv4Addr>,
+    pub dns_domains: Vec<String>,
+    pub compress: Option<Framing>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Remote {
+    pub host: String,
+    pub port: u16,
+    pub proto: Proto,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Proto {
+    Udp,
+    Tcp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ControlKey {
+    pub kind: ControlKeyKind,
+    /// Só do `tls-auth`; sem ela, a chave vale igual nos dois sentidos.
+    pub direction: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ControlKeyKind {
+    TlsAuth,
+    TlsCrypt,
+    TlsCryptV2,
+}
+
+/// O código que vai junto com a senha: o texto do pedido e se o que se digita aparece.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StaticChallenge {
+    pub text: String,
+    pub echo: bool,
+}
+
+/// O nome que o certificado do gateway tem de ter.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VerifyName {
+    pub name: String,
+    pub matches: NameMatch,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum NameMatch {
+    /// O sujeito inteiro.
+    Subject,
+    Name,
+    NamePrefix,
+}
+
+/// O enquadramento de compressão dos pacotes, que vão sempre sem comprimir.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Framing {
+    /// O do `comp-lzo no`.
+    Lzo,
+    Stub,
+    StubV2,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -77,6 +183,9 @@ pub struct VpnProfile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tunnel_routes: Vec<String>,
     pub extra_args: Vec<String>,
+    /// Só no OpenVPN. Fora do arquivo nos outros Engines, para o Profile de antes não ser reescrito.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openvpn: Option<OpenVpn>,
 }
 
 impl Default for VpnProfile {
@@ -96,27 +205,27 @@ impl Default for VpnProfile {
             dns_match_domains: Vec::new(),
             tunnel_routes: Vec::new(),
             extra_args: Vec::new(),
+            openvpn: None,
         }
     }
 }
 
 impl VpnProfile {
-    /// O que o Profile guarda para o Engine e a forma de login, comum à GUI e à CLI: o SAML não tem
-    /// `otp_required`, nem o Check Point (o gateway pede o OTP no meio do login), que no SAML também não
-    /// tem usuário. Chamada em `ProfileStore::validated`.
+    /// O que o Profile guarda para o Engine e a forma de login, comum à GUI e à CLI: só o login por senha
+    /// tem `otp_required`, e não o do Check Point (o gateway pede o OTP no meio do login), que no SAML também
+    /// não tem usuário. Com certificado, o OpenVPN também não. Chamada em `ProfileStore::validated`.
     pub fn normalize_for_engine(&mut self) {
-        let browser = self.auth_type == AuthType::Saml;
         let checkpoint = self.engine == Engine::Checkpoint;
-        self.otp_required &= !browser && !checkpoint;
-        if browser && checkpoint {
+        self.otp_required &= self.auth_type == AuthType::Password && !checkpoint;
+        if self.auth_type == AuthType::Certificate || (self.auth_type == AuthType::Saml && checkpoint) {
             self.username = None;
         }
     }
 
-    /// Profile Fortinet com senha que exige OTP a cada conexão; no Check Point o gateway pede o OTP
-    /// no meio do login (`waiting-otp`).
+    /// Profile com senha que exige OTP a cada conexão; no Check Point o gateway pede o OTP no meio do
+    /// login (`waiting-otp`).
     pub fn needs_otp(&self) -> bool {
-        self.engine == Engine::Fortinet && self.auth_type == AuthType::Password && self.otp_required
+        self.engine != Engine::Checkpoint && self.auth_type == AuthType::Password && self.otp_required
     }
 
     /// Só num login Fortinet por senha sem OTP o gateway pode responder com um push do FortiToken: é o

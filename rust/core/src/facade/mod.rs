@@ -22,6 +22,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::helper_client::{Cause, Credentials, Question, Totals};
 use crate::helper_installer::{HelperStatus, Installer};
+use crate::keychain::Item;
 use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices, STILL_UP_NOTICE};
 use crate::paths::write_atomic;
@@ -210,11 +211,11 @@ struct PushHint {
     due: bool,
 }
 
-/// O cofre de senhas, pelo id do Profile. Cada chamada pode esperar pelo usuário, num diálogo do sistema.
+/// O cofre de senhas, pelo id do Profile: a senha, e na exclusão também as chaves do OpenVPN. Cada chamada pode esperar pelo usuário, num diálogo do sistema.
 struct Keychain {
     get: Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>,
     set: Box<dyn Fn(&str, &str) -> Result<(), String> + Send>,
-    delete: Box<dyn Fn(&str) -> Result<(), String> + Send>,
+    delete: Box<dyn Fn(&str, Item) -> Result<(), String> + Send>,
 }
 
 /// As ações voltam na hora: quem as aplica é a thread da fachada, dona do estado. O que bloqueia roda
@@ -252,7 +253,7 @@ impl Facade {
             keychain: Keychain {
                 get: Box::new(keychain::get_password),
                 set: Box::new(keychain::set_password),
-                delete: Box::new(keychain::delete_password),
+                delete: Box::new(keychain::delete),
             },
             installer: Installer::current(),
             socket: helper_client::socket_path(),

@@ -12,8 +12,9 @@ use super::{console, output, target, CliError, Out};
 
 /// Por que o Check Point recusa o OTP antecipado; nas mensagens de `INVALID_ARGUMENT`.
 pub(super) const CHECKPOINT_OTP: &str = "its gateway asks for the OTP during the login: send it with `vpnconnect otp <code>`";
-use crate::keychain;
+use crate::keychain::{self, Item};
 use crate::models::{AuthType, Engine, VpnProfile};
+use crate::ovpn::{self, Refusal};
 use crate::profile_file;
 use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, DeleteProfileError, ProfileStore};
 
@@ -50,12 +51,22 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
                 .map_err(|m| CliError::refused("INVALID_PROFILE_FILE", format!("Cannot export '{}': {m}", p.name)))?;
             out.emit(&file, || format!("{}\n", console::json(format!("{file:#}"))));
         }
-        ProfileCmd::Import { file, name, trust_certs } => {
-            let mut p = profile_file::parse(&read_file(&file)?)
-                .map_err(|m| CliError::refused("INVALID_PROFILE_FILE", format!("Cannot import '{}': {m}", file.display())))?;
-            if let Some(name) = name {
-                p.name = required("name", name)?;
+        ProfileCmd::Import { file, name, username, trust_certs } => {
+            let bytes = read_file(&file)?;
+            let name = name.map(|name| required("name", name)).transpose()?;
+            let username = username.map(|username| required("username", username)).transpose()?;
+            let text = profile_file::decoded(&bytes).unwrap_or_default();
+            if ovpn::recognize(&text) {
+                return import_ovpn(out, &store, &file, &text, name, username, trust_certs);
             }
+            let parsed = if text.trim_start().starts_with(['{', '[']) {
+                profile_file::parse(&bytes)
+            } else {
+                Err("It is not a VPN Connect Profile file or an .ovpn file.".into())
+            };
+            let mut p = parsed.map_err(|m| CliError::refused("INVALID_PROFILE_FILE", format!("Cannot import '{}': {m}", file.display())))?;
+            p.name = name.unwrap_or(p.name);
+            p.username = username;
             ensure_name_free(&store, &p)?;
             let skipped = if trust_certs { Vec::new() } else { std::mem::take(&mut p.trusted_certs) };
             let mut created = view(&store.save_profile(p, None).map_err(CliError::cli)?)?;
@@ -87,7 +98,7 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
         }
         ProfileCmd::ClearPassword { profile } => {
             let p = target::resolve(&profile)?;
-            keychain::delete_password(&p.id).map_err(CliError::cli)?;
+            keychain::delete(&p.id, Item::Password).map_err(CliError::cli)?;
             print(out, &p)?;
         }
         ProfileCmd::Trust { profile, digest } => {
@@ -103,6 +114,45 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
             save(out, &store, p)?;
         }
     }
+    Ok(())
+}
+
+/// Cria o Profile de um Arquivo .ovpn, com as chaves no cofre.
+fn import_ovpn(
+    out: &Out, store: &ProfileStore, file: &Path, text: &str, name: Option<String>, username: Option<String>, trust_certs: bool,
+) -> Result<(), CliError> {
+    if trust_certs {
+        let why = "--trust-certs does not apply to an .ovpn file: only its certificate authority is trusted";
+        return Err(CliError::failure("INVALID_ARGUMENT", why));
+    }
+    let import = ovpn::parse(text, Some(file).filter(|file| *file != Path::new("-"))).map_err(|refusal| {
+        let message = format!("Cannot import '{}': {refusal}", file.display());
+        match refusal {
+            Refusal::Unsupported { option, line } => CliError { option: Some((option, line)), ..CliError::refused("UNSUPPORTED_OPTION", message) },
+            Refusal::Invalid(_) => CliError::refused("INVALID_PROFILE_FILE", message),
+        }
+    })?;
+    let (mut p, mut secrets) = (import.profile, import.secrets);
+    p.name = name.unwrap_or(p.name);
+    if p.name.is_empty() {
+        return Err(CliError::failure("INVALID_ARGUMENT", "This file suggests no name for the Profile: pass --name"));
+    }
+    if let Some(username) = username {
+        if p.auth_type == AuthType::Certificate {
+            let why = "--username does not apply to this file: it signs in with its client certificate only";
+            return Err(CliError::failure("INVALID_ARGUMENT", why));
+        }
+        // A senha embutida é do usuário do arquivo, e não do que a pessoa deu.
+        if p.username.as_ref() != Some(&username) {
+            secrets.retain(|(item, _)| *item != Item::Password);
+        }
+        p.username = Some(username);
+    }
+    ensure_name_free(store, &p)?;
+    let mut created = view(&store.create_with_secrets(p, &secrets).map_err(CliError::cli)?)?;
+    created["ignored_options"] = json!(import.ignored_options);
+    created["skipped_scripts"] = json!(import.skipped_scripts);
+    print_view(out, &created);
     Ok(())
 }
 
@@ -212,16 +262,26 @@ fn read_file(path: &Path) -> Result<Vec<u8>, CliError> {
     bytes.map_err(|e| CliError::failure("INVALID_ARGUMENT", format!("Cannot read '{}': {e}", path.display())))
 }
 
-/// O Profile como a CLI o mostra: sem `extra_args`, nunca com a senha, só se ela existe.
+/// O Profile como a CLI o mostra: sem `extra_args`, nunca com a senha ou uma chave, só se a senha existe.
 fn view(p: &VpnProfile) -> Result<Value, CliError> {
     let has_password = keychain::get_password(&p.id).map_err(CliError::cli)?.is_some_and(|s| !s.is_empty());
-    Ok(json!({
+    let mut view = json!({
         "id": p.id, "name": p.name, "engine": p.engine, "host": p.host, "port": p.port,
-        "auth": if p.auth_type == AuthType::Saml { "saml" } else { "password" },
+        "auth": match p.auth_type {
+            AuthType::Password => "password",
+            AuthType::Saml => "saml",
+            AuthType::Certificate => "certificate",
+        },
         "username": p.username, "realm": p.realm, "otp_required": p.otp_required,
         "auto_trust": p.ignore_cert_errors, "trusted_certs": p.trusted_certs,
         "dns_domains": p.dns_match_domains, "routes": p.tunnel_routes, "has_password": has_password,
-    }))
+    });
+    if let Some(openvpn) = &p.openvpn {
+        view["remotes"] = json!(openvpn.remotes);
+        view["ca"] = json!(ovpn::authorities(openvpn));
+        view["client_cert"] = json!(!openvpn.cert.is_empty());
+    }
+    Ok(view)
 }
 
 fn print(out: &Out, p: &VpnProfile) -> Result<(), CliError> {
@@ -231,19 +291,32 @@ fn print(out: &Out, p: &VpnProfile) -> Result<(), CliError> {
 
 fn print_view(out: &Out, v: &Value) {
     out.emit(v, || {
-        ["id", "name", "engine", "host", "port", "auth", "username", "realm", "otp_required", "auto_trust", "trusted_certs", "skipped_certs", "dns_domains", "routes", "has_password"]
-            .into_iter()
-            .filter_map(|key| output::text(&v[key]).map(|text| format!("{:<14} {text}\n", format!("{key}:"))))
+        let keys = [
+            "id", "name", "engine", "host", "port", "remotes", "ca", "client_cert", "auth", "username", "realm", "otp_required", "auto_trust",
+            "trusted_certs", "skipped_certs", "ignored_options", "skipped_scripts", "dns_domains", "routes", "has_password",
+        ];
+        // Os dois que são listas de objetos.
+        let field = |v: &Value, key: &str| output::text(&v[key]).unwrap_or_default();
+        let remote = |r: &Value| format!("{}:{}/{}", field(r, "host"), field(r, "port"), field(r, "proto"));
+        let authority = |ca: &Value| format!("{} (until {})", field(ca, "name"), field(ca, "expires_at").split('T').next().unwrap_or_default());
+        let each = |key: &str, text: &dyn Fn(&Value) -> String| v[key].as_array().map(|items| items.iter().map(text).collect::<Vec<_>>().join(", "));
+        let text = |key: &str| match key {
+            "remotes" => each(key, &remote),
+            "ca" => each(key, &authority),
+            _ => output::text(&v[key]),
+        };
+        keys.into_iter()
+            .filter_map(|key| text(key).map(|text| format!("{:<14} {text}\n", format!("{key}:"))))
             .collect()
     });
 }
 
 fn table(views: &[Value]) -> String {
     let width = views.iter().map(|v| v["name"].as_str().unwrap_or_default().len()).max().unwrap_or(0).max(4);
-    let mut table = format!("{:<36}  {:<width$}  {:<10}  {:<8}  HOST\n", "ID", "NAME", "ENGINE", "AUTH");
+    let mut table = format!("{:<36}  {:<width$}  {:<10}  {:<11}  HOST\n", "ID", "NAME", "ENGINE", "AUTH");
     for v in views {
         let field = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        table += &format!("{:<36}  {:<width$}  {:<10}  {:<8}  {}:{}\n", field("id"), field("name"), field("engine"), field("auth"), field("host"), v["port"]);
+        table += &format!("{:<36}  {:<width$}  {:<10}  {:<11}  {}:{}\n", field("id"), field("name"), field("engine"), field("auth"), field("host"), v["port"]);
     }
     table
 }

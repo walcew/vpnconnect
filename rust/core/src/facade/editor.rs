@@ -5,7 +5,7 @@ use crate::models::{AuthType, Engine, VpnProfile};
 use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, ProfileStore};
 use crate::wording::the_vault;
 
-use super::snapshot::{browser_label, button, engine_label, fingerprint, Command, PanelButton};
+use super::snapshot::{browser_label, button, engine_label, fingerprint, Command, PanelButton, CERTIFICATE_SIGN_IN};
 
 /// O que a pessoa digita, do jeito que está nos campos. Fica na casca até o Save. A senha vai à parte,
 /// em `Facade::save_profile`, para nunca passar por um snapshot.
@@ -188,7 +188,7 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
     let option = |engine| EngineOption { engine, label: engine_label(engine).into() };
     let password_hint = match saved_auth_type {
         Some(AuthType::Password) => "Leave empty to keep the current one",
-        Some(AuthType::Saml) | None => concat!("Stored in ", the_vault!()),
+        Some(AuthType::Saml | AuthType::Certificate) | None => concat!("Stored in ", the_vault!()),
     };
     ProfileForm {
         engine_label: "Engine".into(),
@@ -200,12 +200,17 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
         host: field("Gateway", "vpn.example.com", None),
         port: field("Port", &engine.default_port().to_string(), None),
         sign_in_label: "Sign-in".into(),
-        sign_ins: vec![
-            SignInOption { auth_type: AuthType::Password, label: "Password".into() },
-            SignInOption { auth_type: AuthType::Saml, label: browser_label(engine).into() },
-        ],
+        sign_ins: match (engine, &auth_type) {
+            // A do Arquivo .ovpn, que não se troca.
+            (Engine::Openvpn, AuthType::Certificate) => vec![SignInOption { auth_type: AuthType::Certificate, label: CERTIFICATE_SIGN_IN.into() }],
+            (Engine::Openvpn, _) => vec![SignInOption { auth_type: AuthType::Password, label: "Password".into() }],
+            _ => vec![
+                SignInOption { auth_type: AuthType::Password, label: "Password".into() },
+                SignInOption { auth_type: AuthType::Saml, label: browser_label(engine).into() },
+            ],
+        },
         sign_in_help: match (engine, &auth_type) {
-            (Engine::Fortinet, _) => None,
+            (Engine::Fortinet | Engine::Openvpn, _) | (_, AuthType::Certificate) => None,
             (Engine::Checkpoint, AuthType::Saml) => Some("Signs in through your identity provider, in the browser.".into()),
             (Engine::Checkpoint, AuthType::Password) => {
                 Some("If the gateway asks for a code (for example, sent by e-mail), the app asks for it while connecting.".into())
@@ -216,7 +221,7 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
         otp: (by_password && engine == Engine::Fortinet).then(|| "Ask for a one-time password (OTP) on connect".into()),
         advanced: "Advanced: DNS, networks, certificates".into(),
         login_option: match engine {
-            Engine::Fortinet => field("Realm", "Optional", Some("Enter the gateway’s realm name. For a gateway URL ending in /example, enter example.")),
+            Engine::Fortinet | Engine::Openvpn => field("Realm", "Optional", Some("Enter the gateway’s realm name. For a gateway URL ending in /example, enter example.")),
             Engine::Checkpoint => field("Login option", "Optional", Some("Leave empty: the app asks if the gateway offers several.")),
         },
         dns_domains: field(

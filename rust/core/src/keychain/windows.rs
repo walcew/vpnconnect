@@ -5,7 +5,8 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
 use windows_sys::Win32::Security::Credentials::{
-    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE,
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
 };
 
 fn wide(text: &str) -> Vec<u16> {
@@ -23,19 +24,21 @@ fn failure() -> Option<String> {
     (e.raw_os_error() != Some(ERROR_NOT_FOUND as i32)).then(|| e.to_string())
 }
 
-/// Cria o item ou troca a senha do que existe. Ele fica nesta máquina, sem seguir um perfil móvel.
-pub fn set(account: &str, password: &str) -> Result<(), String> {
+pub const MAX_BYTES: usize = CRED_MAX_CREDENTIAL_BLOB_SIZE as usize;
+
+/// Cria o item ou troca o segredo do que existe. Ele fica nesta máquina, sem seguir um perfil móvel.
+pub fn set(account: &str, secret: &[u8]) -> Result<(), String> {
     let (mut target, mut user) = (target(account), wide(account));
     let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
         TargetName: target.as_mut_ptr(),
-        CredentialBlobSize: password.len() as u32,
-        CredentialBlob: password.as_ptr().cast_mut(),
+        CredentialBlobSize: secret.len() as u32,
+        CredentialBlob: secret.as_ptr().cast_mut(),
         Persist: CRED_PERSIST_LOCAL_MACHINE,
         UserName: user.as_mut_ptr(),
         ..Default::default()
     };
-    // SAFETY: os ponteiros são de textos vivos até o fim da chamada, que só os lê.
+    // SAFETY: os ponteiros são de dados vivos até o fim da chamada, que só os lê.
     if unsafe { CredWriteW(&credential, 0) } == 0 {
         return Err(io::Error::last_os_error().to_string());
     }
