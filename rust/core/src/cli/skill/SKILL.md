@@ -1,9 +1,9 @@
 ---
 name: vpnconnect
 <!-- macos -->
-description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on macOS) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile."
+description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on macOS) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, import, export, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile."
 <!-- windows -->
-description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on Windows) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile."
+description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on Windows) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, import, export, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile."
 <!-- end -->
 ---
 
@@ -60,7 +60,7 @@ Ask the human, then wait. Never guess or work around these:
 
 - SAML login and OTP, unless the human gave you the means to do them (see Agent login). Without the means, the human signs in on the browser page, or reads you the code from their authenticator or e-mail.
 - FortiToken push, and any approval on the phone, passkey or captcha during a login.
-- Trusting a certificate (`profile trust`, `--auto-trust`): the human decides after checking the digest.
+- Trusting a certificate (`profile trust`, `profile import --trust-certs`, `--auto-trust`): the human decides after checking the digest.
 - The login option of a Check Point gateway that offers several: only the human knows which one is theirs.
 <!-- macos -->
 - The administrator permission of the Helper install: the human types the password in the macOS dialog, or answers the Windows prompt.
@@ -220,6 +220,8 @@ vpnconnect profile set-password <profile> --password-stdin
 vpnconnect profile clear-password <profile>
 vpnconnect profile trust <profile> <sha256>
 vpnconnect profile untrust <profile> <sha256>
+vpnconnect profile export <profile>
+vpnconnect profile import <file> --json
 ```
 
 - Target a Profile by id or exact name. A partial or ambiguous name is refused (`PROFILE_NOT_FOUND`, `PROFILE_AMBIGUOUS`); take the id from `profile ls`.
@@ -238,6 +240,9 @@ vpnconnect profile untrust <profile> <sha256>
 <!-- windows -->
 - `profile rm` asks nothing and deletes the saved password too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If Windows Credential Manager refuses to delete the password, it fails with `CLI_ERROR` and the Profile stays: report the message.
 <!-- end -->
+- `profile export` prints a Profile as a file to send to someone else: redirect it to `<name>.vpnconnect`. It has the gateway, the authentication, the realm, the DNS domains, the networks and the trusted certificates. The user name, the password and auto-trust are never in it, so say what the other person still has to fill in.
+- `profile import <file>` (`-` reads stdin) creates a new Profile from such a file and never changes one that exists: a name in use is `PROFILE_NAME_TAKEN`, and `--name` gives another. Then set what is personal with `profile edit --username` and `profile set-password`. The file decides which gateway gets the human's password: import one only when they ask, and show them the `host` it printed before you save a password or connect.
+- `profile import` leaves the certificates of the file out and lists them in `skipped_certs`. Show the human the digests; pass `--trust-certs`, or run `profile trust` later, only when they tell you to.
 - `--auto-trust` accepts whatever certificate the gateway presents. Set it only when the human asks for it for that Profile.
 
 ## Settings
@@ -281,6 +286,7 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `PROFILE_NOT_FOUND` | 1 | No Profile with that id or exact name; check `profile ls` |
 | `PROFILE_AMBIGUOUS` | 1 | The name matches several Profiles; use the id |
 | `PROFILE_NAME_TAKEN` | 1 | Profile names are unique; pick another |
+| `INVALID_PROFILE_FILE` | 1 | `profile import` got something that is not a Profile file, has an invalid value or was made by a newer version; report the message, do not repair the file |
 | `INVALID_DNS_DOMAIN` | 1 | A `--dns-domain` the app would reject; fix the value |
 | `INVALID_ROUTE` | 1 | A `--route` that is not an IPv4 network in CIDR (`10.0.0.0/8`), is `0.0.0.0/0` or one of too many; fix the value |
 | `INVALID_CERT_DIGEST` | 1 | Not a sha256 (64 hex characters); copy it again |

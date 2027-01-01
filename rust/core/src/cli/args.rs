@@ -137,8 +137,8 @@ pub enum Cmd {
         password itself is never printed. `ls` prints an array of them.\n\n\
         \"routes\" are the networks that go through the VPN (--route). Empty, the gateway decides, and it may send \
         everything through the VPN (full tunnel). Set, only those networks use the tunnel, whatever the gateway sends.\n\n\
-        Profile names are unique. Refusals (exit 1): PROFILE_NAME_TAKEN, INVALID_DNS_DOMAIN, INVALID_ROUTE, \
-        INVALID_CERT_DIGEST. Bad usage (exit 255): INVALID_ARGUMENT.")]
+        Profile names are unique. Refusals (exit 1): PROFILE_NAME_TAKEN, INVALID_PROFILE_FILE, INVALID_DNS_DOMAIN, \
+        INVALID_ROUTE, INVALID_CERT_DIGEST. Bad usage (exit 255): INVALID_ARGUMENT.")]
     Profile(ProfileCmd),
     /// Show or change the app settings
     #[command(subcommand, long_about = "Show or change the app settings, stored in the same file the app uses. \
