@@ -1382,3 +1382,62 @@ fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save
         assert_eq!(shell.saved(), [VpnProfile { name: "Office".into(), ..profile }]);
     }
 }
+
+/// A gravação recusa o que veio do Arquivo .ovpn, seja quem for que a peça.
+#[test]
+fn an_openvpn_profile_keeps_what_came_from_its_file_on_a_save() {
+    let remote = crate::models::Remote { host: "vpn.example.com".into(), port: 1194, proto: crate::models::Proto::Udp };
+    let saved = VpnProfile {
+        engine: Engine::Openvpn,
+        host: remote.host.clone(),
+        port: remote.port,
+        username: Some("j.doe".into()),
+        openvpn: Some(crate::models::OpenVpn { remotes: vec![remote], ..Default::default() }),
+        ..profile("alpha")
+    };
+    let shell = Shell::open(&[saved.clone()]);
+    shell.next();
+    let editor = shell.edit("alpha");
+    let draft = || editor.draft.clone();
+    for (attempt, changed) in (1..).zip([
+        ProfileDraft { host: "other.example.com".into(), ..draft() },
+        ProfileDraft { port: "443".into(), ..draft() },
+        ProfileDraft { auth_type: AuthType::Certificate, ..draft() },
+        ProfileDraft { otp_required: true, ..draft() },
+        ProfileDraft { login_option: "x".into(), ..draft() },
+        ProfileDraft { auto_trust: true, ..draft() },
+        ProfileDraft { certificate: "ab".repeat(32), ..draft() },
+    ]) {
+        shell.facade.save_profile(editor.id, ProfileDraft { name: "Office".into(), ..changed }, "".into());
+        let s = shell.until("the reason", |s| s.editor.as_ref().is_none_or(|e| e.error.as_ref().is_some_and(|e| e.attempt == attempt)));
+        let reason = s.editor.unwrap_or_else(|| panic!("change {attempt} was saved")).error.unwrap().reason;
+        assert!(reason.contains("come from its .ovpn file") && reason.contains("import it as a new Profile"), "{reason}");
+    }
+    assert_eq!(shell.saved(), [saved.clone()]);
+
+    let mine = ProfileDraft { name: "Office".into(), username: "alice".into(), dns_domains: "corp.example.com".into(), networks: "10.0.0.0/8".into(), ..draft() };
+    shell.facade.save_profile(editor.id, mine, "".into());
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!(shell.saved(), [VpnProfile {
+        name: "Office".into(),
+        username: Some("alice".into()),
+        dns_match_domains: vec!["corp.example.com".into()],
+        tunnel_routes: vec!["10.0.0.0/8".into()],
+        ..saved
+    }]);
+}
+
+/// Sem o arquivo não há gateway nem autoridade: um Profile OpenVPN não nasce dos campos da sheet.
+#[test]
+fn an_openvpn_profile_is_not_made_from_the_fields_of_the_sheet() {
+    let shell = Shell::open(&[]);
+    shell.next();
+    shell.facade.perform(Command::NewProfile);
+    let editor = shell.until("the sheet", |s| s.editor.is_some()).editor.unwrap();
+    let draft = ProfileDraft { engine: Engine::Openvpn, name: "Office".into(), host: "vpn.example.com".into(), ..editor.draft };
+    shell.facade.save_profile(editor.id, draft, "".into());
+    let s = shell.until("the reason", |s| s.editor.as_ref().is_none_or(|e| e.error.is_some()));
+    let reason = s.editor.expect("it was saved").error.unwrap().reason;
+    assert_eq!(reason, "An OpenVPN Profile comes only from an .ovpn file: import the file to create one.");
+    assert_eq!(shell.saved(), []);
+}

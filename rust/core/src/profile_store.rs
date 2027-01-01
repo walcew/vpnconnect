@@ -80,17 +80,17 @@ impl ProfileStore {
             tunnel_routes: normalize_tunnel_routes(&profile.tunnel_routes)?,
             ..profile
         };
-        if !profile.id.is_empty() {
-            if let Some(existing) = self.get_by_id(&profile.id)? {
-                if existing.engine != profile.engine {
-                    return Err(format!(
-                        "The engine of profile '{}' cannot be changed after it is created",
-                        existing.name
-                    ));
-                }
-            }
+        let existing = if profile.id.is_empty() { None } else { self.get_by_id(&profile.id)? };
+        if let Some(existing) = existing.as_ref().filter(|e| e.engine != profile.engine) {
+            return Err(format!(
+                "The engine of profile '{}' cannot be changed after it is created",
+                existing.name
+            ));
         }
         profile.normalize_for_engine();
+        if profile.engine == Engine::Openvpn {
+            check_openvpn(&profile, existing.as_ref())?;
+        }
         Ok(profile)
     }
 
@@ -182,6 +182,21 @@ impl ProfileStore {
         crate::paths::write_atomic(&self.profiles_path, &data)
             .map_err(|e| format!("Failed to write profiles: {}", e))
     }
+}
+
+/// Um Profile OpenVPN nasce do Arquivo .ovpn e guarda o que veio dele como veio (ADR 0011).
+fn check_openvpn(profile: &VpnProfile, existing: Option<&VpnProfile>) -> Result<(), String> {
+    let Some(openvpn) = &profile.openvpn else {
+        return Err("An OpenVPN Profile comes only from an .ovpn file: import the file to create one.".into());
+    };
+    let as_it_came = match existing {
+        Some(e) => {
+            (&profile.host, profile.port, &profile.auth_type, profile.otp_required, &profile.openvpn) == (&e.host, e.port, &e.auth_type, e.otp_required, &e.openvpn)
+        }
+        None => openvpn.remotes.first().is_some_and(|gateway| (&profile.host, profile.port) == (&gateway.host, gateway.port)),
+    };
+    let foreign = profile.realm.is_some() || profile.ignore_cert_errors || !profile.trusted_certs.is_empty();
+    if as_it_came && !foreign { Ok(()) } else { Err(OPENVPN_FIXED.into()) }
 }
 
 /// Se o Helper diz que o Profile tem a Sessão, conectada ou em login. Sem resposta dele não há Sessão
