@@ -3425,6 +3425,26 @@ fn the_login_options_go_away_with_a_new_login_or_the_helper() {
 }
 
 #[test]
+fn login_options_that_arrive_late_do_not_replace_a_newer_connect() {
+    let dir = home(&[]);
+    std::fs::write(dir.join("vpn-alpha"), "s3cret").unwrap();
+    write(&dir, &[checkpoint("alpha"), otp_profile(&dir, "mike")]);
+    let helper = FakeHelper::with_state(&dir.join("helper.sock"), idle());
+    let shell = Shell::open_in(dir);
+    shell.next();
+    helper.wait_for("status");
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(connecting("alpha"));
+    shell.until_title("Connecting…");
+    shell.connect("mike");
+    let asked = shell.until_request();
+    helper.emit(several_options());
+    let s = shell.until("the end of the first login", |s| status(s, "alpha").is_some_and(|(text, _)| text != "Connecting…"));
+    assert_eq!(s.request, Some(asked));
+}
+
+#[test]
 fn the_login_options_stay_through_a_reopened_channel_and_show_the_window_once() {
     let (shell, helper) = asked_for_an_option(&[checkpoint("alpha")]);
     let request = shell.until_request();

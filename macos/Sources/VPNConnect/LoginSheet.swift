@@ -145,6 +145,8 @@ private struct Scrolling<Content: View>: View {
         content
             .hidden()
             .frame(maxHeight: maxHeight, alignment: .top)
+            // Sem isto, o quadro cresce até a máxima com a sobra da sheet.
+            .fixedSize(horizontal: false, vertical: true)
             .overlay(ScrollView { content })
             .accessibilityElement(children: .contain)
     }

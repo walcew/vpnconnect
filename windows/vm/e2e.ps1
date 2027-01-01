@@ -76,7 +76,7 @@ function Check-Ended($log, $when) {
 
 # Aspas na linha de comando.
 function Join-Arguments([string[]]$arguments) {
-    ($arguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + $_ + '"' } else { $_ } }) -join ' '
+    ($arguments | ForEach-Object { if ($_ -match '^$|[\s"]') { '"' + $_ + '"' } else { $_ } }) -join ' '
 }
 
 # Roda a CLI até o fim, com as duas saídas em UTF-8 e o código de saída.
@@ -224,6 +224,11 @@ function Test-User {
     Test-Browser 'Fortinet SAML' 'Fortinet SAML' "http://127.0.0.1:$($fake.saml.sso_port)/?id=$($logins.saml_id)"
     Test-Browser 'Fortinet SAML opening the browser' 'Fortinet SAML' "http://127.0.0.1:$($fake.saml.sso_port)/?id=$($logins.saml_id)" -OpenBrowser
     Test-Browser 'Check Point SAML' 'Check Point SAML' "http://127.0.0.1:7779/$($logins.idp_code)"
+
+    # Sem a opção de login no Profile, o gateway com várias devolve a lista; a gravada conecta logo abaixo.
+    Expect 'profile edit clears the login option' 0 '' profile, edit, 'Check Point Password', '--realm', '' | Out-Null
+    Expect 'several login options is LOGIN_OPTION_REQUIRED' 1 LOGIN_OPTION_REQUIRED connect, 'Check Point Password' | Out-Null
+    Expect 'profile edit saves the login option' 0 '' profile, edit, 'Check Point Password', '--realm', $logins.checkpoint_option | Out-Null
 
     # Check Point por senha: o gateway pede o código, que vai por outro comando.
     $connect = Start-Cli otp 'connect', 'Check Point Password', '--json'

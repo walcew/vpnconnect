@@ -741,8 +741,8 @@ impl Session {
                     self.last_request += 1;
                     Some(CertAsk { id: self.last_request, digest, gateway: (own.to.host, own.to.port) })
                 }
-                // Nenhuma credencial saiu: é o mesmo Connect, que agora espera a escolha.
-                (Some(Question::LoginOption(options)), Some(own)) => {
+                // Nenhuma credencial saiu: é o mesmo Connect, que agora espera a escolha. Um mais novo vem antes.
+                (Some(Question::LoginOption(options)), Some(own)) if self.attempt.is_none() => {
                     self.last_request += 1;
                     self.attempt = Some(Attempt { id: self.last_request, to: own.to, creds: None, otp: None, options, chosen: false });
                     return;

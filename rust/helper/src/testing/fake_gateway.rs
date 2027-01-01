@@ -650,7 +650,8 @@ async fn gateways_for_the_vm() {
         FakeCheckpoint::start(CheckpointOptions { login_options, settings_ranges: Some(ranges.clone()), ..Default::default() })
     };
     let idp = checkpoint(None).await;
-    let by_password = checkpoint(Some(vec![(cp::PASSWORD_OPTION, "password"), (cp::LOGIN_OPTION, "identity_provider")])).await;
+    // Duas por senha: sem a opção de login no Profile, a pessoa escolhe.
+    let by_password = checkpoint(Some(vec![("vpn_Corp_Pass", "password"), (cp::PASSWORD_OPTION, "password"), (cp::LOGIN_OPTION, "identity_provider")])).await;
 
     let gateway = |port: u16, digest: &str| json!({"host": "10.0.2.2", "port": port, "digest": digest});
     let gateways = json!({
