@@ -207,7 +207,7 @@ impl Requests {
                             let _ = done.send(Action::DeletionStarted(id));
                             delete_secrets(&profile_id, &keychain.delete)
                         };
-                        Action::PasswordDeleted { id, result }
+                        Action::SecretsDeleted { id, result }
                     }
                 };
                 let _ = done.send(action);
@@ -277,7 +277,7 @@ impl Requests {
         self.push(id, HelperRequest::HasSession(profile_id));
     }
 
-    pub fn delete_password(&self, id: u64, profile_id: String) {
+    pub fn delete_secrets(&self, id: u64, profile_id: String) {
         self.write(KeychainJob::Delete { id, profile_id });
     }
 

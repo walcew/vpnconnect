@@ -107,8 +107,8 @@ enum Action {
     SessionChecked { id: u64, held: bool },
     /// A senha da sheet `id` começou a ser apagada: o Cancel já não vale.
     DeletionStarted(u64),
-    /// O fim da exclusão da senha, na sheet `id`.
-    PasswordDeleted { id: u64, result: Result<(), String> },
+    /// O fim da exclusão da senha e das chaves, na sheet `id`.
+    SecretsDeleted { id: u64, result: Result<(), String> },
     /// O fim do envio do código do pedido `id`.
     CodeSent { id: u64, result: Result<(), String> },
     /// Um estado do canal de eventos do Helper, o que o login que falhou pergunta, se pergunta, e o
@@ -668,7 +668,7 @@ impl State {
                     editor.phase = Phase::Deleting { erasing: true };
                 }
             }
-            Action::PasswordDeleted { id, result } => self.on_password_deleted(id, result),
+            Action::SecretsDeleted { id, result } => self.on_secrets_deleted(id, result),
             Action::SubmitCode(id, code) => {
                 if check_code(code.clone()).ready {
                     self.reload();
@@ -1053,12 +1053,12 @@ impl State {
             self.store.as_ref().map_err(Clone::clone).and_then(ProfileStore::probe_write)
         };
         match checked {
-            Ok(()) => self.helper.delete_password(id, editor.profile_id.clone()),
+            Ok(()) => self.helper.delete_secrets(id, editor.profile_id.clone()),
             Err(reason) => editor.refuse(reason),
         }
     }
 
-    fn on_password_deleted(&mut self, id: u64, result: Result<(), String>) {
+    fn on_secrets_deleted(&mut self, id: u64, result: Result<(), String>) {
         let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting { .. })) else { return };
         let gone = secrets_gone(editor.engine());
         let profile_id = editor.profile_id.clone();

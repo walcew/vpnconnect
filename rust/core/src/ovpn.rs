@@ -76,9 +76,10 @@ fn invalid<T>(reason: impl Into<String>) -> Result<T, Refusal> {
 }
 
 /// O texto é de um Arquivo .ovpn, que não tem cabeçalho nem versão: basta uma diretiva que todo cliente tem, na forma
-/// dela, porque um texto qualquer pode ter uma linha que começa por `client` ou `remote`.
+/// dela, porque um texto qualquer pode ter uma linha que começa por `client` ou `remote`. O JSON do Arquivo de Profile
+/// pode ter a palavra sozinha numa linha, entre aspas.
 pub fn recognize(text: &str) -> bool {
-    text.lines().filter_map(words).any(|words| {
+    !text.trim_start().starts_with(['{', '[']) && text.lines().filter_map(words).any(|words| {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match words[..] {
             ["<ca>" | "<connection>"] => true,
@@ -143,6 +144,9 @@ struct Directive {
     name: String,
     args: Vec<String>,
     block: Option<String>,
+    /// Uma palavra só, logo depois de um `auth-user-pass` sem o bloco: pode ser a senha.
+    // shortcut: de uma senha com espaço, a primeira palavra ainda aparece; não se distingue de uma diretiva com valor.
+    loose: bool,
 }
 
 impl Directive {
@@ -177,7 +181,7 @@ impl Directive {
 
 /// O texto em diretivas. `before` são as linhas do arquivo antes dele.
 fn directives(text: &str, before: usize) -> Result<Vec<Directive>, Refusal> {
-    let mut found = Vec::new();
+    let mut found: Vec<Directive> = Vec::new();
     let mut lines = text.lines().zip(before + 1..);
     while let Some((text, line)) = lines.next() {
         let stray = || Refusal::Invalid(format!("Line {line} is not an OpenVPN option."));
@@ -195,7 +199,7 @@ fn directives(text: &str, before: usize) -> Result<Vec<Directive>, Refusal> {
                     None => return invalid(format!("The <{name}> block of line {line} is not closed.")),
                 }
             }
-            found.push(Directive { line, name: name.into(), args: Vec::new(), block: Some(block) });
+            found.push(Directive { line, name: name.into(), args: Vec::new(), block: Some(block), loose: false });
             continue;
         }
         let mut words = words(text).ok_or_else(stray)?.into_iter();
@@ -204,7 +208,10 @@ fn directives(text: &str, before: usize) -> Result<Vec<Directive>, Refusal> {
         if !is_name(name) {
             return Err(stray());
         }
-        found.push(Directive { line, name: name.into(), args: words.collect(), block: None });
+        let args: Vec<String> = words.collect();
+        // O usuário e a senha são as duas linhas seguintes.
+        let loose = args.is_empty() && found.iter().rev().take(2).any(|d| d.name == "auth-user-pass" && d.args.is_empty() && d.block.is_none());
+        found.push(Directive { line, name: name.into(), args, block: None, loose });
     }
     Ok(found)
 }
@@ -310,7 +317,7 @@ impl Reading<'_> {
             if !is_name(name) {
                 return d.bad_value();
             }
-            let inner = Directive { line: d.line, name: name.into(), args: args.into(), block: None };
+            let inner = Directive { line: d.line, name: name.into(), args: args.into(), block: None, loose: false };
             return self.take_optional(&inner);
         }
         if self.optional.contains(&d.name) {
@@ -434,7 +441,7 @@ impl Reading<'_> {
             // As opções dele dizem como trocar a rota default, o que aqui é do Helper.
             "redirect-gateway" => self.openvpn.redirect_gateway = !d.args.iter().any(|a| a == "!ipv4"),
             "dhcp-option" => match (d.value()?.to_ascii_uppercase().as_str(), d.arg(1)) {
-                (_, None) => return d.bad_value(),
+                ("DNS" | "DOMAIN" | "DOMAIN-SEARCH" | "ADAPTER_DOMAIN_SUFFIX", None) => return d.bad_value(),
                 ("DNS", Some(server)) if !server.contains(':') => {
                     self.openvpn.dns_servers.push(server.parse().or_else(|_| d.bad_value())?);
                 }
@@ -462,6 +469,7 @@ impl Reading<'_> {
             name if IMPLIED.contains(&name) => {}
             name if NO_EFFECT.contains(&name) => add(&mut self.ignored, name),
             name if SCRIPTS.contains(&name) => add(&mut self.scripts, name),
+            _ if d.loose => return Err(Refusal::Unsupported { option: "…".into(), line: d.line }),
             _ => return d.unsupported(),
         }
         Ok(())
@@ -483,8 +491,8 @@ impl Reading<'_> {
     }
 
     fn route(&mut self, d: &Directive) -> Result<(), Refusal> {
-        // Uma rota por fora da VPN não é aplicada.
-        if d.arg(2) == Some("net_gateway") {
+        // Uma rota por fora da VPN não é aplicada. Sem gateway, a rota já é pela VPN: quem dá outro quer outro caminho.
+        if !matches!(d.arg(2), None | Some("default" | "vpn_gateway")) {
             add(&mut self.ignored, &d.name);
             return Ok(());
         }
@@ -572,6 +580,9 @@ impl Reading<'_> {
             _ => {}
         }
         for ca in authorities(&self.openvpn) {
+            if ca.name.is_empty() {
+                return invalid("Its certificate authority has no name that can be read.");
+            }
             visible("certificate authority name", &ca.name).map_err(Refusal::Invalid)?;
         }
         let (control_kind, control_key) = control_key.unzip();
@@ -743,6 +754,12 @@ mod tests {
         assert_eq!((text(&o.tls_version_min), o.compress), ("1.2".into(), Some(Framing::StubV2)));
         assert_eq!((o.dns_servers, o.dns_domains), (vec!["10.8.0.1".parse().unwrap()], vec!["corp.example.com".to_string(), "lab.example.com".into()]));
 
+        // As que aqui não têm efeito podem vir sem valor.
+        assert_eq!(import("dhcp-option DISABLE-NBT\ndhcp-option WINS 10.8.0.1").ignored_options, ["dhcp-option"]);
+        for bad in ["dhcp-option", "dhcp-option DNS", "dhcp-option DOMAIN"] {
+            assert!(matches!(refusal(bad), Refusal::Invalid(reason) if reason.contains("Line 4 has “dhcp-option”")), "{bad}");
+        }
+
         // O nome antigo da mesma diretiva, e os valores padrão.
         assert_eq!(openvpn("ncp-ciphers AES-128-GCM").data_ciphers, ["AES-128-GCM"]);
         assert_eq!(openvpn("verify-x509-name CN=x").verify_x509_name.unwrap().matches, NameMatch::Subject);
@@ -810,7 +827,7 @@ mod tests {
 
     #[test]
     fn the_control_channel_key_keeps_its_kind_and_direction() {
-        let key = format!("-----BEGIN OpenVPN Static key V1-----\n{}-----END OpenVPN Static key V1-----\n", format!("{}\n", "00FF".repeat(8)).repeat(16));
+        let key = static_key(&"00FF".repeat(8));
         let v2 = format!("-----BEGIN OpenVPN tls-crypt-v2 client key-----\n{}\n-----END OpenVPN tls-crypt-v2 client key-----\n", BASE64.encode(&[7; 600]));
         let kind = |extra: &str| {
             let import = import(extra);
@@ -887,7 +904,7 @@ mod tests {
         // T61String, com o acento em Latin-1.
         assert_eq!(with_name(0x14, b"Autoridade S\xe3o").as_deref(), Ok("Autoridade São"));
         let broken = with_name(0x0c, b"Example VPN \xff\xff").err();
-        assert_eq!(broken, Some(Refusal::Invalid("Its certificate authority name is empty.".into())));
+        assert_eq!(broken, Some(Refusal::Invalid("Its certificate authority has no name that can be read.".into())));
     }
 
     #[test]
@@ -895,7 +912,10 @@ mod tests {
         for yes in ["client # office", "--tls-client", "dev tun0", "dev tap", "remote vpn.example.com 443 tcp", "  <ca>", "<connection>"] {
             assert!(recognize(&format!("# notes\n{yes}\n")), "{yes}");
         }
-        for no in ["client notes\nhello world", "config vpn\nclient x", "remote work policy", "dev team", "<html>", "it's a client"] {
+        for no in [
+            "client notes\nhello world", "config vpn\nclient x", "remote work policy", "dev team", "<html>", "it's a client",
+            "{\"dns_domains\": [\n\"client\"\n]}", "\n[\n\"tls-client\"\n]",
+        ] {
             assert!(!recognize(no), "{no}");
         }
     }
@@ -906,6 +926,9 @@ mod tests {
         assert_eq!(routes.profile.openvpn.unwrap().routes, ["10.0.0.0/8", "192.0.2.7/32", "172.16.0.0/12", "0.0.0.0/0"]);
         // As Redes pela VPN são da pessoa.
         assert_eq!((routes.profile.tunnel_routes, routes.ignored_options), (Vec::<String>::new(), vec!["route".to_string()]));
+        // Um gateway que não é o da VPN leva a rede por outro caminho.
+        let elsewhere = import("route 192.168.50.0 255.255.255.0 192.168.1.254\nroute 10.0.0.0 255.0.0.0 default");
+        assert_eq!((elsewhere.profile.openvpn.unwrap().routes, elsewhere.ignored_options), (vec!["10.0.0.0/8".to_string()], vec!["route".to_string()]));
         for bad in ["route 10.0.0.0 255.0.255.0", "route somewhere", "route"] {
             assert!(matches!(refusal(bad), Refusal::Invalid(reason) if reason.contains("Line 4 has “route”")), "{bad}");
         }
@@ -940,6 +963,18 @@ mod tests {
     fn a_line_that_is_no_option_is_not_repeated() {
         for line in ["0f1e2d3c4b5a69788796a5b4c3d2e1f0", "abcdef0123456789abcdef0123456789", "MIIEvQIBADANBg", "x\u{1b}[2J"] {
             assert_eq!(refusal(line), Refusal::Invalid("Line 4 is not an OpenVPN option.".into()));
+        }
+    }
+
+    /// O login solto depois de um `auth-user-pass`, sem o bloco: a senha tem a forma de uma diretiva.
+    #[test]
+    fn a_word_that_may_be_the_password_is_not_repeated() {
+        for (login, line) in [("hunter2", 4), ("\nhunter2", 5), ("user\nhunter2", 5), ("# john\nuser\n\nhunter2", 7)] {
+            assert_eq!(refusal(login), unsupported("…", line), "{login}");
+        }
+        // A conhecida, a que tem valor e a que está longe do login aparecem.
+        for (option, name, line) in [("comp-lzo", "comp-lzo", 4), ("made-up 1", "made-up", 4), ("nobind\nfloat\nmade-up", "made-up", 6)] {
+            assert_eq!(refusal(option), unsupported(name, line), "{option}");
         }
     }
 }

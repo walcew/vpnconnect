@@ -401,6 +401,17 @@ fn profile_import_takes_the_user_name_with_a_profile_file_too() {
     assert_eq!(json_out(&out)["username"], "alice");
 }
 
+/// No arquivo exportado, o domínio fica sozinho na linha, como a diretiva `client`.
+#[test]
+fn an_exported_profile_file_is_never_taken_for_an_ovpn() {
+    let home = Home::new();
+    assert_eq!(home.run(&["profile", "add", "--name", "Solo", "--host", "gw.example.com", "--dns-domain", "client"]).status.code(), Some(0));
+    let file = home.file("Solo.vpnconnect", home.run(&["profile", "export", "Solo"]).stdout);
+    let out = home.run(&["profile", "import", &file, "--name", "Two", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!((&json_out(&out)["engine"], &json_out(&out)["dns_domains"]), (&json!("fortinet"), &json!(["client"])));
+}
+
 #[test]
 fn an_import_that_fails_midway_leaves_nothing_in_the_vault() {
     let home = Home::new();
@@ -450,7 +461,7 @@ fn profile_rm_takes_the_password_and_both_keys_of_that_profile_only() {
 /// Um diretório no lugar do item impede que ele seja apagado.
 #[test]
 fn profile_rm_says_what_is_already_gone_when_the_vault_refuses_a_key() {
-    for (item, gone) in [("key", "Its saved password was already removed from "), ("control-key", "Its saved password and private key were already removed from ")] {
+    for (item, gone) in [("key", "Any saved password was already removed from "), ("control-key", "Any saved password and private key were already removed from ")] {
         let home = Home::new();
         let id = json_out(&home.import(&with_password(), &[]))["id"].as_str().unwrap().to_string();
         let stuck = home.0.join(format!("keychain/vpn-{id}-{item}"));
@@ -481,7 +492,7 @@ fn profile_rm_says_the_keys_are_gone_when_the_session_starts_meanwhile() {
 
     assert_refused(&out, 255, "CLI_ERROR");
     let why = refusal_of(&out);
-    assert!(why.contains("Its saved password and keys were already removed from ") && why.ends_with("import its .ovpn file again."), "{why}");
+    assert!(why.contains("Any saved password and keys were already removed from ") && why.ends_with("import its .ovpn file again."), "{why}");
 }
 
 #[test]

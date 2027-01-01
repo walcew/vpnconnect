@@ -443,11 +443,11 @@ impl Editor {
         Self { phase: Phase::Confirming { cancel_closes: true }, ..Self::edit(id, profile, false) }
     }
 
-    /// A exclusão deste Profile foi confirmada e está em curso: ele já não conecta.
     pub fn engine(&self) -> Engine {
         self.base.engine
     }
 
+    /// A exclusão deste Profile foi confirmada e está em curso: ele já não conecta.
     pub fn deletes(&self, profile_id: &str) -> bool {
         matches!(self.phase, Phase::Deleting { .. }) && self.profile_id == profile_id
     }

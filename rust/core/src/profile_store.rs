@@ -11,8 +11,8 @@ pub fn delete_secrets(profile_id: &str, delete: impl Fn(&str, Item) -> Result<()
     for item in Item::ALL {
         let gone = match item {
             Item::Password => None,
-            Item::PrivateKey => Some("Its saved password was"),
-            Item::ControlKey => Some("Its saved password and private key were"),
+            Item::PrivateKey => Some("Any saved password was"),
+            Item::ControlKey => Some("Any saved password and private key were"),
         };
         delete(profile_id, item).map_err(|e| match gone {
             Some(gone) => format!("{e}. {gone} already removed from {}. Delete the Profile again.", the_vault!()),
@@ -25,7 +25,7 @@ pub fn delete_secrets(profile_id: &str, delete: impl Fn(&str, Item) -> Result<()
 /// O que dizer quando o Profile fica depois de os segredos dele saírem do cofre.
 pub fn secrets_gone(engine: Engine) -> &'static str {
     match engine {
-        Engine::Openvpn => concat!("Its saved password and keys were already removed from ", the_vault!(), ". Delete it again, or import its .ovpn file again."),
+        Engine::Openvpn => concat!("Any saved password and keys were already removed from ", the_vault!(), ". Delete it again, or import its .ovpn file again."),
         Engine::Fortinet | Engine::Checkpoint => concat!("Its saved password was already removed from ", the_vault!(), "."),
     }
 }

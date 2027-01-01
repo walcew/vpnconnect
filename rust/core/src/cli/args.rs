@@ -281,7 +281,8 @@ pub enum ProfileCmd {
         file named in auth-user-pass is never read. \"ignored_options\" lists the options with no effect here, \
         and the ones that are not supported but that the file itself marks as optional (`setenv opt`, \
         `ignore-unknown-option`). \"skipped_scripts\" lists the scripts the file asks for: VPN Connect never runs them. An option that is not \
-        supported refuses the whole file with UNSUPPORTED_OPTION, and the error has \"option\" and \"line\".\n\n\
+        supported refuses the whole file with UNSUPPORTED_OPTION, and the error has \"option\" and \"line\". The option is \
+        only an ellipsis when it is a word right after auth-user-pass, which may be the password.\n\n\
         OpenVPN Connect is another app, not this one. It keeps its files in ", openvpn_connect_profiles!(), ", with \
         numbers for names: pass --name when you import one."))]
     Import {

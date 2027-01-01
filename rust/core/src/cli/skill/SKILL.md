@@ -259,7 +259,7 @@ It keeps the files it imported in `%APPDATA%\OpenVPN Connect\profiles`, with num
 
 - Tell the human what came in: `remotes` (the gateways, tried in order), `ca` (the certificate authority, the only one that is trusted), `client_cert`, `ignored_options` (no effect here, or not supported but marked as optional by the file itself, with `setenv opt` or `ignore-unknown-option`) and `skipped_scripts`. VPN Connect never runs a script, so something the VPN depends on may be missing.
 - With `auth` `password`, the Profile needs a user name (`--username`) and a password, by `profile set-password`, unless the file brought them (`has_password`). With `auth` `certificate` it needs neither, and `--username` is refused with `INVALID_ARGUMENT`. So is `--trust-certs` with any `.ovpn` file.
-- `UNSUPPORTED_OPTION` carries `option` and `line`. Report both: the human asks the administrator for another file. Do not edit the file to get past it, because the option may be what the connection needs.
+- `UNSUPPORTED_OPTION` carries `option` and `line`. Report both: the human asks the administrator for another file. An `option` that is only an ellipsis stands for a word right after `auth-user-pass` that may be the password: report only the line, and do not print it. Do not edit the file to get past it, because the option may be what the connection needs.
 - The file holds private keys, and may hold a password: never print it or copy it elsewhere. A certificate or key that it points to is read only from the same folder; from stdin, everything has to be inside the file.
 - A renewed file makes a new Profile. To replace the old one, import the new file, and delete the old Profile when the human says so.
 
