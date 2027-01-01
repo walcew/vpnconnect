@@ -13,7 +13,7 @@ sealed partial class MainWindow
         async type =>
         {
             var picker = new FileOpenPicker(AppWindow.Id);
-            picker.FileTypeFilter.Add("." + type.Extension);
+            picker.FileTypeChoices.Add(type.Label, new List<string> { "." + type.Extension });
             return (await picker.PickSingleFileAsync())?.Path;
         },
         facade.ImportProfile);
@@ -22,7 +22,7 @@ sealed partial class MainWindow
         async type =>
         {
             var picker = new FileSavePicker(AppWindow.Id) { SuggestedFileName = fileName, DefaultFileExtension = "." + type.Extension };
-            picker.FileTypeChoices.Add(type.Label, ["." + type.Extension]);
+            picker.FileTypeChoices.Add(type.Label, new List<string> { "." + type.Extension });
             return (await picker.PickSaveFileAsync())?.Path;
         },
         path => facade.ExportProfile(profileId, path));
