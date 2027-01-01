@@ -4,44 +4,50 @@ use super::editor::{asked_to_delete, slow_deletes};
 use super::*;
 
 /// Rótulo e se vale, na ordem do menu File, e depois o Show Log.
-fn app(s: &Snapshot) -> [(&str, bool); 6] {
+fn app(s: &Snapshot) -> [(&str, bool); 8] {
     let c = &s.commands;
-    [&c.new_profile, &c.connect, &c.disconnect, &c.edit, &c.delete, &c.show_log].map(|b| (b.label.as_str(), b.enabled))
+    [&c.new_profile, &c.import_profile, &c.connect, &c.disconnect, &c.edit, &c.export, &c.delete, &c.show_log].map(|b| (b.label.as_str(), b.enabled))
 }
 
-/// O que se pode acionar: New, Connect, Disconnect, Edit e Delete.
-fn enabled(s: &Snapshot) -> [bool; 5] {
+/// O que se pode acionar: New, Import, Connect, Disconnect, Edit, Export e Delete.
+fn enabled(s: &Snapshot) -> [bool; 7] {
     let c = &s.commands;
-    [&c.new_profile, &c.connect, &c.disconnect, &c.edit, &c.delete].map(|b| b.enabled)
+    [&c.new_profile, &c.import_profile, &c.connect, &c.disconnect, &c.edit, &c.export, &c.delete].map(|b| b.enabled)
 }
 
 #[test]
 fn the_app_commands_act_on_the_selected_profile() {
     let shell = Shell::open(&[browser("alpha"), browser("mike")]);
     let s = shell.next();
-    assert_eq!(app(&s), [("New Profile", true), ("Connect", true), ("Disconnect", false), ("Edit Profile…", true), ("Delete Profile…", true), ("Show Log", true)]);
+    let expected = [
+        ("New Profile", true), ("Import Profile…", true), ("Connect", true), ("Disconnect", false),
+        ("Edit Profile…", true), ("Export Profile…", true), ("Delete Profile…", true), ("Show Log", true),
+    ];
+    assert_eq!(app(&s), expected);
+    assert_eq!(s.commands.import_profile.command, Command::ImportProfile);
     assert_eq!(s.commands.show_log.command, Command::ShowLog);
     let s = select(&shell, "mike");
     assert_eq!(s.commands.connect.command, Command::Connect { profile_id: "mike".into() });
     assert_eq!(s.commands.edit.command, Command::EditProfile { profile_id: "mike".into(), focus_networks: false });
+    assert_eq!(s.commands.export.command, Command::ExportProfile { profile_id: "mike".into(), file_name: "mike.vpnconnect".into() });
 }
 
 #[test]
-fn without_a_profile_only_new_profile_and_show_log_apply() {
+fn without_a_profile_only_new_import_and_show_log_apply() {
     let shell = Shell::open(&[]);
     let s = shell.next();
-    assert_eq!((enabled(&s), s.commands.show_log.enabled), ([true, false, false, false, false], true));
+    assert_eq!((enabled(&s), s.commands.show_log.enabled), ([true, true, false, false, false, false, false], true));
 }
 
 #[test]
 fn the_session_decides_what_applies_to_the_selected_profile() {
     let (shell, _helper) = Shell::with_helper(&[browser("alpha"), browser("mike")], connected("alpha"));
-    // O dono da Sessão não conecta de novo nem pode ser excluído.
+    // O dono da Sessão não conecta de novo nem pode ser excluído, mas pode ser enviado a alguém.
     let s = shell.until_title("Connected");
-    assert_eq!(enabled(&s), [true, false, true, true, false]);
+    assert_eq!(enabled(&s), [true, true, false, true, true, true, false]);
     // O Disconnect é o da Sessão, esteja quem estiver selecionado.
     let s = select(&shell, "mike");
-    assert_eq!(enabled(&s), [true, true, true, true, true]);
+    assert_eq!(enabled(&s), [true; 7]);
     assert_eq!(s.commands.disconnect.command, Command::Disconnect);
 }
 
@@ -52,12 +58,12 @@ fn a_sheet_or_a_request_leaves_only_disconnect() {
     select(&shell, "mike");
     shell.facade.perform(Command::NewProfile);
     let s = shell.next();
-    assert_eq!(enabled(&s), [false, false, true, false, false]);
+    assert_eq!(enabled(&s), [false, false, false, true, false, false, false]);
     shell.facade.close_editor(s.editor.unwrap().id);
     shell.next();
     helper.emit(waiting_otp("alpha", "Code?"));
     let s = shell.until("the code request", |s| s.request.is_some());
-    assert_eq!(enabled(&s), [false, false, true, false, false]);
+    assert_eq!(enabled(&s), [false, false, false, true, false, false, false]);
 }
 
 fn row<'a>(s: &'a Snapshot, id: &str) -> &'a RowMenu {
@@ -65,9 +71,9 @@ fn row<'a>(s: &'a Snapshot, id: &str) -> &'a RowMenu {
 }
 
 /// Os itens do menu de contexto da linha, com o que vale.
-fn items<'a>(s: &'a Snapshot, id: &str) -> [(&'a str, bool); 3] {
+fn items<'a>(s: &'a Snapshot, id: &str) -> [(&'a str, bool); 4] {
     let m = row(s, id);
-    [&m.session, &m.edit, &m.delete].map(|b| (b.label.as_str(), b.enabled))
+    [&m.session, &m.edit, &m.export, &m.delete].map(|b| (b.label.as_str(), b.enabled))
 }
 
 #[test]
@@ -76,10 +82,11 @@ fn the_menu_of_a_row_acts_on_its_profile_and_not_on_the_selected_one() {
     let s = shell.next();
     let mike = || "mike".to_string();
     assert_eq!(s.selected_id.as_deref(), Some("alpha"));
-    assert_eq!(items(&s, "mike"), [("Connect", true), ("Edit…", true), ("Delete…", true)]);
+    assert_eq!(items(&s, "mike"), [("Connect", true), ("Edit…", true), ("Export…", true), ("Delete…", true)]);
     let m = row(&s, "mike");
     assert_eq!(m.session.command, Command::Connect { profile_id: mike() });
     assert_eq!(m.edit.command, Command::EditProfile { profile_id: mike(), focus_networks: false });
+    assert_eq!(m.export.command, Command::ExportProfile { profile_id: mike(), file_name: "mike.vpnconnect".into() });
     assert_eq!(m.delete.command, Command::DeleteProfile { profile_id: mike() });
 }
 
@@ -100,10 +107,10 @@ fn the_menu_of_a_row_offers_the_button_of_its_panel() {
     for (state, title, first, command, deletable) in cases {
         helper.emit(state);
         let s = shell.until_title(title);
-        assert_eq!(items(&s, "alpha"), [first, ("Edit…", true), ("Delete…", deletable)], "{title}");
+        assert_eq!(items(&s, "alpha"), [first, ("Edit…", true), ("Export…", true), ("Delete…", deletable)], "{title}");
         assert_eq!(&row(&s, "alpha").session.command, command, "{title}");
         // O outro Profile segue conectável, e a troca é do Rust.
-        assert_eq!(items(&s, "mike"), [("Connect", true), ("Edit…", true), ("Delete…", true)], "{title}");
+        assert_eq!(items(&s, "mike"), [("Connect", true), ("Edit…", true), ("Export…", true), ("Delete…", true)], "{title}");
     }
 
     helper.emit(connected("alpha"));

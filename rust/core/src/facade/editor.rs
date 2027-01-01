@@ -5,7 +5,8 @@ use crate::models::{AuthType, Engine, VpnProfile};
 use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, ProfileStore};
 use crate::wording::the_vault;
 
-use super::snapshot::{browser_label, engine_label, fingerprint};
+use super::log_buffer::plain;
+use super::snapshot::{browser_label, button, engine_label, fingerprint, Command, PanelButton};
 
 /// O que a pessoa digita, do jeito que está nos campos. Fica na casca até o Save. A senha vai à parte,
 /// em `Facade::save_profile`, para nunca passar por um snapshot.
@@ -266,9 +267,15 @@ pub struct ProfileEditor {
     pub saved_auth_type: Option<AuthType>,
     /// Como a sheet abre. O que a pessoa digita depois fica na casca.
     pub draft: ProfileDraft,
+    /// Sobe a cada arquivo importado: a casca joga fora o que está digitado, a senha inclusive, e recomeça do `draft`.
+    pub fills: u64,
+    /// O Import, só na criação.
+    pub import: Option<PanelButton>,
+    /// O Advanced já vem aberto: há nele algo a conferir, ou as redes a escolher.
+    pub advanced: bool,
     /// Os confiados no Profile agora, inclusive os que entraram com a sheet aberta.
     pub certificates: Vec<TrustedCertificate>,
-    /// Aberta para escolher as redes: o Advanced já vem aberto, com o foco nelas.
+    /// Aberta para escolher as redes: o foco vai para elas.
     pub focus_networks: bool,
     pub notice: Option<String>,
     /// Por que o último Save ou a última exclusão não foram feitos.
@@ -331,9 +338,11 @@ pub fn quit_confirmation(editor: ProfileEditor, draft: ProfileDraft, password: S
         return None;
     }
     let saved: Vec<String> = editor.certificates.iter().map(|c| c.digest.clone()).collect();
-    let changed = match (written(&editor.draft, &saved), written(&draft, &saved)) {
+    // Na criação nada está gravado, nem o que um arquivo preencheu.
+    let before = if editor.saved_auth_type.is_none() { ProfileDraft::of(&VpnProfile::default()) } else { editor.draft };
+    let changed = match (written(&before, &saved), written(&draft, &saved)) {
         (Ok(before), Ok(after)) => before != after,
-        _ => draft != editor.draft,
+        _ => draft != before,
     };
     (changed || draft.keeps_password(&password)).then(|| Confirmation {
         title: "Quit without saving this Profile?".into(),
@@ -395,6 +404,10 @@ pub(super) struct Editor {
     focus_networks: bool,
     /// O que a sheet mostrou ao abrir: só o que ficou diferente disso é gravado.
     base: ProfileDraft,
+    /// O que o último arquivo importado pôs no lugar, com o aviso do que conferir.
+    filled: Option<(ProfileDraft, String)>,
+    /// Quantos arquivos já foram importados.
+    fills: u64,
     pub phase: Phase,
     pub error: Option<Refusal>,
     /// Quantas recusas já houve.
@@ -415,11 +428,11 @@ pub(super) enum Phase {
 impl Editor {
     pub fn create(id: u64) -> Self {
         let profile_id = uuid::Uuid::new_v4().to_string();
-        Self { id, profile_id, is_new: true, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), phase: Phase::Idle, error: None, refusals: 0 }
+        Self { id, profile_id, is_new: true, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), filled: None, fills: 0, phase: Phase::Idle, error: None, refusals: 0 }
     }
 
     pub fn edit(id: u64, profile: &VpnProfile, focus_networks: bool) -> Self {
-        Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), phase: Phase::Idle, error: None, refusals: 0 }
+        Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), filled: None, fills: 0, phase: Phase::Idle, error: None, refusals: 0 }
     }
 
     pub fn deleting(id: u64, profile: &VpnProfile) -> Self {
@@ -433,6 +446,25 @@ impl Editor {
 
     pub fn busy(&self) -> bool {
         matches!(self.phase, Phase::Saving(_) | Phase::Deleting { .. })
+    }
+
+    /// Uma sheet de criação à espera da pessoa.
+    pub fn imports(&self) -> bool {
+        self.is_new && matches!(self.phase, Phase::Idle)
+    }
+
+    /// Mostra o Profile de um arquivo no lugar do que estava na sheet.
+    pub fn fill(&mut self, file_name: &str, profile: &VpnProfile) {
+        let file = shortened(&plain(file_name));
+        let notice = match profile.trusted_certs.len() {
+            0 => format!("Filled in from {file}. Check the gateway before you save."),
+            1 => format!("Filled in from {file}, which trusts 1 certificate. Check the gateway and the certificate before you save."),
+            n => format!("Filled in from {file}, which trusts {n} certificates. Check the gateway and the certificates before you save."),
+        };
+        let draft = ProfileDraft { added_certs: profile.trusted_certs.clone(), ..ProfileDraft::of(profile) };
+        self.filled = Some((draft, notice));
+        self.fills += 1;
+        self.error = None;
     }
 
     /// Mostra o motivo e volta a esperar a pessoa.
@@ -509,14 +541,19 @@ impl Editor {
             cancel: "Cancel".into(),
             confirm: "Delete".into(),
         });
+        let (draft, filled) = self.filled.as_ref().map_or((&self.base, None), |(draft, notice)| (draft, Some(notice)));
+        let to_check = [&draft.login_option, &draft.dns_domains, &draft.networks].iter().any(|t| !t.is_empty()) || !draft.added_certs.is_empty();
         ProfileEditor {
             id: self.id,
             title: if self.is_new { "New Profile" } else { "Edit Profile" }.into(),
             saved_auth_type: (!self.is_new).then(|| self.base.auth_type.clone()),
-            draft: self.base.clone(),
+            draft: draft.clone(),
+            fills: self.fills,
+            import: self.is_new.then(|| PanelButton { enabled: self.imports(), ..button("Import…", Command::ImportProfile) }),
+            advanced: self.focus_networks || (filled.is_some() && to_check),
             certificates: profile.map(|p| p.trusted_certs.iter().map(|d| TrustedCertificate::of(d)).collect()).unwrap_or_default(),
             focus_networks: self.focus_networks,
-            notice: in_use.then(|| "This Profile is in use. Changes apply the next time you connect.".into()),
+            notice: in_use.then(|| "This Profile is in use. Changes apply the next time you connect.".into()).or(filled.cloned()),
             error: self.error.clone(),
             busy: self.busy(),
             can_cancel: !matches!(self.phase, Phase::Deleting { erasing: true }),

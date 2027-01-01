@@ -4,6 +4,7 @@ mod log_buffer;
 mod menu;
 mod quit;
 mod settings;
+mod sharing;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ struct Observed {
     urls: Sender<String>,
     windows: Sender<()>,
     notices: Sender<(String, String)>,
+    alerts: Sender<Alert>,
     logs: Sender<()>,
     quits: Sender<()>,
 }
@@ -52,6 +54,10 @@ impl FacadeObserver for Observed {
         let _ = self.notices.send((title, body));
     }
 
+    fn on_alert(&self, alert: Alert) {
+        let _ = self.alerts.send(alert);
+    }
+
     fn on_log_changed(&self) {
         let _ = self.logs.send(());
     }
@@ -70,6 +76,7 @@ struct Shell {
     urls: Receiver<String>,
     windows: Receiver<()>,
     notices: Receiver<(String, String)>,
+    alerts: Receiver<Alert>,
     /// Os avisos de que o log mudou.
     logs: Receiver<()>,
     /// Os avisos de que o app já pode sair.
@@ -121,6 +128,7 @@ impl Shell {
         let (deadlines, timers) = mpsc::channel();
         let (raises, windows) = mpsc::channel();
         let (notifies, notices) = mpsc::channel();
+        let (warns, alerts) = mpsc::channel();
         let (logged, logs) = mpsc::channel();
         let (leave, quits) = mpsc::channel();
         let now = Arc::new(Mutex::new(local("14:32")));
@@ -137,8 +145,8 @@ impl Shell {
             }),
             clock: Box::new(move || *clock.lock().unwrap()),
         };
-        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens, windows: raises, notices: notifies, logs: logged, quits: leave }));
-        Self { dir, facade, snapshots, throughput, urls, windows, notices, logs, quits, timers, now, shown: RefCell::default() }
+        let facade = Facade::start(home, Box::new(Observed { snapshots: tx, throughput: samples, urls: opens, windows: raises, notices: notifies, alerts: warns, logs: logged, quits: leave }));
+        Self { dir, facade, snapshots, throughput, urls, windows, notices, alerts, logs, quits, timers, now, shown: RefCell::default() }
     }
 
     fn set_time(&self, time: &str) {

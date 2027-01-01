@@ -7,6 +7,7 @@ use super::menu::{menu, Menu};
 use super::session::{Asking, Before, Session, Status, Up};
 use super::settings::{Holder, Settings, SettingsPanel};
 use crate::models::{is_web_url, AuthType, Engine, LoginOption, VpnProfile};
+use crate::profile_file;
 use crate::wording::this_computer;
 
 /// Tudo o que a janela desenha.
@@ -37,14 +38,16 @@ pub struct Snapshot {
     pub commands: AppCommands,
 }
 
-/// Os comandos dos menus do app. Connect, Edit e Delete valem para o Profile selecionado.
+/// Os comandos dos menus do app. Connect, Edit, Export e Delete valem para o Profile selecionado.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AppCommands {
     pub new_profile: PanelButton,
+    pub import_profile: PanelButton,
     pub connect: PanelButton,
     /// O da Sessão ou do login, seja qual for o Profile selecionado.
     pub disconnect: PanelButton,
     pub edit: PanelButton,
+    pub export: PanelButton,
     pub delete: PanelButton,
     pub show_log: PanelButton,
 }
@@ -110,6 +113,7 @@ pub struct RowMenu {
     /// Connect ou Disconnect.
     pub session: PanelButton,
     pub edit: PanelButton,
+    pub export: PanelButton,
     pub delete: PanelButton,
 }
 
@@ -173,6 +177,12 @@ pub enum Command {
     /// Abre a janela de Log. É a casca quem abre: a fachada não tem o que fazer com ele.
     ShowLog,
     NewProfile,
+    /// Escolher um Arquivo de Profile e entregá-lo a `Facade::import_profile`. Quem abre o seletor é a casca: a
+    /// fachada não tem o que fazer com ele.
+    ImportProfile,
+    /// Escolher onde gravar, com este nome sugerido, e entregar o caminho a `Facade::export_profile`. Também é da
+    /// casca.
+    ExportProfile { profile_id: String, file_name: String },
     /// `focus_networks`: para escolher as redes que passam pela VPN.
     EditProfile { profile_id: String, focus_networks: bool },
     /// Abre a sheet do Profile já na confirmação da exclusão; o Cancel dela fecha a sheet.
@@ -368,9 +378,11 @@ fn app_commands(
         });
     AppCommands {
         new_profile,
+        import_profile: PanelButton { enabled: sheet_opens, ..button("Import Profile…", Command::ImportProfile) },
         connect,
         disconnect,
         edit: edit_button("Edit Profile…", selected, sheet_opens),
+        export: export_button("Export Profile…", selected, sheet_opens),
         delete: delete_button("Delete Profile…", selected, session, sheet_opens),
         show_log: button("Show Log", Command::ShowLog),
     }
@@ -381,6 +393,12 @@ fn edit_button(label: &str, profile: Option<&VpnProfile>, sheet_opens: bool) -> 
     let profile_id = profile.map(|p| p.id.clone()).unwrap_or_default();
     let command = Command::EditProfile { profile_id, focus_networks: false };
     PanelButton { enabled: sheet_opens && profile.is_some(), ..button(label, command) }
+}
+
+/// Como o Edit: o que está digitado numa sheet ainda não é do Profile.
+fn export_button(label: &str, profile: Option<&VpnProfile>, sheet_opens: bool) -> PanelButton {
+    let (profile_id, file_name) = profile.map(|p| (p.id.clone(), profile_file::name(&p.name))).unwrap_or_default();
+    PanelButton { enabled: sheet_opens && profile.is_some(), ..button(label, Command::ExportProfile { profile_id, file_name }) }
 }
 
 /// Como o Edit, e desligado também no Profile em uso.
@@ -473,6 +491,7 @@ fn row_menu(p: &VpnProfile, session: &Session, blocked: bool, sheet_opens: bool)
     RowMenu {
         session: session_item(p, session, blocked, sheet_opens),
         edit: edit_button("Edit…", Some(p), sheet_opens),
+        export: export_button("Export…", Some(p), sheet_opens),
         delete: delete_button("Delete…", Some(p), session, sheet_opens),
     }
 }

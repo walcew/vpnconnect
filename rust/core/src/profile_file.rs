@@ -13,6 +13,8 @@ use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normali
 /// Sobe quando um app de antes não entenderia o arquivo.
 const VERSION: u32 = 1;
 
+const EXTENSION: &str = "vpnconnect";
+
 /// Bem mais que um Profile com todas as redes que ele aceita.
 const MAX_BYTES: u64 = 256 * 1024;
 
@@ -42,6 +44,32 @@ struct Shared {
 enum Auth {
     Password,
     Saml,
+}
+
+/// O que os seletores de arquivo da casca mostram e filtram.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProfileFileType {
+    pub label: String,
+    /// Sem o ponto.
+    pub extension: String,
+}
+
+#[uniffi::export]
+pub fn profile_file_type() -> ProfileFileType {
+    ProfileFileType { label: "VPN Connect Profile".into(), extension: EXTENSION.into() }
+}
+
+/// O nome sugerido para o arquivo do Profile `name`, que qualquer sistema aceita: quem o recebe pode estar em outro.
+pub fn name(name: &str) -> String {
+    let name: String = name.chars().map(|c| if hidden(c) || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+    // Com folga para a extensão e para o temporário da gravação: os sistemas param em 255 bytes.
+    let name = &name[..name.floor_char_boundary(200)];
+    // No começo, o ponto esconderia o arquivo; no fim, o Windows o tira.
+    let name = match name.trim_matches(|c: char| c == '.' || c.is_whitespace()) {
+        "" => "Profile",
+        name => name,
+    };
+    format!("{name}.{EXTENSION}")
 }
 
 /// O conteúdo do arquivo.
