@@ -145,8 +145,8 @@ struct ProfileSheet: View {
                     .disabled(!editor.canCancel)
                 Button(editor.save, action: save)
                     // No campo do certificado, o Return é do Add. No macOS 27 o campo de várias linhas já o
-                    // segura; isto garante o mesmo nos anteriores.
-                    .keyboardShortcut(focused == .certificate ? nil : .defaultAction)
+                    // segura; isto garante o mesmo nos anteriores. Sem o arquivo, é do que o pede.
+                    .keyboardShortcut(focused == .certificate || form.filePrompt != nil ? nil : .defaultAction)
                     .disabled(editor.busy || form.filePrompt != nil)
             }
             .padding(.horizontal, 20)
@@ -205,6 +205,7 @@ struct ProfileSheet: View {
             Button(prompt.button.label) { onPerform(prompt.button.command) }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
                 .disabled(!prompt.button.enabled)
                 .padding(.top, 12)
         }
@@ -354,6 +355,8 @@ struct ProfileSheet: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // Entre textos, o Form não deixa a folga que dá aos campos.
+                .padding(.top, 5)
         }
         help(field.help)
     }
