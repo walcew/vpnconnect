@@ -517,9 +517,10 @@ fn an_openvpn_profile_has_no_profile_file() {
     assert_refused(&import, 1, "INVALID_PROFILE_FILE");
     assert_eq!(home.import(&office(), &["--name", "Office"]).status.code(), Some(0));
     let export = home.run(&["profile", "export", "Office", "--json"]);
-    assert_refused(&export, 1, "INVALID_PROFILE_FILE");
+    assert_refused(&export, 1, "EXPORT_UNSUPPORTED");
+    assert!(export.stdout.is_empty(), "{}", text(&export.stdout));
     for out in [import, export] {
-        assert!(refusal_of(&out).contains(".ovpn"), "{}", refusal_of(&out));
+        assert!(refusal_of(&out).contains("send its original .ovpn file"), "{}", refusal_of(&out));
     }
 }
 
@@ -547,8 +548,103 @@ fn the_help_of_the_import_explains_the_ovpn_file() {
     for phrase in ["UNSUPPORTED_OPTION", "\"option\"", "\"line\"", "ignored_options", "skipped_scripts", "--username", "--name", "OpenVPN Connect is another app", folder] {
         assert!(help.contains(phrase), "{phrase:?} is not in {help}");
     }
+    for (command, phrases) in [
+        ("import", &["`route` there is a network", "another gateway"][..]),
+        ("add", &["openvpn", "`profile import`"]),
+        ("edit", &["OpenVPN Profile", "--auto-trust", "--username"]),
+        ("export", &["EXPORT_UNSUPPORTED", "original .ovpn"]),
+        ("set-password", &["INVALID_ARGUMENT", "client certificate only"]),
+        ("trust", &["OpenVPN Profile", "INVALID_ARGUMENT"]),
+        ("untrust", &["OpenVPN Profile", "INVALID_ARGUMENT"]),
+    ] {
+        // As linhas quebram na largura do terminal.
+        let help = text(&home.run(&["profile", command, "--help"]).stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in phrases {
+            assert!(help.contains(phrase), "{phrase:?} is not in {command}: {help}");
+        }
+    }
     let skill = text(&home.run(&["skill"]).stdout);
-    for phrase in ["`UNSUPPORTED_OPTION`", "OpenVPN Connect is another app", "`openvpn`", "`--name`", folder] {
+    for phrase in ["`UNSUPPORTED_OPTION`", "`EXPORT_UNSUPPORTED`", "`route` in `ignored_options`", "OpenVPN Connect is another app", "`openvpn`", "`--name`", folder] {
         assert!(skill.contains(phrase), "{phrase:?} is not in the skill");
     }
+}
+
+/// O que é da pessoa muda; o que veio do arquivo fica como estava.
+#[test]
+fn profile_edit_changes_what_is_personal_in_an_openvpn_profile() {
+    let home = Home::new();
+    assert_eq!(home.import(&office(), &["--name", "Office"]).status.code(), Some(0));
+    let mut expected = json_out(&home.run(&["profile", "show", "Office", "--json"]));
+    let out = home.run(&[
+        "profile", "edit", "Office", "--name", "Head office", "--username", "alice", "--dns-domain", "corp.example.com", "--route", "10.0.0.0/8", "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    for (key, value) in [("name", json!("Head office")), ("username", json!("alice")), ("dns_domains", json!(["corp.example.com"])), ("routes", json!(["10.0.0.0/8"]))] {
+        expected[key] = value;
+    }
+    assert_eq!(json_out(&out), expected);
+}
+
+#[test]
+fn profile_edit_refuses_what_comes_from_the_ovpn_file() {
+    let home = Home::new();
+    assert_eq!(home.import(&office(), &["--name", "Office"]).status.code(), Some(0));
+    let before = home.stored_profiles();
+    for flags in [
+        &["--host", "other.example.com"][..], &["--port", "1195"], &["--auth", "password"], &["--auth", "saml"], &["--realm", "x"],
+        &["--otp-required"], &["--no-otp-required"], &["--auto-trust"], &["--no-auto-trust"],
+    ] {
+        // Com uma que vale ao lado: nem ela é gravada.
+        let out = home.run(&[&["profile", "edit", "Office", "--name", "Other", "--json"], flags].concat());
+        assert_refused(&out, 255, "INVALID_ARGUMENT");
+        let why = refusal_of(&out);
+        assert!(why.contains(flags[0]) && why.contains("come from its .ovpn file") && why.contains("import it as a new Profile"), "{why}");
+    }
+    assert_eq!(home.stored_profiles(), before);
+}
+
+/// Um arquivo sem `auth-user-pass`: só o certificado.
+#[test]
+fn an_openvpn_profile_that_signs_in_with_a_certificate_takes_no_user_name_or_password() {
+    let home = Home::new();
+    assert_eq!(home.import(&office().replace("auth-user-pass\n", ""), &["--name", "Lab"]).status.code(), Some(0));
+    let vault = home.vault();
+    for out in [
+        home.run(&["profile", "edit", "Lab", "--username", "alice", "--json"]),
+        home.run_with_stdin(&["profile", "set-password", "Lab", "--password-stdin", "--json"], "s3cret"),
+    ] {
+        assert_refused(&out, 255, "INVALID_ARGUMENT");
+        assert!(refusal_of(&out).contains("client certificate only"), "{}", refusal_of(&out));
+    }
+    assert_eq!(home.vault(), vault);
+
+    assert_eq!(home.import(&office(), &["--name", "Office"]).status.code(), Some(0));
+    let out = home.run_with_stdin(&["profile", "set-password", "Office", "--password-stdin", "--json"], "s3cret");
+    assert_eq!((out.status.code(), &json_out(&out)["has_password"]), (Some(0), &json!(true)));
+}
+
+/// Só a autoridade do arquivo vale: nenhum certificado entra nem sai.
+#[test]
+fn an_openvpn_profile_trusts_no_certificate_by_its_digest() {
+    let home = Home::new();
+    assert_eq!(home.import(&office(), &["--name", "Office"]).status.code(), Some(0));
+    let before = home.stored_profiles();
+    for command in ["trust", "untrust"] {
+        let out = home.run(&["profile", command, "Office", &"ab".repeat(32), "--json"]);
+        assert_refused(&out, 255, "INVALID_ARGUMENT");
+        assert!(refusal_of(&out).contains("only the certificate authority in it is trusted"), "{}", refusal_of(&out));
+    }
+    assert_eq!(home.stored_profiles(), before);
+}
+
+/// Com ou sem o que o `add` exige, a recusa diz por onde se cria.
+#[test]
+fn profile_add_does_not_make_an_openvpn_profile_and_points_to_the_import() {
+    let home = Home::new();
+    for rest in [&["--name", "Office", "--host", "vpn.example.com"][..], &[]] {
+        let out = home.run(&[&["profile", "add", "--engine", "openvpn", "--json"], rest].concat());
+        assert_refused(&out, 255, "INVALID_ARGUMENT");
+        assert!(refusal_of(&out).contains("vpnconnect profile import <file.ovpn>"), "{}", refusal_of(&out));
+    }
+    assert!(!home.0.join("profiles.json").exists());
 }

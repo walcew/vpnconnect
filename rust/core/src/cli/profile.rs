@@ -7,16 +7,19 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::args::{self, Auth, Fields, ProfileCmd};
+use super::args::{Auth, Fields, ProfileCmd};
 use super::{console, output, target, CliError, Out};
 
 /// Por que o Check Point recusa o OTP antecipado; nas mensagens de `INVALID_ARGUMENT`.
 pub(super) const CHECKPOINT_OTP: &str = "its gateway asks for the OTP during the login: send it with `vpnconnect otp <code>`";
+
+/// Por que um Profile OpenVPN sem usuário recusa o que é do login por senha.
+const CERTIFICATE_ONLY: &str = "it signs in with its client certificate only";
 use crate::keychain::{self, Item};
 use crate::models::{AuthType, Engine, VpnProfile};
 use crate::ovpn::{self, Refusal};
 use crate::profile_file;
-use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, DeleteProfileError, ProfileStore};
+use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, DeleteProfileError, ProfileStore, OPENVPN_FIXED};
 
 pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
     let store = ProfileStore::new().map_err(CliError::cli)?;
@@ -27,10 +30,6 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
         }
         ProfileCmd::Show { profile } => print(out, &target::resolve(&profile)?)?,
         ProfileCmd::Add { name, host, engine, fields } => {
-            let engine = match engine {
-                args::Engine::Fortinet => Engine::Fortinet,
-                args::Engine::Checkpoint => Engine::Checkpoint,
-            };
             let mut p = VpnProfile { engine, port: engine.default_port(), auth_type: engine.default_auth_type(), ..VpnProfile::default() };
             apply(&mut p, Some(name), Some(host), &fields)?;
             ensure_name_free(&store, &p)?;
@@ -47,6 +46,9 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
         }
         ProfileCmd::Export { profile } => {
             let p = target::resolve(&profile)?;
+            if p.engine == Engine::Openvpn {
+                return Err(CliError::refused("EXPORT_UNSUPPORTED", format!("Cannot export '{}'. {}", p.name, profile_file::OPENVPN)));
+            }
             let file = profile_file::content(&p)
                 .map_err(|m| CliError::refused("INVALID_PROFILE_FILE", format!("Cannot export '{}': {m}", p.name)))?;
             out.emit(&file, || format!("{}\n", console::json(format!("{file:#}"))));
@@ -61,7 +63,7 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
             if ovpn::recognize(&text) {
                 return import_ovpn(out, &store, &file, &text, name, username, trust_certs);
             }
-            let parsed = if text.trim_start().starts_with(['{', '[']) {
+            let parsed = if profile_file::is_json(&text) {
                 profile_file::parse(&bytes)
             } else {
                 Err("It is not a VPN Connect Profile file or an .ovpn file.".into())
@@ -95,6 +97,9 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
                     "A Check Point SAML Profile has no password: it signs in through the identity provider, in the browser",
                 ));
             }
+            if p.auth_type == AuthType::Certificate {
+                return Err(CliError::failure("INVALID_ARGUMENT", format!("This Profile has no password: {CERTIFICATE_ONLY}")));
+            }
             keychain::set_password(&p.id, &read_password()?).map_err(CliError::cli)?;
             print(out, &p)?;
         }
@@ -104,14 +109,14 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
             print(out, &p)?;
         }
         ProfileCmd::Trust { profile, digest } => {
-            let (mut p, digest) = (target::resolve(&profile)?, digest_of(&digest)?);
+            let (mut p, digest) = (resolve_trusting(&profile, "profile trust")?, digest_of(&digest)?);
             if !p.trusted_certs.contains(&digest) {
                 p.trusted_certs.push(digest);
             }
             save(out, &store, p)?;
         }
         ProfileCmd::Untrust { profile, digest } => {
-            let (mut p, digest) = (target::resolve(&profile)?, digest_of(&digest)?);
+            let (mut p, digest) = (resolve_trusting(&profile, "profile untrust")?, digest_of(&digest)?);
             p.trusted_certs.retain(|d| *d != digest);
             save(out, &store, p)?;
         }
@@ -170,6 +175,9 @@ fn apply(p: &mut VpnProfile, name: Option<String>, host: Option<String>, f: &Fie
     if p.engine == Engine::Checkpoint && f.otp_required {
         return Err(CliError::failure("INVALID_ARGUMENT", format!("--otp-required does not apply to a Check Point Profile: {CHECKPOINT_OTP}")));
     }
+    if p.engine == Engine::Openvpn {
+        refuse_from_file(p, host.is_some(), f)?;
+    }
     if let Some(name) = name {
         p.name = required("name", name)?;
     }
@@ -213,6 +221,32 @@ fn apply(p: &mut VpnProfile, name: Option<String>, host: Option<String>, f: &Fie
         p.tunnel_routes = f.routes.clone();
     }
     Ok(())
+}
+
+/// As flags do que um Profile OpenVPN traz do Arquivo .ovpn. O `ProfileStore` recusa o mesmo, sem saber da flag.
+fn refuse_from_file(p: &VpnProfile, host: bool, f: &Fields) -> Result<(), CliError> {
+    let fixed = [
+        ("--host", host), ("--port", f.port.is_some()), ("--auth", f.auth.is_some()), ("--realm", f.realm.is_some()),
+        ("--otp-required", f.otp_required), ("--no-otp-required", f.no_otp_required),
+        ("--auto-trust", f.auto_trust), ("--no-auto-trust", f.no_auto_trust),
+    ];
+    if let Some((flag, _)) = fixed.into_iter().find(|(_, passed)| *passed) {
+        return Err(openvpn_fixed(flag));
+    }
+    if p.auth_type == AuthType::Certificate && f.username.is_some() {
+        return Err(CliError::failure("INVALID_ARGUMENT", format!("--username does not apply to this Profile: {CERTIFICATE_ONLY}")));
+    }
+    Ok(())
+}
+
+/// O Profile, se ele guarda certificados confiados.
+fn resolve_trusting(profile: &str, command: &str) -> Result<VpnProfile, CliError> {
+    let p = target::resolve(profile)?;
+    if p.engine == Engine::Openvpn { Err(openvpn_fixed(&format!("`{command}`"))) } else { Ok(p) }
+}
+
+fn openvpn_fixed(what: &str) -> CliError {
+    CliError::failure("INVALID_ARGUMENT", format!("{what} does not apply to an OpenVPN Profile. {OPENVPN_FIXED}"))
 }
 
 fn ensure_name_free(store: &ProfileStore, p: &VpnProfile) -> Result<(), CliError> {

@@ -115,7 +115,7 @@ The protocol the engines speak is documented in [docs/fortinet-protocol.md](docs
 
 ## OpenVPN
 
-OpenVPN is the third engine, and it is still being built: this version imports the `.ovpn` file, but **an OpenVPN Profile cannot connect yet**. `vpnconnect profile import <file.ovpn>` creates the Profile, puts its keys and password in the Keychain or in Credential Manager, and never runs a script from the file. An option that VPN Connect does not support refuses the whole file, with the line it is on.
+OpenVPN is the third engine, and it is still being built: this version imports the `.ovpn` file, but **an OpenVPN Profile cannot connect yet**. `vpnconnect profile import <file.ovpn>` creates the Profile, puts its keys and password in the Keychain or in Credential Manager, and never runs a script from the file. An option that VPN Connect does not support refuses the whole file, with the line it is on. Afterwards you can change the name, the user name, the password, the DNS domains and the networks; the rest comes from the file, so a renewed file becomes a new Profile. To share the VPN, send the original `.ovpn`: an OpenVPN Profile is not exported.
 
 ## Platforms and Roadmap
 
