@@ -55,7 +55,9 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
             let bytes = read_file(&file)?;
             let name = name.map(|name| required("name", name)).transpose()?;
             let username = username.map(|username| required("username", username)).transpose()?;
-            let text = profile_file::decoded(&bytes).unwrap_or_default();
+            let refused = |m: String| CliError::refused("INVALID_PROFILE_FILE", format!("Cannot import '{}': {m}", file.display()));
+            let text = profile_file::decoded(&bytes)
+                .ok_or_else(|| refused("It is not a VPN Connect Profile file or an .ovpn file: it is larger than 256 KB, or its text is not in UTF-8 or UTF-16.".into()))?;
             if ovpn::recognize(&text) {
                 return import_ovpn(out, &store, &file, &text, name, username, trust_certs);
             }
@@ -64,7 +66,7 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
             } else {
                 Err("It is not a VPN Connect Profile file or an .ovpn file.".into())
             };
-            let mut p = parsed.map_err(|m| CliError::refused("INVALID_PROFILE_FILE", format!("Cannot import '{}': {m}", file.display())))?;
+            let mut p = parsed.map_err(refused)?;
             p.name = name.unwrap_or(p.name);
             p.username = username;
             ensure_name_free(&store, &p)?;
@@ -75,7 +77,7 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
         }
         ProfileCmd::Rm { profile } => {
             let p = target::resolve(&profile)?;
-            store.delete_profile(&p.id).map_err(|e| match e {
+            store.delete_profile(&p).map_err(|e| match e {
                 DeleteProfileError::SessionActive => CliError::refused(
                     "SESSION_ACTIVE",
                     format!("Profile '{}' has an active session or a login in progress: run `vpnconnect disconnect` first", p.name),

@@ -90,7 +90,7 @@ To upgrade, run the newer `.msi` over the old one: it ends the session, replaces
 The features and the CLI commands are the same. What changes:
 
 - There is no separate Helper step on first run or after an upgrade: the installer takes care of it.
-- Passwords are stored in Windows Credential Manager, one item per Profile.
+- Passwords are stored in Windows Credential Manager, one item per Profile. An OpenVPN Profile has one more for each of its keys.
 - The app lives in the notification area instead of the menu bar.
 - With the app opened as administrator, Windows does not show its notifications.
 - `vpnconnect` is a console program of its own (`vpnconnect.exe`), not the window's executable. `vpnconnect helper install` and `helper uninstall` ask for administrator permission, or run directly in an elevated terminal.
@@ -111,11 +111,11 @@ Not supported: IPsec/IKEv2, certificate login, the Mobile Access portal, posture
 
 If the internal names live outside the DNS suffixes the gateway announces, set the Profile DNS domains (`--dns-domain` on the CLI): that list replaces the gateway's.
 
+The protocol the engines speak is documented in [docs/fortinet-protocol.md](docs/fortinet-protocol.md) and [docs/checkpoint-protocol.md](docs/checkpoint-protocol.md).
+
 ## OpenVPN
 
 OpenVPN is the third engine, and it is still being built: this version imports the `.ovpn` file, but **an OpenVPN Profile cannot connect yet**. `vpnconnect profile import <file.ovpn>` creates the Profile, puts its keys and password in the Keychain or in Credential Manager, and never runs a script from the file. An option that VPN Connect does not support refuses the whole file, with the line it is on.
-
-The protocol the engines speak is documented in [docs/fortinet-protocol.md](docs/fortinet-protocol.md) and [docs/checkpoint-protocol.md](docs/checkpoint-protocol.md).
 
 ## Platforms and Roadmap
 

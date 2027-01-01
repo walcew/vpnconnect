@@ -10,7 +10,8 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use data_encoding::{BASE64, HEXLOWER_PERMISSIVE};
 use serde::Serialize;
-use x509_parser::asn1_rs::{FromDer, Sequence};
+use x509_parser::asn1_rs::{FromDer, Sequence, Tag};
+use x509_parser::objects::oid_registry;
 use x509_parser::pem::Pem;
 use x509_parser::prelude::parse_x509_certificate;
 
@@ -20,9 +21,6 @@ use crate::plain_text::plain;
 use crate::profile_file::{self, visible};
 use crate::profile_store::{is_valid_hostname, normalize_dns_domains};
 use crate::wording::the_vault;
-
-/// As que dizem que um texto é um Arquivo .ovpn.
-const MARKS: [&str; 6] = ["client", "tls-client", "remote", "dev", "<connection>", "<ca>"];
 
 /// O que `client` liga, e o Engine sempre faz.
 const IMPLIED: [&str; 3] = ["client", "tls-client", "pull"];
@@ -77,9 +75,22 @@ fn invalid<T>(reason: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal::Invalid(reason.into()))
 }
 
-/// O texto é de um Arquivo .ovpn, que não tem cabeçalho nem versão: basta uma diretiva que todo cliente tem.
+/// O texto é de um Arquivo .ovpn, que não tem cabeçalho nem versão: basta uma diretiva que todo cliente tem, na forma
+/// dela, porque um texto qualquer pode ter uma linha que começa por `client` ou `remote`.
 pub fn recognize(text: &str) -> bool {
-    text.lines().filter_map(|line| line.split_whitespace().next()).any(|word| MARKS.contains(&word.trim_start_matches("--")))
+    text.lines().filter_map(words).any(|words| {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words[..] {
+            ["<ca>" | "<connection>"] => true,
+            [name, ref args @ ..] => match (name.trim_start_matches("--"), args) {
+                ("client" | "tls-client", []) => true,
+                ("dev", [device]) => device.starts_with("tun") || device.starts_with("tap"),
+                ("remote", [_, port, ..]) => port.parse::<u16>().is_ok(),
+                _ => false,
+            },
+            [] => false,
+        }
+    })
 }
 
 /// Uma autoridade certificadora do arquivo, para a pessoa conferir.
@@ -94,11 +105,20 @@ pub fn authorities(openvpn: &OpenVpn) -> Vec<Authority> {
     openvpn.ca.iter().filter_map(|ca| authority(&BASE64.decode(ca.as_bytes()).ok()?)).collect()
 }
 
-/// O nome comum do certificado ou, sem ele, o sujeito inteiro. `None` se não é um certificado.
+/// O nome comum do certificado ou, sem ele, o sujeito inteiro; vazio se não dá para lê-lo. `None` se não é um
+/// certificado.
 fn authority(der: &[u8]) -> Option<Authority> {
     let (rest, cert) = parse_x509_certificate(der).ok()?;
-    let common = cert.subject().iter_common_name().next().and_then(|name| name.as_str().ok()).map(str::to_string);
-    let name = common.unwrap_or_else(|| cert.subject().to_string());
+    let common = cert.subject().iter_common_name().next().and_then(|name| match name.as_str() {
+        Ok(text) => Some(text.to_string()),
+        // O tipo dos certificados antigos, que trazem nele os acentos em Latin-1.
+        Err(_) if name.attr_value().tag() == Tag::T61String => {
+            let bytes = name.as_slice();
+            Some(std::str::from_utf8(bytes).map_or_else(|_| bytes.iter().map(|b| char::from(*b)).collect(), str::to_string))
+        }
+        Err(_) => None,
+    });
+    let name = common.unwrap_or_else(|| cert.subject().to_string_with_registry(oid_registry()).unwrap_or_default());
     rest.is_empty().then(|| Authority { name, expires_at: DateTime::from_timestamp(cert.validity().not_after.timestamp(), 0) })
 }
 
@@ -221,12 +241,37 @@ fn words(line: &str) -> Option<Vec<String>> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Transport {
+    proto: Proto,
+    only_ipv6: bool,
+}
+
+/// Como se fala com um gateway: o que vale para todos ou, num `<connection>`, só para os dele.
+#[derive(Default)]
+struct Link {
+    port: Option<u16>,
+    transport: Option<Transport>,
+    control_key: Option<(ControlKeyKind, Vec<u8>)>,
+    key_direction: Option<u8>,
+}
+
+impl Link {
+    /// Com o que falta tirado de `general`.
+    fn or(self, general: &Link) -> Link {
+        Link {
+            port: self.port.or(general.port),
+            transport: self.transport.or(general.transport),
+            control_key: self.control_key.or_else(|| general.control_key.clone()),
+            key_direction: self.key_direction.or(general.key_direction),
+        }
+    }
+}
+
 /// Um gateway ainda sem o que as diretivas gerais completam.
 struct Gateway {
     host: String,
-    port: Option<u16>,
-    /// `true` no que só vale em IPv6.
-    proto: Option<(Proto, bool)>,
+    link: Link,
 }
 
 #[derive(Default)]
@@ -236,12 +281,13 @@ struct Reading<'a> {
     optional: Vec<String>,
     name: String,
     gateways: Vec<Gateway>,
-    port: Option<u16>,
-    proto: Option<(Proto, bool)>,
+    /// O das diretivas gerais ou, dentro de um `<connection>`, o dele.
+    link: Link,
     openvpn: OpenVpn,
     private_key: Option<Vec<u8>>,
-    control_key: Option<Vec<u8>>,
-    key_direction: Option<u8>,
+    /// As que o arquivo anuncia com `[inline]`, com a linha, e as que vieram num bloco.
+    announced: Vec<(String, usize)>,
+    embedded: Vec<String>,
     by_password: bool,
     username: Option<String>,
     password: Option<String>,
@@ -307,23 +353,26 @@ impl Reading<'_> {
                     _ => ControlKeyKind::TlsCryptV2,
                 };
                 if let Some(text) = self.content(d)? {
-                    self.control_key = Some(control_key(&text, kind)?);
-                    self.openvpn.control_key = Some(ControlKey { kind, direction: None });
+                    let key = (kind, control_key(&text, kind)?);
+                    if self.link.control_key.as_ref().is_some_and(|other| *other != key) {
+                        return invalid(format!("Line {} has a second control channel key, and only one can be used.", d.line));
+                    }
+                    self.link.control_key = Some(key);
                 }
                 if kind == ControlKeyKind::TlsAuth && d.args.len() > 1 {
-                    self.key_direction = Some(direction(d, 1)?);
+                    self.link.key_direction = Some(direction(d, 1)?);
                 }
             }
-            "key-direction" => self.key_direction = Some(direction(d, 0)?),
+            "key-direction" => self.link.key_direction = Some(direction(d, 0)?),
             "connection" => self.connection(d)?,
             "remote" => {
                 let port = d.arg(1).map(|port| parsed_port(d, port)).transpose()?;
-                let proto = d.arg(2).map(|proto| parsed_proto(d, proto)).transpose()?;
-                self.gateways.push(Gateway { host: d.value()?.into(), port, proto });
+                let transport = d.arg(2).map(|proto| parsed_proto(d, proto)).transpose()?;
+                self.gateways.push(Gateway { host: d.value()?.into(), link: Link { port, transport, ..Link::default() } });
             }
             "remote-random" => self.openvpn.remote_random = true,
-            "port" => self.port = Some(parsed_port(d, d.value()?)?),
-            "proto" => self.proto = Some(parsed_proto(d, d.value()?)?),
+            "port" => self.link.port = Some(parsed_port(d, d.value()?)?),
+            "proto" => self.link.transport = Some(parsed_proto(d, d.value()?)?),
             "dev" => {
                 if !d.value()?.starts_with("tun") {
                     return d.unsupported_value(d.value()?);
@@ -334,10 +383,11 @@ impl Reading<'_> {
             "data-ciphers" | "ncp-ciphers" => {
                 // O gateway escolhe uma da lista: a que não é atendida só não é oferecida.
                 let names = d.value()?.split(':').map(|name| name.trim_start_matches('?'));
-                self.openvpn.data_ciphers = names.filter_map(|name| known(d, name, &CIPHERS).ok()).collect();
-                if self.openvpn.data_ciphers.is_empty() {
+                let ciphers: Vec<String> = names.filter_map(|name| known(d, name, &CIPHERS).ok()).collect();
+                if ciphers.is_empty() {
                     return d.unsupported();
                 }
+                self.openvpn.data_ciphers = ciphers;
             }
             "auth" => self.openvpn.auth = Some(known(d, d.value()?, &DIGESTS)?),
             "auth-user-pass" => {
@@ -417,22 +467,19 @@ impl Reading<'_> {
         Ok(())
     }
 
-    /// Um bloco `<connection>`: a porta e o protocolo dele valem só para os gateways dele.
+    /// Um bloco `<connection>`: a porta, o protocolo e a chave do canal de controle dele valem só para os gateways dele.
     // shortcut: as outras diretivas do bloco (`tun-mtu`, `explicit-exit-notify`) valem para todos os gateways; separá-las
     // quando um arquivo real as tiver diferentes.
     fn connection(&mut self, d: &Directive) -> Result<(), Refusal> {
         let Some(block) = &d.block else { return d.unsupported() };
-        let general = (self.port.take(), self.proto.take());
+        let general = std::mem::take(&mut self.link);
         let first = self.gateways.len();
-        for inner in directives(block, d.line)? {
-            self.take(&inner)?;
-        }
+        let taken = directives(block, d.line).and_then(|block| block.iter().try_for_each(|inner| self.take(inner)));
+        let own = std::mem::replace(&mut self.link, general);
         for gateway in &mut self.gateways[first..] {
-            gateway.port = gateway.port.or(self.port);
-            gateway.proto = gateway.proto.or(self.proto);
+            gateway.link = std::mem::take(&mut gateway.link).or(&own);
         }
-        (self.port, self.proto) = general;
-        Ok(())
+        taken
     }
 
     fn route(&mut self, d: &Directive) -> Result<(), Refusal> {
@@ -452,16 +499,19 @@ impl Reading<'_> {
     }
 
     /// O que a diretiva traz, embutido ou no arquivo ao lado. `None` com `[inline]`, que anuncia o bloco.
-    fn content(&self, d: &Directive) -> Result<Option<String>, Refusal> {
+    fn content(&mut self, d: &Directive) -> Result<Option<String>, Refusal> {
         if let Some(block) = &d.block {
+            add(&mut self.embedded, &d.name);
             return Ok(Some(block.clone()));
         }
         let (name, line, file) = (&d.name, d.line, d.value()?);
         if file == "[inline]" {
+            self.announced.push((name.clone(), line));
             return Ok(None);
         }
-        // Um texto comprido não é nome de arquivo, e pode ser uma chave colada na linha.
-        let shown = if file.len() > 100 { "…".into() } else { plain(file) };
+        // Um texto comprido, ou sem a extensão que um arquivo tem, pode ser uma chave colada na linha. A mais curta, uma
+        // linha da chave estática, tem 32 caracteres.
+        let shown = if file.len() > 100 || (file.len() > 30 && !file.contains('.')) { "…".into() } else { plain(file) };
         if file.is_empty() || file == "." || file == ".." || file.contains(['/', '\\', ':']) {
             return invalid(format!("Line {line} points “{name}” to “{shown}”. Only a file in the same folder is read, by its name alone."));
         }
@@ -481,11 +531,16 @@ impl Reading<'_> {
     }
 
     fn finish(mut self) -> Result<Import, Refusal> {
+        if let Some((name, line)) = self.announced.iter().find(|(name, _)| !self.embedded.contains(name)) {
+            return invalid(format!("Line {line} has “{name} [inline]”, but the file has no <{name}> block."));
+        }
         if self.gateways.is_empty() {
             return invalid("It has no gateway (“remote”).");
         }
-        for Gateway { host, port, proto } in std::mem::take(&mut self.gateways) {
-            let (proto, only_ipv6) = proto.or(self.proto).unwrap_or((Proto::Udp, false));
+        let mut control_key = None;
+        for Gateway { host, link } in std::mem::take(&mut self.gateways) {
+            let Link { port, transport, control_key: key, key_direction } = link.or(&self.link);
+            let Transport { proto, only_ipv6 } = transport.unwrap_or(Transport { proto: Proto::Udp, only_ipv6: false });
             if only_ipv6 || host.parse::<std::net::Ipv6Addr>().is_ok() {
                 add(&mut self.ignored, "remote");
                 continue;
@@ -493,7 +548,14 @@ impl Reading<'_> {
             if !is_valid_hostname(&host) {
                 return invalid("Its gateway address is not valid.");
             }
-            self.openvpn.remotes.push(Remote { host, port: port.or(self.port).unwrap_or(DEFAULT_PORT), proto });
+            // A direção é só do `tls-auth`.
+            let key = key.map(|(kind, key)| (ControlKey { kind, direction: key_direction.filter(|_| kind == ControlKeyKind::TlsAuth) }, key));
+            if self.openvpn.remotes.is_empty() {
+                control_key = key;
+            } else if control_key != key {
+                return invalid("Its gateways use different control channel keys (“tls-auth” or “tls-crypt”), and a Profile keeps only one.");
+            }
+            self.openvpn.remotes.push(Remote { host, port: port.unwrap_or(DEFAULT_PORT), proto });
         }
         let Some(first) = self.openvpn.remotes.first().cloned() else {
             return invalid("Its gateway is only reached over IPv6, which VPN Connect does not support.");
@@ -510,13 +572,12 @@ impl Reading<'_> {
             _ => {}
         }
         for ca in authorities(&self.openvpn) {
-            visible("certificate authority", &ca.name).map_err(Refusal::Invalid)?;
+            visible("certificate authority name", &ca.name).map_err(Refusal::Invalid)?;
         }
-        if let Some(key) = self.openvpn.control_key.as_mut().filter(|key| key.kind == ControlKeyKind::TlsAuth) {
-            key.direction = self.key_direction;
-        }
+        let (control_kind, control_key) = control_key.unzip();
+        self.openvpn.control_key = control_kind;
         let name = if self.name.trim().is_empty() { String::new() } else { visible("name", &self.name).map_err(Refusal::Invalid)? };
-        let secrets = [(Item::Password, self.password.map(String::into_bytes)), (Item::PrivateKey, self.private_key), (Item::ControlKey, self.control_key)];
+        let secrets = [(Item::Password, self.password.map(String::into_bytes)), (Item::PrivateKey, self.private_key), (Item::ControlKey, control_key)];
         let secrets: Vec<_> = secrets.into_iter().filter_map(|(item, secret)| Some((item, secret?))).collect();
         if let Some((item, secret)) = secrets.iter().find(|(_, secret)| secret.len() > MAX_BYTES) {
             let (name, size) = (item.name(), secret.len());
@@ -547,15 +608,15 @@ fn parsed_port(d: &Directive, port: &str) -> Result<u16, Refusal> {
     port.parse().ok().filter(|port| *port != 0).map_or_else(|| d.bad_value(), Ok)
 }
 
-/// O protocolo, e se ele só vale em IPv6.
-fn parsed_proto(d: &Directive, proto: &str) -> Result<(Proto, bool), Refusal> {
-    Ok(match proto {
+fn parsed_proto(d: &Directive, proto: &str) -> Result<Transport, Refusal> {
+    let (proto, only_ipv6) = match proto {
         "udp" | "udp4" => (Proto::Udp, false),
         "tcp" | "tcp4" | "tcp-client" | "tcp4-client" => (Proto::Tcp, false),
         "udp6" => (Proto::Udp, true),
         "tcp6" | "tcp6-client" => (Proto::Tcp, true),
         other => return d.unsupported_value(other),
-    })
+    };
+    Ok(Transport { proto, only_ipv6 })
 }
 
 fn direction(d: &Directive, at: usize) -> Result<u8, Refusal> {
@@ -721,6 +782,8 @@ mod tests {
         }
         // Não atendida, mas opcional.
         assert_eq!(import("setenv opt compress lz4").ignored_options, ["compress"]);
+        let weak = import("data-ciphers AES-256-GCM\nsetenv opt data-ciphers BF-CBC");
+        assert_eq!((weak.profile.openvpn.unwrap().data_ciphers, weak.ignored_options), (vec!["AES-256-GCM".to_string()], vec!["data-ciphers".to_string()]));
         // A conhecida vale como sempre.
         let known = import("setenv opt tun-mtu 1300\nsetenv opt block-outside-dns\nsetenv opt up x");
         assert_eq!((known.ignored_options, known.skipped_scripts), (vec!["block-outside-dns".to_string()], vec!["up".to_string()]));
@@ -763,6 +826,78 @@ mod tests {
         // A direção é só do `tls-auth`.
         assert!(kind(&format!("key-direction 1\n<tls-crypt>\n{key}</tls-crypt>")) == (expected(ControlKeyKind::TlsCrypt, None), raw));
         assert!(kind(&format!("<tls-crypt-v2>\n{v2}</tls-crypt-v2>")) == (expected(ControlKeyKind::TlsCryptV2, None), vec![7; 600]));
+    }
+
+    fn static_key(line: &str) -> String {
+        format!("-----BEGIN OpenVPN Static key V1-----\n{}-----END OpenVPN Static key V1-----\n", format!("{line}\n").repeat(16))
+    }
+
+    /// O Profile guarda uma chave só, e o gateway que usasse outra nunca responderia.
+    #[test]
+    fn gateways_with_different_control_channel_keys_are_refused() {
+        let (one, other) = (static_key(&"0f".repeat(16)), static_key(&"1e".repeat(16)));
+        let connection = |host: &str, rest: &str| format!("<connection>\nremote {host}\n{rest}</connection>\n");
+        let gateways = |text: String| parse(&format!("client\nauth-user-pass\n{text}<ca>\n{CA}</ca>"), None);
+        let auth = format!("key-direction 1\n<tls-auth>\n{one}</tls-auth>\n");
+        for different in [
+            connection("a.example.com", &auth) + &connection("b.example.com", &format!("<tls-crypt>\n{other}</tls-crypt>\n")),
+            connection("a.example.com", &auth) + &connection("b.example.com", &auth.replace(&one, &other)),
+            connection("a.example.com", &auth) + &connection("b.example.com", &auth.replace("direction 1", "direction 0")),
+            connection("a.example.com", &auth) + &connection("b.example.com", ""),
+        ] {
+            let refused = gateways(different.clone()).err();
+            assert!(matches!(&refused, Some(Refusal::Invalid(why)) if why.contains("different control channel keys")), "{refused:?}: {different}");
+        }
+        let twice = refusal(&format!("<tls-auth>\n{one}</tls-auth>\n<tls-crypt>\n{one}</tls-crypt>"));
+        assert!(matches!(&twice, Refusal::Invalid(why) if why.contains("second control channel key")), "{twice:?}");
+
+        // A mesma chave em cada um, ou a geral para quem não tem a sua.
+        for same in [
+            connection("a.example.com", &auth) + &connection("b.example.com", &auth),
+            auth.clone() + &connection("a.example.com", "") + &connection("b.example.com", &auth),
+        ] {
+            let import = gateways(same).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(import.profile.openvpn.unwrap().control_key, Some(ControlKey { kind: ControlKeyKind::TlsAuth, direction: Some(1) }));
+            assert!(import.secrets == [(Item::ControlKey, vec![0x0f; 256])]);
+        }
+    }
+
+    #[test]
+    fn an_inline_option_without_its_block_is_refused() {
+        for (option, name) in [("tls-auth [inline] 1", "tls-auth"), ("tls-crypt [inline]", "tls-crypt"), ("cert [inline]", "cert"), ("key [inline]", "key")] {
+            let why = format!("Line 4 has “{name} [inline]”, but the file has no <{name}> block.");
+            assert_eq!(refusal(option), Refusal::Invalid(why));
+        }
+    }
+
+    #[test]
+    fn the_name_of_an_authority_is_read_in_the_old_encoding_too_or_the_file_is_refused() {
+        let der = pem(CA).unwrap().remove(0).contents;
+        // O nome comum: o tipo do texto, o tamanho e o texto.
+        let with_name = |tag: u8, name: &[u8]| {
+            let old = [&[0x0c, 14][..], b"Example VPN CA"].concat();
+            let new = [&[tag, 14][..], name].concat();
+            let mut der = der.clone();
+            let at: Vec<usize> = (0..der.len() - old.len()).filter(|i| der[*i..].starts_with(&old)).collect();
+            assert!(!at.is_empty());
+            at.iter().for_each(|i| der[*i..i + old.len()].copy_from_slice(&new));
+            let ca = format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", BASE64.encode(&der));
+            parse(&file("").replace(CA, &ca), None).map(|import| authorities(&import.profile.openvpn.unwrap()).remove(0).name)
+        };
+        // T61String, com o acento em Latin-1.
+        assert_eq!(with_name(0x14, b"Autoridade S\xe3o").as_deref(), Ok("Autoridade São"));
+        let broken = with_name(0x0c, b"Example VPN \xff\xff").err();
+        assert_eq!(broken, Some(Refusal::Invalid("Its certificate authority name is empty.".into())));
+    }
+
+    #[test]
+    fn a_text_is_an_ovpn_file_only_with_an_option_in_its_form() {
+        for yes in ["client # office", "--tls-client", "dev tun0", "dev tap", "remote vpn.example.com 443 tcp", "  <ca>", "<connection>"] {
+            assert!(recognize(&format!("# notes\n{yes}\n")), "{yes}");
+        }
+        for no in ["client notes\nhello world", "config vpn\nclient x", "remote work policy", "dev team", "<html>", "it's a client"] {
+            assert!(!recognize(no), "{no}");
+        }
     }
 
     #[test]

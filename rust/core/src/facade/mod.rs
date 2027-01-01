@@ -27,9 +27,8 @@ use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices, STILL_UP_NOTICE};
 use crate::paths::write_atomic;
 use crate::plain_text::plain;
-use crate::profile_store::{DeleteProfileError, ProfileStore};
+use crate::profile_store::{secrets_gone, DeleteProfileError, ProfileStore};
 use crate::settings_store::SettingsStore;
-use crate::wording::the_vault;
 use crate::{cli, helper_client, keychain, preconnect, profile_file};
 use editor::{Editor, Phase};
 pub use editor::*;
@@ -1044,8 +1043,8 @@ impl State {
         self.helper.check_session(id, editor.profile_id.clone());
     }
 
-    /// A senha sai primeiro: recusada, nada foi apagado. O Profile sai depois, e só se o arquivo aceita
-    /// escrita, para ele não ficar sem a senha.
+    /// A senha e as chaves saem primeiro: recusada a senha, nada foi apagado. O Profile sai depois, e só se o arquivo aceita
+    /// escrita, para ele não ficar sem elas.
     fn on_session_checked(&mut self, id: u64, held: bool) {
         let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting { .. })) else { return };
         let checked = if held || self.session.uses(&editor.profile_id) {
@@ -1061,7 +1060,7 @@ impl State {
 
     fn on_password_deleted(&mut self, id: u64, result: Result<(), String>) {
         let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting { .. })) else { return };
-        let gone = concat!("Its saved password was already removed from ", the_vault!(), ".");
+        let gone = secrets_gone(editor.engine());
         let profile_id = editor.profile_id.clone();
         let removed = result.and_then(|()| {
             if self.session.uses(&profile_id) {

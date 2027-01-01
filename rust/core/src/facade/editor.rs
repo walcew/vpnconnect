@@ -444,6 +444,10 @@ impl Editor {
     }
 
     /// A exclusão deste Profile foi confirmada e está em curso: ele já não conecta.
+    pub fn engine(&self) -> Engine {
+        self.base.engine
+    }
+
     pub fn deletes(&self, profile_id: &str) -> bool {
         matches!(self.phase, Phase::Deleting { .. }) && self.profile_id == profile_id
     }
@@ -540,7 +544,11 @@ impl Editor {
         let delete_confirmation = matches!(self.phase, Phase::Confirming { .. }).then(|| Confirmation {
             // O nome gravado agora, que a CLI pode ter mudado.
             title: format!("Delete “{}”?", shortened(profile.map_or(&self.base.name, |p| &p.name))),
-            message: concat!("Its saved password is removed from ", the_vault!(), " too. You can’t undo this.").into(),
+            message: match self.base.engine {
+                Engine::Openvpn => concat!("Its saved password and keys are removed from ", the_vault!(), " too. You can’t undo this."),
+                Engine::Fortinet | Engine::Checkpoint => concat!("Its saved password is removed from ", the_vault!(), " too. You can’t undo this."),
+            }
+            .into(),
             cancel: "Cancel".into(),
             confirm: "Delete".into(),
         });

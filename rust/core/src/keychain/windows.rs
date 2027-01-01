@@ -69,3 +69,20 @@ pub fn delete(account: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// O maior segredo que a importação aceita, em bytes que não são texto.
+    #[test]
+    fn an_item_holds_a_binary_key_up_to_the_limit() {
+        let account = format!("test-{}-key", uuid::Uuid::new_v4());
+        let key: Vec<u8> = (0..=255).cycle().take(MAX_BYTES).collect();
+        set(&account, &key).unwrap();
+        let saved = get(&account);
+        delete(&account).unwrap();
+        assert_eq!(saved, Ok(Some(key)));
+        assert_eq!(get(&account), Ok(None));
+    }
+}

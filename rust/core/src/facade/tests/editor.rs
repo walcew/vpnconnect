@@ -1331,6 +1331,8 @@ fn deleting_an_openvpn_profile_takes_its_password_and_both_keys() {
     let shell = Shell::open_in(with_openvpn_keys());
     shell.next();
     let editor = asking_to_delete(&shell, "alpha");
+    let warning = sheet(shell.shown.borrow().as_ref().unwrap()).delete_confirmation.clone().unwrap().message;
+    assert!(warning.starts_with("Its saved password and keys are removed from "), "{warning}");
     shell.facade.delete_profile(editor.id);
     shell.until("the sheet to close", |s| s.editor.is_none());
     assert_eq!((saved_names(&shell), vault(&shell)), (vec!["mike".to_string()], vec!["vpn-mike".to_string()]));
@@ -1368,7 +1370,7 @@ fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save
 
         shell.press("Connect");
         let s = shell.until("the reason", |s| header(s).tone == Tone::Failed);
-        assert!(format!("{:?}", s.panel).contains("OpenVPN Profiles cannot connect yet"), "{:?}", s.panel);
+        assert!(header(&s).subtitle.contains("OpenVPN Profiles cannot connect yet"), "{:?}", header(&s));
         assert!(!helper.commands().contains(&"connect".to_string()));
 
         let editor = shell.edit("alpha");

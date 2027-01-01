@@ -82,18 +82,15 @@ const OPENVPN: &str = "An OpenVPN Profile has no Profile file: its original .ovp
 /// O que vai no arquivo, ou por que quem o recebesse não o importaria. O host é digitado livre: num
 /// `https://pessoa@gateway`, o usuário iria junto.
 pub fn content(p: &VpnProfile) -> Result<Value, String> {
-    if p.engine == Engine::Openvpn {
-        return Err(OPENVPN.into());
-    }
     let profile = Shared {
         name: p.name.clone(),
         engine: p.engine,
         host: p.host.clone(),
         port: p.port,
-        auth: match p.auth_type {
-            AuthType::Password => Auth::Password,
-            AuthType::Saml => Auth::Saml,
-            AuthType::Certificate => return Err(OPENVPN.into()),
+        auth: match (p.engine, &p.auth_type) {
+            (Engine::Openvpn, _) | (_, AuthType::Certificate) => return Err(OPENVPN.into()),
+            (_, AuthType::Password) => Auth::Password,
+            (_, AuthType::Saml) => Auth::Saml,
         },
         otp_required: p.otp_required,
         realm: p.realm.clone(),

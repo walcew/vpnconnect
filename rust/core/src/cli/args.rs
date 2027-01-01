@@ -278,8 +278,9 @@ pub enum ProfileCmd {
         the user name in the file, and then a password in it for someone else is left out; it is refused when the file \
         signs in with a certificate only. --trust-certs is refused: only the certificate authority of the file is \
         trusted. A certificate or key the file points to is read only from the same folder, by its name alone; the \
-        file named in auth-user-pass is never read. \"ignored_options\" lists the options with no effect here, and \
-        \"skipped_scripts\" the scripts the file asks for: VPN Connect never runs them. An option that is not \
+        file named in auth-user-pass is never read. \"ignored_options\" lists the options with no effect here, \
+        and the ones that are not supported but that the file itself marks as optional (`setenv opt`, \
+        `ignore-unknown-option`). \"skipped_scripts\" lists the scripts the file asks for: VPN Connect never runs them. An option that is not \
         supported refuses the whole file with UNSUPPORTED_OPTION, and the error has \"option\" and \"line\".\n\n\
         OpenVPN Connect is another app, not this one. It keeps its files in ", openvpn_connect_profiles!(), ", with \
         numbers for names: pass --name when you import one."))]
@@ -300,7 +301,8 @@ pub enum ProfileCmd {
     #[command(long_about = concat!("Delete a Profile, its saved password and, in an OpenVPN one, its keys; asks nothing. Refused with SESSION_ACTIVE \
         while that Profile has the session, connected, signing in or reconnecting: run `vpnconnect disconnect` first. Other \
         Profiles can be deleted during a session. If the Helper does not answer or refuses this user, no session \
-        is known and the Profile is deleted. If ", the_vault!(), " refuses to delete the password, the Profile stays."))]
+        is known and the Profile is deleted. If ", the_vault!(), " refuses to delete the password, the Profile stays. The \
+        same goes for a key, and the error says what was already removed."))]
     Rm {
         /// Profile id or exact name
         profile: String,

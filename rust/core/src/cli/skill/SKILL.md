@@ -25,7 +25,7 @@ This skill ships inside the binary. `vpnconnect skill install` installs or refre
 ## On this PC
 
 - Profiles and settings are per Windows user, in `%APPDATA%\VPN Connect` (`profiles.json`, `settings.json`). Change them with the CLI, not by hand.
-- Saved passwords are in Windows Credential Manager, one item per Profile, `VPN Connect/vpn-<profile id>`.
+- Saved passwords are in Windows Credential Manager, one item per Profile, `VPN Connect/vpn-<profile id>`. An OpenVPN Profile keeps its keys there too, in `vpn-<profile id>-key` and `vpn-<profile id>-control-key`.
 - The Helper is the Windows service `VPNConnectHelper`. Its state and log are in `%ProgramData%\VPN Connect`, readable by administrators only; `vpnconnect watch` shows the session log without elevation.
 - Installing, updating and removing the Helper need administrator permission (see Helper).
 
@@ -237,9 +237,9 @@ vpnconnect profile import <file.ovpn> --name <name> --username <user> --json
 - The password goes in through stdin only, never as an argument: `$env:PW | vpnconnect profile set-password <profile> --password-stdin`. Read `$env:PW` from the human or a secret store into the pipe, not into a file. Windows PowerShell pipes ASCII to programs: run `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first, or accented characters of the password are silently saved as `?`. `profile show` reports `has_password`; no command prints the password.
 <!-- end -->
 <!-- macos -->
-- `profile rm` asks nothing and deletes the saved password and the keys of an OpenVPN Profile too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If the Keychain refuses to delete the password, it fails with `CLI_ERROR` and the Profile stays: report the message.
+- `profile rm` asks nothing and deletes the saved password and the keys of an OpenVPN Profile too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If the Keychain refuses to delete the password or a key, it fails with `CLI_ERROR`, the Profile stays, and the message says what was already removed: report it.
 <!-- windows -->
-- `profile rm` asks nothing and deletes the saved password and the keys of an OpenVPN Profile too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If Windows Credential Manager refuses to delete the password, it fails with `CLI_ERROR` and the Profile stays: report the message.
+- `profile rm` asks nothing and deletes the saved password and the keys of an OpenVPN Profile too. Run it only when the human asks, naming the Profile. It is refused with `SESSION_ACTIVE` while that Profile has the session, connected, signing in or reconnecting: tell the human, and run `vpnconnect disconnect` first only if they ask. If Windows Credential Manager refuses to delete the password or a key, it fails with `CLI_ERROR`, the Profile stays, and the message says what was already removed: report it.
 <!-- end -->
 - `profile export` prints a Profile as a file to send to someone else: redirect it to `<name>.vpnconnect`. It has the gateway, the authentication, the realm, the DNS domains, the networks and the trusted certificates. The user name, the password and auto-trust are never in it, so say what the other person still has to fill in.
 - `profile import <file>` (`-` reads stdin) creates a new Profile from such a file and never changes one that exists: a name in use is `PROFILE_NAME_TAKEN`, and `--name` gives another. Then set what is personal with `--username` (or `profile edit --username`) and `profile set-password`. The file decides which gateway gets the human's password: import one only when they ask, and show them the `host` it printed before you save a password or connect.
@@ -257,7 +257,7 @@ It keeps the files it imported in `~/Library/Application Support/OpenVPN Connect
 It keeps the files it imported in `%APPDATA%\OpenVPN Connect\profiles`, with numbers for names: pass `--name`, with a name the human gives you. Read that folder only when the human asks you to bring a Profile from there.
 <!-- end -->
 
-- Tell the human what came in: `remotes` (the gateways, tried in order), `ca` (the certificate authority, the only one that is trusted), `client_cert`, `ignored_options` (no effect here) and `skipped_scripts`. VPN Connect never runs a script, so something the VPN depends on may be missing.
+- Tell the human what came in: `remotes` (the gateways, tried in order), `ca` (the certificate authority, the only one that is trusted), `client_cert`, `ignored_options` (no effect here, or not supported but marked as optional by the file itself, with `setenv opt` or `ignore-unknown-option`) and `skipped_scripts`. VPN Connect never runs a script, so something the VPN depends on may be missing.
 - With `auth` `password`, the Profile needs a user name (`--username`) and a password, by `profile set-password`, unless the file brought them (`has_password`). With `auth` `certificate` it needs neither, and `--username` is refused with `INVALID_ARGUMENT`. So is `--trust-certs` with any `.ovpn` file.
 - `UNSUPPORTED_OPTION` carries `option` and `line`. Report both: the human asks the administrator for another file. Do not edit the file to get past it, because the option may be what the connection needs.
 - The file holds private keys, and may hold a password: never print it or copy it elsewhere. A certificate or key that it points to is read only from the same folder; from stdin, everything has to be inside the file.

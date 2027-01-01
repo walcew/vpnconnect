@@ -138,11 +138,20 @@ fn an_ovpn_file_comes_through_stdin_with_a_name_and_as_windows_rewrites_it() {
 fn a_file_of_neither_format_is_an_invalid_profile_file() {
     let home = Home::new();
     let huge = format!("{}{}", office(), "#\n".repeat(200 * 1024));
-    for content in ["", "hello", "config vpn ssl settings", &huge] {
-        let out = home.import(content, &[]);
+    let latin1 = [b"# Configura\xe7\xe3o\n", office().as_bytes()].concat();
+    let (neither, unreadable) = ("not a VPN Connect Profile file or an .ovpn file", "larger than 256 KB, or its text is not in UTF-8 or UTF-16");
+    for (content, why) in [
+        (&b""[..], neither),
+        (b"hello", neither),
+        (b"config vpn ssl settings", neither),
+        (b"client list for the meeting\nhello", neither),
+        (huge.as_bytes(), unreadable),
+        (&latin1, unreadable),
+    ] {
+        let file = home.file("head-office.ovpn", content);
+        let out = home.run(&["profile", "import", &file, "--json"]);
         assert_refused(&out, 1, "INVALID_PROFILE_FILE");
-        let message = json_err(&out)["error"]["message"].as_str().unwrap().to_string();
-        assert!(message.contains("not a VPN Connect Profile file or an .ovpn file"), "{message}");
+        assert!(refusal_of(&out).contains(why), "{}", refusal_of(&out));
     }
     assert!(!home.0.join("profiles.json").exists());
 }
@@ -345,6 +354,26 @@ fn no_output_and_no_file_but_the_vault_has_a_key_or_a_password() {
     }
 }
 
+/// A chave colada na linha da diretiva, no lugar do nome do arquivo.
+#[test]
+fn a_key_in_the_place_of_a_file_name_is_not_repeated() {
+    let home = Home::new();
+    let hex = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    // Uma Ed25519 e uma P-256, em base64, e uma linha da chave estática.
+    let (ed25519, p256) = (BASE64.encode(&key(48)), BASE64.encode(&key(67)));
+    for option in ["key", "tls-auth", "tls-crypt", "tls-crypt-v2", "ca"] {
+        for secret in [&ed25519, &p256, hex, &format!("{}/{}", &ed25519[..20], &ed25519[20..])] {
+            let content = simple(&format!("{option} {secret}"));
+            let file = home.file("lab.ovpn", &content);
+            for out in [home.run(&["profile", "import", &file, "--json"]), home.run_with_stdin(&["profile", "import", "-", "--name", "Lab", "--json"], &content)] {
+                assert_refused(&out, 1, "INVALID_PROFILE_FILE");
+                let why = refusal_of(&out);
+                assert!(why.contains(&format!("Line 5 points “{option}” to")) && why.contains("“…”") && !why.contains(&secret[..12]), "{why}");
+            }
+        }
+    }
+}
+
 #[test]
 fn flags_that_do_not_fit_the_file_are_refused_and_nothing_is_saved() {
     let home = Home::new();
@@ -416,6 +445,43 @@ fn profile_rm_takes_the_password_and_both_keys_of_that_profile_only() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let two = home.stored_profiles()[0]["id"].as_str().unwrap().to_string();
     assert_eq!(home.vault(), [format!("vpn-{two}"), format!("vpn-{two}-control-key"), format!("vpn-{two}-key")]);
+}
+
+/// Um diretório no lugar do item impede que ele seja apagado.
+#[test]
+fn profile_rm_says_what_is_already_gone_when_the_vault_refuses_a_key() {
+    for (item, gone) in [("key", "Its saved password was already removed from "), ("control-key", "Its saved password and private key were already removed from ")] {
+        let home = Home::new();
+        let id = json_out(&home.import(&with_password(), &[]))["id"].as_str().unwrap().to_string();
+        let stuck = home.0.join(format!("keychain/vpn-{id}-{item}"));
+        std::fs::remove_file(&stuck).unwrap();
+        std::fs::create_dir(&stuck).unwrap();
+
+        let out = home.run(&["profile", "rm", "head-office", "--json"]);
+
+        assert_refused(&out, 255, "CLI_ERROR");
+        let why = refusal_of(&out);
+        assert!(why.starts_with("Failed to delete ") && why.contains(gone) && why.ends_with("Delete the Profile again."), "{why}");
+        assert_eq!(home.stored_profiles()[0]["id"], id.as_str());
+        // Sem o impedimento, a segunda vez termina.
+        std::fs::remove_dir(&stuck).unwrap();
+        assert_eq!(home.run(&["profile", "rm", "head-office"]).status.code(), Some(0));
+        assert_eq!(home.vault(), [""; 0]);
+    }
+}
+
+#[test]
+fn profile_rm_says_the_keys_are_gone_when_the_session_starts_meanwhile() {
+    let home = Home::new();
+    let id = json_out(&home.import(&with_password(), &[]))["id"].as_str().unwrap().to_string();
+    let session = json!({"state": "connected", "profile_id": id});
+    let _helper = FakeHelper::start(&home.socket(), json!({"state": "disconnected"}), move |_| vec![current_state(), change_to(session.clone())]);
+
+    let out = home.run(&["profile", "rm", "head-office", "--json"]);
+
+    assert_refused(&out, 255, "CLI_ERROR");
+    let why = refusal_of(&out);
+    assert!(why.contains("Its saved password and keys were already removed from ") && why.ends_with("import its .ovpn file again."), "{why}");
 }
 
 #[test]

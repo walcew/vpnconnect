@@ -16,7 +16,7 @@ use crate::helper_client::{self, Cause, Credentials, Incoming, Question, Session
 use crate::keychain::Item;
 use crate::models::{ConnectionState, VpnProfile};
 use crate::preconnect;
-use crate::profile_store::{has_session, DeleteProfileError};
+use crate::profile_store::{delete_secrets, has_session, DeleteProfileError};
 use crate::settings_store::SettingsStore;
 
 /// Entrega os estados do Helper à fachada, reabrindo o canal sempre que ele cai, e avisa se ele sumiu. Um
@@ -205,7 +205,7 @@ impl Requests {
                             Err(DeleteProfileError::SessionActive.into())
                         } else {
                             let _ = done.send(Action::DeletionStarted(id));
-                            Item::ALL.into_iter().try_for_each(|item| (keychain.delete)(&profile_id, item))
+                            delete_secrets(&profile_id, &keychain.delete)
                         };
                         Action::PasswordDeleted { id, result }
                     }

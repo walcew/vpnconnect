@@ -38,11 +38,10 @@ pub const OPENVPN_NOT_YET: &str = "OpenVPN Profiles cannot connect yet: this ver
 /// As credenciais do `connect`: o usuário e a senha, ou nenhuma no SAML. `get_password` é o
 /// `keychain::get_password` fora dos testes.
 pub fn resolve_credentials(profile: &VpnProfile, get_password: impl Fn(&str) -> Result<Option<String>, String>) -> Result<Credentials, String> {
-    match profile.auth_type {
-        _ if profile.engine == Engine::Openvpn => Err(OPENVPN_NOT_YET.into()),
-        AuthType::Certificate => Err(OPENVPN_NOT_YET.into()),
-        AuthType::Password => resolve_password_creds(profile, get_password).map(|(username, password)| Credentials::Password { username, password }),
-        AuthType::Saml => Ok(Credentials::Saml),
+    match (profile.engine, &profile.auth_type) {
+        (Engine::Openvpn, _) | (_, AuthType::Certificate) => Err(OPENVPN_NOT_YET.into()),
+        (_, AuthType::Password) => resolve_password_creds(profile, get_password).map(|(username, password)| Credentials::Password { username, password }),
+        (_, AuthType::Saml) => Ok(Credentials::Saml),
     }
 }
 
