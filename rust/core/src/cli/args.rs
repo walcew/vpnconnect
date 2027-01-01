@@ -140,11 +140,12 @@ pub enum Cmd {
         An OpenVPN Profile (engine openvpn) comes only from an .ovpn file, with `import`. It also has \"remotes\" (the \
         gateways in order, each with host, port and proto), \"ca\" (the certificate authorities, each with name and \
         expires_at) and \"client_cert\" (whether it has a client certificate). Its auth is password, or certificate for a \
-        file that asks for no user name. No key is ever printed.\n\n\
+        file that asks for no user name. No key is ever printed. Only its name, user name, password, DNS domains and networks \
+        can change: the rest is refused with INVALID_ARGUMENT.\n\n\
         \"routes\" are the networks that go through the VPN (--route). Empty, the gateway decides, and it may send \
         everything through the VPN (full tunnel). Set, only those networks use the tunnel, whatever the gateway sends.\n\n\
         Profile names are unique. Refusals (exit 1): PROFILE_NAME_TAKEN, INVALID_PROFILE_FILE, UNSUPPORTED_OPTION, \
-        INVALID_DNS_DOMAIN, INVALID_ROUTE, INVALID_CERT_DIGEST. Bad usage (exit 255): INVALID_ARGUMENT.")]
+        EXPORT_UNSUPPORTED, INVALID_DNS_DOMAIN, INVALID_ROUTE, INVALID_CERT_DIGEST. Bad usage (exit 255): INVALID_ARGUMENT.")]
     Profile(ProfileCmd),
     /// Show or change the app settings
     #[command(subcommand, long_about = "Show or change the app settings, stored in the same file the app uses. \
@@ -222,7 +223,9 @@ pub enum ProfileCmd {
         and the gateway may ask for an OTP during the login (`vpnconnect otp`). --otp-required is refused \
         with INVALID_ARGUMENT, and so is `profile set-password` on a SAML one. --realm holds the login \
         option id; leave it out: only a gateway with several options of the Profile's method needs it, \
-        and then `connect` lists them. The engine is fixed after creation.")]
+        and then `connect` lists them. The engine is fixed after creation.\n\n\
+        --engine openvpn is refused with INVALID_ARGUMENT: an OpenVPN Profile comes only from an .ovpn file, with \
+        `profile import`.")]
     Add {
         /// Profile name, unique among Profiles
         #[arg(long)]
@@ -230,7 +233,7 @@ pub enum ProfileCmd {
         /// Gateway host name or address
         #[arg(long)]
         host: String,
-        /// VPN engine, fixed after creation: fortinet (default) or checkpoint
+        /// VPN engine, fixed after creation: fortinet (default) or checkpoint; for OpenVPN, use `profile import`
         #[arg(long, value_parser = engine, default_value = "fortinet")]
         engine: Engine,
         #[command(flatten)]
@@ -242,7 +245,12 @@ pub enum ProfileCmd {
         --clear-dns-domains empties it. --route replaces the whole list of networks; --clear-routes \
         empties it. An empty --username or --realm clears it. The engine cannot \
         be changed. On a Check Point Profile, --otp-required is refused with INVALID_ARGUMENT; --realm is \
-        the login option.")]
+        the login option.\n\n\
+        On an OpenVPN Profile, only --name, --username and the DNS domain and route flags apply. The gateway and the \
+        sign-in come from its .ovpn file, and only the certificate authority in it is trusted, so --host, --port, --auth, \
+        --realm, --otp-required, --no-otp-required, --auto-trust and --no-auto-trust are refused with INVALID_ARGUMENT, and so \
+        is --username when it signs in with its client certificate only. If you get a new file, import it as a new \
+        Profile.")]
     Edit {
         /// Profile id or exact name
         profile: String,
@@ -260,7 +268,8 @@ pub enum ProfileCmd {
         `vpnconnect profile export Corp > Corp.vpnconnect`. It carries the name, engine, gateway, port, \
         authentication, OTP flag, realm, DNS domains, networks and trusted certificates. The user name, the password \
         and auto-trust never go in it: each person has their own. A Profile with a value no import would take, such as \
-        an invalid host, is refused with INVALID_PROFILE_FILE. The output is JSON either way; --json puts it on one line.")]
+        an invalid host, is refused with INVALID_PROFILE_FILE. The output is JSON either way; --json puts it on one line.\n\n\
+        An OpenVPN Profile is refused with EXPORT_UNSUPPORTED: send its original .ovpn file to the other person.")]
     Export {
         /// Profile id or exact name
         profile: String,
@@ -281,7 +290,8 @@ pub enum ProfileCmd {
         trusted. A certificate or key the file points to is read only from the same folder, by its name alone; the \
         file named in auth-user-pass is never read. \"ignored_options\" lists the options with no effect here, \
         and the ones that are not supported but that the file itself marks as optional (`setenv opt`, \
-        `ignore-unknown-option`). \"skipped_scripts\" lists the scripts the file asks for: VPN Connect never runs them. An option that is not \
+        `ignore-unknown-option`). A `route` there is a network that the file sends through another gateway, outside the \
+        VPN: that route is not applied. \"skipped_scripts\" lists the scripts the file asks for: VPN Connect never runs them. An option that is not \
         supported refuses the whole file with UNSUPPORTED_OPTION, and the error has \"option\" and \"line\". The option is \
         only an ellipsis when it is a word right after auth-user-pass, which may be the password.\n\n\
         OpenVPN Connect is another app, not this one. It keeps its files in ", openvpn_connect_profiles!(), ", with \
@@ -313,7 +323,8 @@ pub enum ProfileCmd {
     #[command(long_about = concat!("Save the Profile's password in ", the_vault!(), ". It is read from stdin only (there is no \
         password argument, so it never reaches `ps` or the shell history): one trailing newline is \
         dropped and an empty password is refused. Never prompts: with a terminal on stdin it fails \
-        instead of waiting.\n\n", password_example!()))]
+        instead of waiting. Refused with INVALID_ARGUMENT on a Profile that has no password: a Check Point SAML one, or an \
+        OpenVPN one that signs in with its client certificate only.\n\n", password_example!()))]
     SetPassword {
         /// Profile id or exact name
         profile: String,
@@ -330,7 +341,8 @@ pub enum ProfileCmd {
     #[command(long_about = "Add a certificate digest to the Profile's trusted certificates, as the app's \
         \"Trust & Reconnect\" does. The digest is 64 hex characters (sha256 of the certificate); \
         upper case, `:` separators and line breaks are accepted and normalized. Adding a digest already trusted \
-        succeeds. Only a human decides whether to trust a certificate.")]
+        succeeds. Only a human decides whether to trust a certificate. Refused with INVALID_ARGUMENT on an OpenVPN Profile, \
+        which trusts only the certificate authority of its .ovpn file.")]
     Trust {
         /// Profile id or exact name
         profile: String,
@@ -340,7 +352,8 @@ pub enum ProfileCmd {
     /// Stop trusting a certificate (sha256 digest) for a Profile
     #[command(long_about = "Remove a certificate digest from the Profile's trusted certificates. The digest is \
         64 hex characters (sha256 of the certificate); upper case, `:` separators and line breaks are accepted \
-        and normalized. Removing a digest that is not trusted succeeds.")]
+        and normalized. Removing a digest that is not trusted succeeds. Refused with INVALID_ARGUMENT on an OpenVPN \
+        Profile, which trusts only the certificate authority of its .ovpn file.")]
     Untrust {
         /// Profile id or exact name
         profile: String,

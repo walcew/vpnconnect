@@ -548,8 +548,23 @@ fn the_help_of_the_import_explains_the_ovpn_file() {
     for phrase in ["UNSUPPORTED_OPTION", "\"option\"", "\"line\"", "ignored_options", "skipped_scripts", "--username", "--name", "OpenVPN Connect is another app", folder] {
         assert!(help.contains(phrase), "{phrase:?} is not in {help}");
     }
+    for (command, phrases) in [
+        ("import", &["`route` there is a network", "another gateway"][..]),
+        ("add", &["openvpn", "`profile import`"]),
+        ("edit", &["OpenVPN Profile", "--auto-trust", "--username"]),
+        ("export", &["EXPORT_UNSUPPORTED", "original .ovpn"]),
+        ("set-password", &["INVALID_ARGUMENT", "client certificate only"]),
+        ("trust", &["OpenVPN Profile", "INVALID_ARGUMENT"]),
+        ("untrust", &["OpenVPN Profile", "INVALID_ARGUMENT"]),
+    ] {
+        // As linhas quebram na largura do terminal.
+        let help = text(&home.run(&["profile", command, "--help"]).stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in phrases {
+            assert!(help.contains(phrase), "{phrase:?} is not in {command}: {help}");
+        }
+    }
     let skill = text(&home.run(&["skill"]).stdout);
-    for phrase in ["`UNSUPPORTED_OPTION`", "OpenVPN Connect is another app", "`openvpn`", "`--name`", folder] {
+    for phrase in ["`UNSUPPORTED_OPTION`", "`EXPORT_UNSUPPORTED`", "`route` in `ignored_options`", "OpenVPN Connect is another app", "`openvpn`", "`--name`", folder] {
         assert!(skill.contains(phrase), "{phrase:?} is not in the skill");
     }
 }
