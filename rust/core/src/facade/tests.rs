@@ -326,9 +326,9 @@ fn face(s: &Snapshot) -> (&str, Tone, Vec<&str>) {
     (h.title.as_str(), h.tone, h.buttons.iter().filter(|b| b.enabled).map(|b| b.label.as_str()).collect())
 }
 
-/// Grava a lista como a CLI o faria, por fora da fachada.
+/// Grava a lista como a CLI o faria, por fora da fachada: de uma vez, porque ela pode estar lendo o arquivo agora.
 fn write(dir: &Path, profiles: &[VpnProfile]) {
-    std::fs::write(dir.join("profiles.json"), serde_json::to_string(profiles).unwrap()).unwrap();
+    write_atomic(&dir.join("profiles.json"), &serde_json::to_string(profiles).unwrap()).unwrap();
 }
 
 /// Um Profile com o id igual ao nome.

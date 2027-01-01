@@ -15,7 +15,7 @@ use crate::session::Session;
 use crate::testing::fake_checkpoint::*;
 use crate::testing::fake_gateway::{FakeGateway, GatewayOptions, PASSWORD, PROFILE_ID};
 use crate::testing::fake_os::{FakeOs, OsCall};
-use crate::testing::{allow_all, client, disconnect, quick_reconnect, start_session, Client, SAML_PORTS};
+use crate::testing::{allow_all, assert_counts_from_the_login, client, disconnect, quick_reconnect, start_session, Client, SAML_PORTS};
 
 /// Sessão com o listener de login na porta do gateway falso; `bandwidth` encurta o intervalo da banda.
 async fn start(gw: &FakeCheckpoint, bandwidth: Option<Duration>) -> (PathBuf, Arc<FakeOs>) {
@@ -98,11 +98,7 @@ async fn idp_login_connects_and_applies_the_gateway_network_without_leaking_secr
     assert_eq!(state["ip"], ASSIGNED_IP.to_string());
     assert_eq!(state["dns_servers"], json!(DNS.map(|d| d.to_string())));
     assert_eq!(state["dns_suffixes"], json!(DNS_SUFFIXES));
-    let since = chrono::DateTime::parse_from_rfc3339(state["since"].as_str().unwrap()).unwrap();
-    let expires = chrono::DateTime::parse_from_rfc3339(state["expires_at"].as_str().unwrap()).unwrap();
-    // O prazo conta do início do login, um pouco antes do `since`; os dois truncados em segundos.
-    let ttl = (expires - since).num_seconds();
-    assert!(ttl == AUTH_TIMEOUT as i64 || ttl == AUTH_TIMEOUT as i64 - 1, "{}", ttl);
+    assert_counts_from_the_login(&state, AUTH_TIMEOUT, 0);
 
     // O protocolo não dá par: o próprio IP do túnel; sem MTU anunciado, 1350.
     let mut calls = vec![OsCall::AddGatewayRoute(IpAddr::V4(Ipv4Addr::LOCALHOST)), OsCall::Up { ip: ASSIGNED_IP, peer: ASSIGNED_IP, mtu: 1350 }];
@@ -1088,10 +1084,7 @@ async fn auth_timeout_counts_from_the_start_of_the_login() {
     assert!(browser(gw.login_port, &format!("GET /{}", IDP_CODE)).await.starts_with("HTTP/1.1 200 OK"));
     let state = next_state(&mut c).await;
     assert_eq!(state["state"], "connected", "{}", state);
-    let since = chrono::DateTime::parse_from_rfc3339(state["since"].as_str().unwrap()).unwrap();
-    let expires = chrono::DateTime::parse_from_rfc3339(state["expires_at"].as_str().unwrap()).unwrap();
-    let ttl = (expires - since).num_seconds();
-    assert!(ttl == AUTH_TIMEOUT as i64 - 600 || ttl == AUTH_TIMEOUT as i64 - 601, "{}", ttl);
+    assert_counts_from_the_login(&state, AUTH_TIMEOUT, 600);
 }
 
 #[tokio::test]
