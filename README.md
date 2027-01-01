@@ -111,11 +111,11 @@ Not supported: IPsec/IKEv2, certificate login, the Mobile Access portal, posture
 
 If the internal names live outside the DNS suffixes the gateway announces, set the Profile DNS domains (`--dns-domain` on the CLI): that list replaces the gateway's.
 
-The protocol the engines speak is documented in [docs/fortinet-protocol.md](docs/fortinet-protocol.md) and [docs/checkpoint-protocol.md](docs/checkpoint-protocol.md).
+The protocol the engines speak is documented in [docs/fortinet-protocol.md](docs/fortinet-protocol.md), [docs/checkpoint-protocol.md](docs/checkpoint-protocol.md) and [docs/openvpn-protocol.md](docs/openvpn-protocol.md).
 
 ## OpenVPN
 
-OpenVPN is the third engine, and it is still being built: this version imports the `.ovpn` file, but **an OpenVPN Profile cannot connect yet**. `vpnconnect profile import <file.ovpn>` creates the Profile, puts its keys and password in the Keychain or in Credential Manager, and never runs a script from the file. An option that VPN Connect does not support refuses the whole file, with the line it is on.
+OpenVPN is the third engine, and it is still being built: **this version connects over TCP only**, with a certificate, a user name and password, or both. Gateways that need UDP, a control channel key (`tls-auth`, `tls-crypt`), a cipher other than AES-GCM, compression or a code along with the password are not supported yet. `vpnconnect profile import <file.ovpn>` creates the Profile, puts its keys and password in the Keychain or in Credential Manager, and never runs a script from the file. An option that VPN Connect does not support refuses the whole file, with the line it is on.
 
 ## Platforms and Roadmap
 

@@ -1,0 +1,184 @@
+# Protocolo OpenVPN no Engine
+
+O que o Engine OpenVPN do Helper (`rust/helper/src/openvpn/`) implementa hoje: a conexão por TCP, o canal de controle sem proteção própria, o TLS e o login dentro dele, a configuração que o gateway manda e o canal de dados com AES-GCM. Escrito a partir do rascunho público do protocolo ([openvpn-rfc](https://openvpn.github.io/openvpn-rfc/openvpn-wire-protocol.html)) e da documentação do openvpn. Nenhum código do openvpn, do openvpn3 ou de outro cliente foi copiado, traduzido ou linkado, como manda o [ADR 0011](adr/0011-openvpn-engine-and-ovpn-import.md).
+
+Marcas: **rfc** = do rascunho; **doc** = da documentação do openvpn; **inf** = entendimento ou escolha nossa, ainda sem prova contra um gateway real. Nada aqui foi visto num gateway real até agora: a única prova é o gateway falso dos testes (`rust/helper/src/testing/fake_openvpn.rs`), escrito a partir da mesma leitura.
+
+Os números são big-endian. O login e o túnel são a mesma conexão: não há cookie, e fechar a conexão encerra a sessão.
+
+## Antes de conectar
+
+O Profile traz o que a importação entendeu do Arquivo .ovpn, e o `connect` leva no corpo esse bloco (`profile.openvpn`), a senha (`password`) e as duas chaves em base64: `private_key`, a do certificado, e `control_key`, a do canal de controle, que o Helper ainda não lê.
+
+O gateway é o primeiro `remote` do arquivo com TCP. Se não for o que o Profile mostra, o log diz qual é. O que ainda não é atendido é recusado na resposta do `connect`, sem nenhuma conexão:
+
+| O arquivo pede | Motivo |
+|---|---|
+| só gateways UDP | `This gateway only takes UDP, which is not supported yet` |
+| `tls-auth`, `tls-crypt` ou `tls-crypt-v2` | `This gateway needs <opção>, which is not supported yet` |
+| `static-challenge` | `This gateway asks for a code along with the password, which is not supported yet` |
+| compressão, mesmo vazia | `This gateway uses compression framing, which is not supported yet` |
+| nenhuma cifra AES-GCM de 128 ou 256 bits em `data-ciphers` | `None of the Profile's ciphers is supported yet: <lista>` |
+
+## Ligação por TCP
+
+Cada pacote do protocolo vai atrás do tamanho dele, em 16 bits, que não conta os próprios 2 bytes (**rfc**). A ligação sai sem o algoritmo de Nagle, porque cada pacote é uma escrita.
+
+## Canal de controle
+
+O primeiro byte de todo pacote tem o tipo nos 5 bits altos e o id da chave nos 3 baixos (**rfc**). O Engine só usa a chave 0.
+
+| Tipo | Nome | Uso |
+|---|---|---|
+| 3 | `CONTROL_SOFT_RESET_V1` | pede chaves novas; derruba a Sessão com um motivo claro |
+| 4 | `CONTROL_V1` | leva um pedaço do TLS |
+| 5 | `ACK_V1` | só confirma |
+| 6 | `DATA_V1` | dados |
+| 7 | `CONTROL_HARD_RESET_CLIENT_V2` | o cliente abre a sessão |
+| 8 | `CONTROL_HARD_RESET_SERVER_V2` | o gateway responde |
+| 9 | `DATA_V2` | dados, com o id do par |
+
+Um pacote de controle, sem `tls-auth` nem `tls-crypt` (**rfc**):
+
+| Bytes | Campo |
+|---|---|
+| 1 | tipo e id da chave |
+| 8 | id da sessão de quem manda, sorteado por cada lado |
+| 1 | quantas confirmações vêm a seguir |
+| 4 × n | os números confirmados |
+| 8 | id da sessão do outro lado, só quando há confirmação |
+| 4 | número deste pacote, a partir de 0; o `ACK_V1` não tem |
+| resto | bytes do TLS; vazio nos resets |
+
+- O cliente manda o reset, o gateway responde com o dele, e só então o TLS começa. Os bytes do TLS vão em pedaços de até 1100, com até 4 pacotes sem confirmação e até 8 confirmações por pacote (**rfc** para os tetos; os 1100 são **inf**).
+- Pacote de outra sessão é ignorado. Um número repetido é confirmado de novo e não é lido outra vez. Como o TCP não perde nem troca a ordem, não há reenvio.
+
+## TLS
+
+É um TLS comum, com o Engine no papel de cliente, na versão 1.2 ou 1.3 (só a 1.3 se o arquivo tem `tls-version-min 1.3`). Não leva o nome do gateway (SNI) e não retoma sessão. O certificado do cliente vai quando o arquivo tem um.
+
+O certificado do gateway passa por estas conferências, e cada recusa tem a sua mensagem:
+
+- A cadeia tem de chegar à autoridade do arquivo, a única que vale, dentro da validade. O nome do host não conta.
+- Um certificado que se declara só de cliente é sempre recusado. Um que não declara o uso passa, salvo com `remote-cert-tls server` no arquivo, que exige o de servidor (**doc**).
+- `verify-x509-name` compara o sujeito inteiro (`C=BR, O=Example, CN=vpn.example`), o CN ou o começo do CN (**doc**).
+- RSA abaixo de 2048 bits e assinatura com SHA-1 ou MD5 são recusados. Um gateway que só fala TLS anterior ao 1.2, também.
+
+## Troca de chaves e login
+
+Dentro do TLS, cada mensagem é um registro. A primeira do cliente é a mensagem de chaves, "método 2" (**rfc**):
+
+| Bytes | Campo |
+|---|---|
+| 4 | zeros |
+| 1 | `2`, o método |
+| 48 | segredo inicial, sorteado; só o cliente manda |
+| 32 | `random1`, sorteado |
+| 32 | `random2`, sorteado |
+| 2 + n | linha de opções |
+| 2 + n | usuário |
+| 2 + n | senha |
+| 2 + n | informações do cliente |
+
+Cada texto leva antes o tamanho em 16 bits, com o NUL do fim na conta; o vazio é só o tamanho 0. No login só por certificado, usuário e senha vão vazios.
+
+A linha de opções descreve a configuração, e o gateway só registra as diferenças (**doc**): `V4,dev-type tun,tun-mtu 1500,proto TCPv4_CLIENT,cipher AES-256-GCM,auth [null-digest],keysize 256,key-method 2,tls-client`, com a cifra que o Engine prefere.
+
+As informações do cliente são linhas `NOME=valor`:
+
+| Nome | Valor |
+|---|---|
+| `IV_GUI_VER` | `VPN Connect <versão>` |
+| `IV_PLAT` | `mac` ou `win` |
+| `IV_PROTO` | `10`: dados com o id do par (bit 1) e chaves pelo exportador do TLS (bit 3) |
+| `IV_NCP` | `2`, só se as duas cifras AES-GCM são oferecidas; é como um gateway antigo sabe que pode escolher entre elas |
+| `IV_CIPHERS` | as cifras oferecidas, na ordem: `AES-256-GCM:AES-128-GCM` |
+
+O endereço físico da placa (`IV_HWADDR`) nunca vai. `IV_VER` também não, porque diria a versão do openvpn, que não é o que roda aqui.
+
+A resposta do gateway tem a mesma forma, sem o segredo inicial; o Engine só usa os dois `random`. Depois dela o cliente manda `PUSH_REQUEST` e repete a cada 5 s, até a configuração chegar. Toda mensagem de texto termina em NUL.
+
+| Mensagem do gateway | O que acontece |
+|---|---|
+| `PUSH_REPLY,...` | a configuração, abaixo |
+| `AUTH_FAILED` ou `AUTH_FAILED,<motivo>` | login recusado: `cause: login-failed` |
+| `AUTH_FAILED,CRV1:...` | pede um código depois da senha: erro claro, sem `cause` |
+| `INFO,...` ou `INFO_PRE,...` | pede outro passo, como o navegador: erro claro, sem `cause` |
+| outra | só o nome dela vai para o log |
+
+Falha de rede, de prazo ou de certificado nunca leva `login-failed`. Os prazos são de 15 s para a conexão e o TLS, e de 60 s para o resto (**inf**).
+
+## Chaves do canal de dados
+
+São 256 bytes: 64 de cifra e 64 de autenticação do cliente para o gateway, e depois o mesmo para a volta. Saem de uma de duas formas:
+
+- **Exportador do TLS** (RFC 5705), com o rótulo `EXPORTER-OpenVPN-datakeys` e sem contexto, quando o gateway manda `key-derivation tls-ekm` ou `protocol-flags` com `tls-ekm` (**rfc**).
+- **PRF**, nos outros casos. É a do TLS 1.0 (RFC 2246): MD5 com a primeira metade do segredo e SHA-1 com a segunda, em XOR.
+
+```
+mestre = PRF(segredo inicial, "OpenVPN master secret", random1 do cliente + random1 do gateway)          48 bytes
+chaves = PRF(mestre, "OpenVPN key expansion", random2 do cliente + random2 do gateway
+                                              + sessão do cliente + sessão do gateway)                   256 bytes
+```
+
+O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids de sessão do canal de controle.
+
+## Configuração
+
+`PUSH_REPLY` traz as opções separadas por vírgula. Uma configuração grande vem em várias mensagens: `push-continuation 2` diz que falta parte, e `push-continuation 1`, que é a última (**doc**). O total é limitado a 64 KiB.
+
+| Opção | Efeito |
+|---|---|
+| `ifconfig <ip> <máscara ou par>` | o endereço do túnel; sem ela o login falha |
+| `route <rede> [máscara] [gateway]` | rota pelo túnel; sem máscara, um endereço só |
+| `route-gateway <ip>` | o endereço que, no lugar do gateway de uma `route`, também quer dizer o túnel |
+| `redirect-gateway` | Full tunnel, salvo com a opção `!ipv4` |
+| `dhcp-option DNS <ip>` | servidor de DNS |
+| `dhcp-option DOMAIN`, `DOMAIN-SEARCH` ou `ADAPTER_DOMAIN_SUFFIX` | sufixo do split DNS |
+| `tun-mtu <n>` | o MTU, entre 576 e 1422 |
+| `ping <s>`, `ping-restart <s>` | a sondagem e o prazo sem resposta |
+| `peer-id <n>` | o id do par; com ele os dados saem em `DATA_V2` |
+| `cipher <nome>` | a cifra, que tem de ser uma das oferecidas |
+| `key-derivation`, `protocol-flags` | de onde saem as chaves |
+| `compress`, `comp-lzo` | erro claro |
+
+- **Topologia.** O segundo valor do `ifconfig` é a máscara na topologia `subnet` e o endereço do par em `net30` e ponto a ponto. O Engine decide pelo valor: máscara é o que começa com 255 (**inf**). A rede do túnel, ou só o par, entra nas rotas.
+- **Por onde a rota sai.** Vão pelo túnel a rota sem gateway, a com `default` ou `vpn_gateway`, e a que aponta para o par, para o `route-gateway` ou para a rede do túnel. As outras, por fora da VPN, são ignoradas.
+- **O arquivo soma.** As rotas, o DNS e os sufixos dele entram depois dos do gateway. `tun-mtu`, `ping` e `ping-restart` dele só valem se o gateway não mandar os seus. Com `route-nopull`, as rotas, o DNS e o `redirect-gateway` do gateway são ignorados.
+- **O Profile prevalece.** As Redes pela VPN substituem as rotas, e os domínios, os sufixos; isso é da camada de rede, igual nos três Engines.
+- **Cifra.** Se o gateway não mandar nenhuma, vale a `data-ciphers-fallback` do arquivo ou, sem ela, a `cipher`. Se não for AES-GCM, é erro.
+- **O que fica de fora** vai para o log numa linha por motivo: IPv6, rota por fora da VPN, DNS que não é IPv4, domínio inválido. De uma opção sem uso aqui só o nome aparece, porque o valor pode ser segredo, como o de `auth-token`.
+- O MTU de 1422 faz o pacote cifrado caber num segmento TCP de uma rede de 1500 (**inf**).
+
+## Canal de dados
+
+Só AES-GCM, com a chave do sentido (16 ou 32 dos 64 bytes de cifra) e um nonce de 12 bytes: o número do pacote e os 8 primeiros dos 64 bytes de autenticação (**rfc**).
+
+| Bytes | Campo |
+|---|---|
+| 1 | tipo (6 ou 9) e id da chave |
+| 3 | id do par, só no `DATA_V2` |
+| 4 | número do pacote, a partir de 1 |
+| 16 | autenticação do GCM |
+| resto | o pacote IP cifrado |
+
+- O GCM autentica também o número e, no `DATA_V2`, o primeiro byte e o id do par (**rfc**).
+- **Repetição.** O Engine guarda o maior número recebido e quais dos 64 até ele já vieram. Repetido ou mais velho que isso é descartado, e também o que não passa na autenticação.
+- Só IPv4 chega à interface.
+- Um número nunca se repete: depois de 2³² − 1 pacotes a Sessão cai com um motivo claro, porque ainda não há renovação de chaves.
+
+## Sondagem e queda
+
+A sondagem é um pacote de dados com este conteúdo no lugar do IP (**rfc**): `2a 18 7b f3 64 1e b4 cb 07 ed 2d 0a 98 1f c7 48`. Não tem resposta: cada lado manda a sua.
+
+- O Engine manda uma depois de `ping` segundos sem nada enviar, e uma logo que a rede muda ou o sistema acorda.
+- Sem nenhum pacote válido do gateway por `ping-restart` segundos, o túnel cai com `Tunnel dropped: No response from the gateway`. Uma escrita travada tem o mesmo prazo. Sem `ping-restart` não há esse limite.
+- Conexão fechada pelo gateway e pedido de chaves novas também derrubam o túnel, com o motivo. As mensagens `RESTART`, `HALT` e `EXIT` só vão para o log.
+
+`disconnect` e `cancel` fecham a conexão. Por TCP não há despedida.
+
+Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexão-automática), o Engine não reabre o túnel sozinho, porque cada conexão é um login: com senha, o Helper faz o login em silêncio; só com certificado, a Sessão termina com `cause: expired`.
+
+## O que ainda não está aqui
+
+UDP, mais de um gateway, `tls-auth`, `tls-crypt`, ChaCha20, AES-192-GCM, AES-CBC, compressão, renovação de chaves, reabertura com `auth-token` ou certificado, `static-challenge`, CRV1, login pelo navegador e IPv6.

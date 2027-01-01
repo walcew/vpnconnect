@@ -1,11 +1,11 @@
 # VPN Connect
 
-Cliente para macOS e Windows de VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (uma casca nativa sobre o Rust: SwiftUI no macOS, WinUI 3 no Windows) e a CLI `vpnconnect` são clientes iguais do Helper, o processo privilegiado (daemon root no macOS, serviço no Windows) que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. No macOS a CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI. No Windows ela é um executável próprio, `vpnconnect.exe`, ao lado do da janela.
+Cliente para macOS e Windows de VPNs FortiGate SSL-VPN, Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha) e OpenVPN (a partir de um arquivo `.ovpn`). A GUI (uma casca nativa sobre o Rust: SwiftUI no macOS, WinUI 3 no Windows) e a CLI `vpnconnect` são clientes iguais do Helper, o processo privilegiado (daemon root no macOS, serviço no Windows) que hospeda os três Engines próprios, Fortinet, Check Point e OpenVPN. O Profile escolhe o Engine na criação e ele não muda depois. No macOS a CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI. No Windows ela é um executável próprio, `vpnconnect.exe`, ao lado do da janela.
 
 ## Estrutura
 
 - `macos/`: a casca SwiftUI ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)), um pacote SwiftPM, e o `build.sh`, que monta o app. O ícone é o `AppIcon.icon`, em camadas; `Assets.car` e `AppIcon.icns` são ele compilado. Para compilá-lo de novo, veja "Testes e build".
-- `rust/`: o workspace. `core` tem o estado e os textos da GUI, a CLI e a ponte UniFFI; `helper`, o Helper com os dois Engines; `fake-helper`, o Helper falso dos testes.
+- `rust/`: o workspace. `core` tem o estado e os textos da GUI, a CLI e a ponte UniFFI; `helper`, o Helper com os três Engines; `fake-helper`, o Helper falso dos testes.
 - `windows/`: o que é do Windows fora do Rust. `app/` é a casca WinUI 3 em C# ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)); `build.sh` a monta, com o que roda no contêiner em `container/`; `vm.sh` e `vm/` são a VM de validação.
 - Regra nova vai para o `rust/core`, para servir à CLI e à casca.
 
@@ -129,6 +129,7 @@ Teste que derruba a rede ou sobe uma VPN no Windows roda só dentro da VM `vpnco
 - `docs/adr/`: decisões de arquitetura. Leia antes de mexer na área que cada uma cobre.
 - `docs/fortinet-protocol.md`: o protocolo Fortinet que o Engine fala.
 - `docs/checkpoint-protocol.md`: o protocolo Check Point que o Engine fala (túnel SSL e login pelo IdP ou por senha).
+- `docs/openvpn-protocol.md`: o protocolo OpenVPN que o Engine fala, e o que ele ainda recusa.
 
 ## CLI em paridade com a GUI (OBRIGATÓRIO)
 

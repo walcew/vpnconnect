@@ -248,7 +248,7 @@ vpnconnect profile import <file.ovpn> --name <name> --username <user> --json
 
 ### OpenVPN files
 
-`profile import` also takes the `.ovpn` file that the administrator of an OpenVPN server hands out; it tells the two formats apart by the content. **This version only imports them: `connect` on an `openvpn` Profile fails with `CONNECT_FAILED`.** Say so to the human before you import.
+`profile import` also takes the `.ovpn` file that the administrator of an OpenVPN server hands out; it tells the two formats apart by the content. **This version connects an `openvpn` Profile only over TCP, with TLS 1.2 or newer and AES-GCM.** A gateway that needs UDP, a control channel key (`tls-auth`, `tls-crypt`), another cipher, compression or a code along with the password is not supported yet: `connect` fails with a message that says which one. Report it; no flag gets past it.
 
 OpenVPN Connect is another app, the official client of OpenVPN Inc., and this skill does not operate it. When the human says "OpenVPN Connect", do not assume VPN Connect.
 <!-- macos -->
@@ -310,13 +310,13 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `INVALID_ROUTE` | 1 | A `--route` that is not an IPv4 network in CIDR (`10.0.0.0/8`), is `0.0.0.0/0` or one of too many; fix the value |
 | `INVALID_CERT_DIGEST` | 1 | Not a sha256 (64 hex characters); copy it again |
 | `OTP_REQUIRED` | 1 | The Profile needs an OTP; get a fresh code, pass `--otp` |
-| `CREDENTIALS_MISSING` | 1 | No saved password; ask the human, then `profile set-password` |
+| `CREDENTIALS_MISSING` | 1 | No saved password; ask the human, then `profile set-password`. If the message names a key of an OpenVPN Profile, import its `.ovpn` file again |
 | `SESSION_ACTIVE` | 1 | A session is up or signing in; keep it. `connect` does not replace it (see Connect), `profile rm` does not delete its Profile (see Profiles) and `helper install`/`uninstall` do not change the Helper under it (see Helper) |
 | `CERT_UNTRUSTED` | 1 | The gateway certificate is unknown; show `cert_digest` to the human |
 | `LOGIN_OPTION_REQUIRED` | 1 | The Check Point gateway offers several logins; the human picks one of `login_options`, then `profile edit --realm <id>` |
 | `NO_OTP_PENDING` | 1 | `otp` found no login waiting for an OTP; check `status`, do not loop |
 | `LOGIN_FAILED` | 1 | The gateway rejected the login (password, OTP, push or the browser login, SAML/IdP); ask the human, do not loop |
-| `CONNECT_FAILED` | 1 | The connection failed for another reason, such as the network, a login that timed out or an OpenVPN Profile, which cannot connect yet; report the message (a timed-out Agent login may be tried once more) |
+| `CONNECT_FAILED` | 1 | The connection failed for another reason, such as the network or a login that timed out; report the message (a timed-out Agent login may be tried once more) |
 | `CONNECT_CANCELLED` | 1 | The login ended before the session came up; ask whether to retry |
 | `TIMEOUT` | 1 | No session within `--timeout`; the login was cancelled. Retry once: by yourself in an Agent login, else after asking the human |
 | `HELPER_INSTALL_CANCELLED` | 1 | The human closed the administrator dialog; do not retry |
