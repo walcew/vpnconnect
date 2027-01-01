@@ -37,13 +37,32 @@ pub fn is_uid_refusal(frame: &Value) -> bool {
 }
 
 pub enum Incoming {
-    /// `cert_digest` só vem no `disconnected` por certificado não confiável; `cause` só no
+    /// `question` só vem no `disconnected` de um login que a pessoa pode destravar; `cause` só no
     /// `disconnected` de uma sessão que caiu ou expirou.
-    State { state: ConnectionState, cert_digest: Option<String>, cause: Option<Cause> },
+    State { state: ConnectionState, question: Option<Question>, cause: Option<Cause> },
     /// A sessão expira em `expires_at` (RFC 3339); o Helper avisa uma vez, com antecedência.
     Expiring(String),
     Log(String),
     Bandwidth(Totals),
+}
+
+/// O que a pessoa precisa decidir para o login que falhou passar na próxima tentativa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Question {
+    /// Confiar ou não no certificado que o gateway apresentou: o sha256 dele.
+    Certificate(String),
+    /// Qual destas opções de login usar, na ordem do gateway.
+    LoginOption(Vec<LoginOption>),
+}
+
+impl Question {
+    pub(crate) fn parse(frame: &Value) -> Option<Self> {
+        if let Some(digest) = frame["cert_digest"].as_str().filter(|d| is_sha256_hex(d)) {
+            return Some(Self::Certificate(digest.to_string()));
+        }
+        let options: Vec<LoginOption> = serde_json::from_value(frame["login_options"].clone()).ok()?;
+        (!options.is_empty()).then_some(Self::LoginOption(options))
+    }
 }
 
 /// `cause` do `disconnected`: por que uma sessão conectada caiu, ou `LoginFailed` se o gateway
@@ -332,9 +351,8 @@ fn parse_state(v: &Value) -> Option<ConnectionState> {
 pub fn parse_frame(frame: &Value) -> Option<Incoming> {
     match (frame["type"].as_str()?, frame["event"].as_str()) {
         ("event", Some("state")) | ("response", _) => {
-            let cert_digest = frame["cert_digest"].as_str().filter(|d| is_sha256_hex(d)).map(str::to_string);
-            let cause = Cause::parse(&frame["cause"]);
-            parse_state(frame).map(|state| Incoming::State { state, cert_digest, cause })
+            let (question, cause) = (Question::parse(frame), Cause::parse(&frame["cause"]));
+            parse_state(frame).map(|state| Incoming::State { state, question, cause })
         }
         ("event", Some("expiring")) => frame["expires_at"].as_str().map(|t| Incoming::Expiring(t.to_string())),
         ("event", Some("log")) => frame["line"].as_str().map(|l| Incoming::Log(l.to_string())),
@@ -521,8 +539,8 @@ mod tests {
     fn only_a_well_formed_digest_is_read_from_the_frame() {
         let frame = |d: &str| json!({"v": 2, "type": "event", "event": "state", "state": "disconnected", "reason": "x", "cert_digest": d});
         let digest = "ab".repeat(32);
-        assert!(matches!(parse_frame(&frame(&digest)), Some(Incoming::State { cert_digest: Some(d), .. }) if d == digest));
-        assert!(matches!(parse_frame(&frame("not a digest")), Some(Incoming::State { cert_digest: None, .. })));
+        assert!(matches!(parse_frame(&frame(&digest)), Some(Incoming::State { question: Some(Question::Certificate(d)), .. }) if d == digest));
+        assert!(matches!(parse_frame(&frame("not a digest")), Some(Incoming::State { question: None, .. })));
     }
 
     #[test]

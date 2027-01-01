@@ -57,7 +57,8 @@ pub struct Profile {
     #[serde(default)]
     pub dns_fallback_servers: Vec<Ipv4Addr>,
     /// Fortinet: realm do login; ausente ou vazio, o login por senha manda `realm=` vazio e o
-    /// SAML omite o parâmetro da URL. Check Point: id da opção de login; ausente ou vazio usa a única opção de IdP do gateway.
+    /// SAML omite o parâmetro da URL. Check Point: id da opção de login; ausente ou vazio usa a única opção
+    /// do gateway para o método do Profile e, com várias, o `connect` termina com a lista delas.
     #[serde(default)]
     pub realm: Option<String>,
 }

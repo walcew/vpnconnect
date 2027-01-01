@@ -3,14 +3,14 @@
 
 use chrono::{DateTime, FixedOffset, Utc};
 
-use crate::helper_client::Credentials;
-use crate::models::{ConnectionState, VpnProfile};
+use crate::helper_client::{Credentials, Question};
+use crate::models::{ConnectionState, LoginOption, VpnProfile};
 
 const HELPER_GONE: &str = "The Helper stopped responding, so the session ended.";
 const HELPER_GONE_BEFORE_LOGIN: &str = "The Helper stopped responding.";
 
 pub(super) enum Status<'a> {
-    /// O Connect que ainda não saiu para o Helper: espera a senha e, numa troca, o fim da Sessão.
+    /// O Connect que ainda não saiu para o Helper: espera a senha, a pessoa ou, numa troca, o fim da Sessão.
     Waiting,
     Connecting,
     /// O endereço do login.
@@ -73,7 +73,8 @@ pub(super) enum Step {
     SendCode(u64, String),
 }
 
-/// Um Connect à espera das credenciais e, com Sessão em outro Profile (a troca), do fim dela.
+/// Um Connect à espera das credenciais, da escolha da opção de login e, com Sessão em outro Profile (a
+/// troca), do fim dela.
 struct Attempt {
     /// O do pedido das credenciais.
     id: u64,
@@ -81,12 +82,20 @@ struct Attempt {
     creds: Option<Credentials>,
     /// Só até o `connect` sair.
     otp: Option<String>,
+    /// As opções de login a oferecer, da tentativa anterior, que parou nelas; vazio sem nada a escolher.
+    options: Vec<LoginOption>,
+    /// A opção de login do `to` é a que a pessoa escolheu agora, e não a do Profile gravado.
+    chosen: bool,
 }
 
 impl Attempt {
     /// Só com as credenciais lidas: o que falta nelas aparece antes de a pessoa digitar o OTP.
     fn asks_otp(&self) -> bool {
         self.creds.is_some() && self.to.needs_otp() && self.otp.is_none()
+    }
+
+    fn asks(&self) -> bool {
+        self.asks_otp() || !self.options.is_empty()
     }
 }
 
@@ -104,12 +113,13 @@ pub(super) enum Asking<'a> {
     Otp(u64, &'a VpnProfile),
     Code { id: u64, profile_id: &'a str, prompt: &'a str, error: Option<&'a str> },
     Certificate { id: u64, profile_id: &'a str, digest: &'a str, host: &'a str },
+    LoginOption(u64, &'a VpnProfile, &'a [LoginOption]),
 }
 
 impl Asking<'_> {
     pub fn id(&self) -> u64 {
         match self {
-            Self::Otp(id, _) | Self::Code { id, .. } | Self::Certificate { id, .. } => *id,
+            Self::Otp(id, _) | Self::Code { id, .. } | Self::Certificate { id, .. } | Self::LoginOption(id, ..) => *id,
         }
     }
 }
@@ -135,6 +145,8 @@ pub(super) struct Session {
     disconnect_error: Option<DisconnectError>,
     attempt: Option<Attempt>,
     own: Option<OwnLogin>,
+    /// O Profile com a opção de login escolhida que acabou de virar Sessão, a gravar.
+    proven: Option<VpnProfile>,
     code: Option<CodeAsk>,
     /// O pedido cujo código saiu, enquanto o login dele segue: o gateway ainda pode recusar e pedir outro.
     checking: Option<u64>,
@@ -156,13 +168,14 @@ struct Pending {
 /// O login que esta janela pediu, do `connect` até ele acabar. É o único em que ela abre o navegador
 /// sozinha: o de um login da CLI é a CLI que abre.
 struct OwnLogin {
-    profile_id: String,
+    /// O Profile como foi no `connect`: um certificado recusado e as opções de login são deste gateway.
+    to: VpnProfile,
     /// O do `connect`: recusado, o login que vier é de outro cliente.
     request: u64,
     /// O último endereço já entregue para abrir.
     opened: Option<String>,
-    /// O host e a porta do `connect`: um certificado recusado é o deste gateway.
-    gateway: (String, u16),
+    /// Como em [`Attempt::chosen`]: a opção é gravada se este login virar Sessão.
+    chosen: bool,
 }
 
 impl OwnLogin {
@@ -176,7 +189,7 @@ impl OwnLogin {
             | ConnectionState::Disconnecting
             | ConnectionState::Error { .. } => false,
         };
-        logging_in && state.profile_id() == Some(&self.profile_id)
+        logging_in && state.profile_id() == Some(&self.to.id)
     }
 }
 
@@ -222,9 +235,14 @@ impl EndReason {
     }
 }
 
+/// O Profile ainda é o da escolha da opção de login: o mesmo gateway e a mesma forma de login.
+pub(super) fn same_login(now: &VpnProfile, then: &VpnProfile) -> bool {
+    now.id == then.id && now.host == then.host && now.port == then.port && now.auth_type == then.auth_type
+}
+
 impl Session {
     pub fn new() -> Self {
-        Self { helper: ConnectionState::Disconnected, before_drop: None, pending: None, end: None, unowned: None, disconnect_error: None, attempt: None, own: None, code: None, checking: None, leftover: None, up: false, last_request: 0 }
+        Self { helper: ConnectionState::Disconnected, before_drop: None, pending: None, end: None, unowned: None, disconnect_error: None, attempt: None, own: None, proven: None, code: None, checking: None, leftover: None, up: false, last_request: 0 }
     }
 
     /// O estado de um Profile: o do Connect que espera, o dono da Sessão ou a última tentativa; `None`
@@ -296,7 +314,7 @@ impl Session {
     /// O endereço a abrir sozinho agora: o do login desta janela, uma vez cada.
     pub fn take_url_to_open(&mut self) -> Option<String> {
         let ConnectionState::WaitingSaml { profile_id, url } = &self.helper else { return None };
-        let own = self.own.as_mut().filter(|own| own.profile_id == *profile_id)?;
+        let own = self.own.as_mut().filter(|own| own.to.id == *profile_id)?;
         if own.opened.as_ref() == Some(url) {
             return None;
         }
@@ -329,7 +347,7 @@ impl Session {
         self.disconnect_error = None;
         self.last_request += 1;
         let id = self.last_request;
-        self.attempt = Some(Attempt { id, to: to.clone(), creds: None, otp: None });
+        self.attempt = Some(Attempt { id, to: to.clone(), creds: None, otp: None, options: Vec::new(), chosen: false });
         Some(Step::Prepare(id, to))
     }
 
@@ -346,10 +364,13 @@ impl Session {
         self.advance()
     }
 
-    /// O pedido pendente; um por vez. O OTP de uma troca vem primeiro, porque é a última ação da pessoa.
+    /// O pedido pendente; um por vez. O do Connect que espera vem primeiro, porque é a última ação da pessoa.
     pub fn asking(&self) -> Option<Asking<'_>> {
-        if let Some(attempt) = self.attempt.as_ref().filter(|a| a.asks_otp()) {
-            return Some(Asking::Otp(attempt.id, &attempt.to));
+        if let Some(attempt) = self.attempt.as_ref().filter(|a| a.asks()) {
+            return Some(match attempt.options.as_slice() {
+                [] => Asking::Otp(attempt.id, &attempt.to),
+                options => Asking::LoginOption(attempt.id, &attempt.to, options),
+            });
         }
         let disconnecting = self.pending.as_ref().is_some_and(|p| p.kind == RequestKind::Disconnect);
         match (&self.code, &self.helper) {
@@ -395,8 +416,29 @@ impl Session {
                 self.checking = Some(id);
                 Some(Step::SendCode(id, code))
             }
-            Asking::Certificate { .. } => None,
+            Asking::Certificate { .. } | Asking::LoginOption(..) => None,
         }
+    }
+
+    /// A opção de login escolhida no pedido `id`, com que a tentativa segue. `profiles` são os gravados agora,
+    /// como em [`Session::submit_code`].
+    #[must_use]
+    pub fn choose_login_option(&mut self, id: u64, option: String, profiles: &[VpnProfile]) -> Option<Step> {
+        let attempt = self.attempt.as_mut().filter(|a| a.id == id && a.options.iter().any(|o| o.id == option))?;
+        // Um Profile que a CLI apontou para outro gateway não conecta com a opção deste.
+        let Some(to) = profiles.iter().find(|p| same_login(p, &attempt.to)) else {
+            self.attempt = None;
+            return None;
+        };
+        attempt.to = VpnProfile { realm: Some(option), ..to.clone() };
+        attempt.options.clear();
+        attempt.chosen = true;
+        Some(Step::Prepare(id, attempt.to.clone()))
+    }
+
+    /// O Profile com a opção de login a gravar, uma vez: a escolhida no login desta janela que virou Sessão.
+    pub fn take_proven(&mut self) -> Option<VpnProfile> {
+        self.proven.take()
     }
 
     /// Consome o pedido `id` de certificado: o Profile e o que confiar.
@@ -420,7 +462,7 @@ impl Session {
             return self.disconnect();
         }
         match self.asking().filter(|a| a.id() == id)? {
-            Asking::Otp(..) => {
+            Asking::Otp(..) | Asking::LoginOption(..) => {
                 self.attempt = None;
                 None
             }
@@ -469,7 +511,7 @@ impl Session {
                 Some(Step::Disconnect(id, owner))
             }
             None => {
-                let Attempt { to, creds, otp, .. } = self.attempt.take()?;
+                let Attempt { to, creds, otp, chosen, .. } = self.attempt.take()?;
                 self.end = None;
                 // Os eventos da tentativa nova são do mesmo Profile: o fim que o canal perdeu não os esconde.
                 // shortcut: os estados não dizem de que login são; com o canal atrasado além deste Connect, os do
@@ -477,7 +519,7 @@ impl Session {
                 // protocolo do Helper.
                 self.leftover.take_if(|id| *id == to.id);
                 let id = self.request(to.id.clone(), RequestKind::Connect { accepted: false });
-                self.own = Some(OwnLogin { profile_id: to.id.clone(), request: id, opened: None, gateway: (to.host.clone(), to.port) });
+                self.own = Some(OwnLogin { to: to.clone(), request: id, opened: None, chosen });
                 Some(Step::Connect(id, to, creds?, otp))
             }
         }
@@ -575,14 +617,14 @@ impl Session {
     /// perguntar o estado e entregá-lo em [`Session::on_status`].
     ///
     /// `lost` é a queda ou a expiração que este estado declara, se declara; `now`, quando ele chegou.
-    pub fn on_state(&mut self, state: ConnectionState, cert_digest: Option<String>, lost: Option<Ending>, now: DateTime<FixedOffset>) -> Option<u64> {
+    pub fn on_state(&mut self, state: ConnectionState, question: Option<Question>, lost: Option<Ending>, now: DateTime<FixedOffset>) -> Option<u64> {
         if let Some(Pending { id, kind: RequestKind::Connect { accepted: true }, .. }) = self.pending {
             if state.profile_id().is_none() {
                 return Some(id);
             }
         }
         self.follow_reconnection(&state, now);
-        self.settle(state, cert_digest, lost);
+        self.settle(state, question, lost);
         None
     }
 
@@ -602,9 +644,9 @@ impl Session {
 
     /// O estado que o Helper informou depois de aceitar o `connect` do pedido `id`. Com a tentativa
     /// viva não há o que fazer: os estados dela vêm por evento.
-    pub fn on_status(&mut self, id: u64, state: ConnectionState, cert_digest: Option<String>, lost: Option<Ending>) {
+    pub fn on_status(&mut self, id: u64, state: ConnectionState, question: Option<Question>, lost: Option<Ending>) {
         if self.connect_request() == Some(id) && state.profile_id().is_none() {
-            self.settle(state, cert_digest, lost);
+            self.settle(state, question, lost);
         }
     }
 
@@ -632,12 +674,12 @@ impl Session {
         if let Some(end) = &mut self.end {
             end.cert = None;
         }
-        if let Some(a) = self.attempt.take_if(|a| a.asks_otp()) {
+        if let Some(a) = self.attempt.take_if(|a| a.asks()) {
             self.end.get_or_insert(EndReason::failed(a.to.id, HELPER_GONE_BEFORE_LOGIN.into()));
         }
     }
 
-    fn settle(&mut self, state: ConnectionState, cert_digest: Option<String>, lost: Option<Ending>) {
+    fn settle(&mut self, state: ConnectionState, question: Option<Question>, lost: Option<Ending>) {
         let another = self.is_another(&state);
         let before = std::mem::replace(&mut self.helper, state);
         let same_login = matches!(self.helper, ConnectionState::Connecting { resuming: false, .. }) && self.helper.profile_id() == before.profile_id();
@@ -663,7 +705,10 @@ impl Session {
             self.attempt = None;
         }
         if self.helper.profile_id().is_some() {
-            self.own.take_if(|own| !own.continues_in(&self.helper));
+            let over = self.own.take_if(|own| !own.continues_in(&self.helper));
+            if let ConnectionState::Connected { profile_id, .. } = &self.helper {
+                self.proven = over.filter(|own| own.chosen && own.to.id == *profile_id).map(|own| own.to);
+            }
             // Durante um Disconnect, é o estado de antes do fim.
             self.pending.take_if(|p| p.kind != RequestKind::Disconnect);
             return;
@@ -689,12 +734,21 @@ impl Session {
             }
         }
         if let (ConnectionState::Error { message }, Some(profile_id)) = (&self.helper, owner) {
-            // O certificado de um login de outro cliente fica com ele: a CLI diz como confiar.
-            let own = own.filter(|own| own.profile_id == profile_id);
-            let cert = cert_digest.zip(own).map(|(digest, own)| {
-                self.last_request += 1;
-                CertAsk { id: self.last_request, digest, gateway: own.gateway }
-            });
+            // A pergunta de um login de outro cliente fica com ele: a CLI diz como responder.
+            let own = own.filter(|own| own.to.id == profile_id);
+            let cert = match (question, own) {
+                (Some(Question::Certificate(digest)), Some(own)) => {
+                    self.last_request += 1;
+                    Some(CertAsk { id: self.last_request, digest, gateway: (own.to.host, own.to.port) })
+                }
+                // Nenhuma credencial saiu: é o mesmo Connect, que agora espera a escolha.
+                (Some(Question::LoginOption(options)), Some(own)) => {
+                    self.last_request += 1;
+                    self.attempt = Some(Attempt { id: self.last_request, to: own.to, creds: None, otp: None, options, chosen: false });
+                    return;
+                }
+                _ => None,
+            };
             let how = lost.unwrap_or_else(|| {
                 let reason = message.clone();
                 if was_up { Ending::Ended(reason) } else { Ending::Failed(reason) }

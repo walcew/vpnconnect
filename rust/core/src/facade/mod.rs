@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, Utc};
 
-use crate::helper_client::{Cause, Credentials, Totals};
+use crate::helper_client::{Cause, Credentials, Question, Totals};
 use crate::helper_installer::{HelperStatus, Installer};
 use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices, STILL_UP_NOTICE};
@@ -34,7 +34,7 @@ use helper::{Requester, Requests, SavedPassword};
 use log_buffer::Log;
 pub use log_buffer::{log_texts, LogLine, LogPage, LogTexts};
 pub use menu::{app_menu_texts, AboutCredits, AppMenuTexts, Menu, MenuIcon, MenuProfile};
-use session::{CertAsk, Ending, Session, Status, Step};
+use session::{same_login, CertAsk, Ending, Session, Status, Step};
 use settings::{HelperJob, Settings};
 pub use settings::{HelperPanel, SettingsPanel, Switch};
 pub use snapshot::*;
@@ -73,6 +73,8 @@ enum Action {
     SubmitCode(u64, String),
     CancelRequest(u64),
     Trust(u64),
+    /// A opção de login escolhida no pedido `id`.
+    ChooseLoginOption(u64, String),
     /// O Save da sheet `id`, com a senha digitada.
     SaveProfile { id: u64, draft: ProfileDraft, password: String },
     CloseEditor(u64),
@@ -90,9 +92,9 @@ enum Action {
     PasswordDeleted { id: u64, result: Result<(), String> },
     /// O fim do envio do código do pedido `id`.
     CodeSent { id: u64, result: Result<(), String> },
-    /// Um estado do canal de eventos do Helper, o digest do certificado recusado, se foi o caso, e o
+    /// Um estado do canal de eventos do Helper, o que o login que falhou pergunta, se pergunta, e o
     /// `cause` de um `disconnected`.
-    HelperState(ConnectionState, Option<String>, Option<Cause>),
+    HelperState(ConnectionState, Option<Question>, Option<Cause>),
     /// O canal de eventos abriu.
     HelperOpened,
     /// A Sessão no ar expira neste instante (RFC 3339).
@@ -109,7 +111,7 @@ enum Action {
     /// O fim do pedido `id` ao Helper.
     Answer { id: u64, result: Result<bool, String> },
     /// O estado que o Helper informou à pergunta feita para a tentativa do pedido `id`.
-    Status { id: u64, state: ConnectionState, cert_digest: Option<String>, cause: Option<Cause> },
+    Status { id: u64, state: ConnectionState, question: Option<Question>, cause: Option<Cause> },
     /// Venceu o prazo da dica do push `id`.
     PushHintDue(u64),
     /// O estado do Helper e, no fim de uma instalação ou remoção, como ela terminou.
@@ -272,6 +274,11 @@ impl Facade {
         let _ = self.actions.send(Action::Trust(id));
     }
 
+    /// Conecta com a opção de login escolhida no pedido `id`. Ela só é gravada no Profile quando a Sessão sobe.
+    pub fn choose_login_option(&self, id: u64, option: String) {
+        let _ = self.actions.send(Action::ChooseLoginOption(id, option));
+    }
+
     /// Fecha o pedido `id` sem responder, o que cancela o login dele.
     pub fn cancel_request(&self, id: u64) {
         let _ = self.actions.send(Action::CancelRequest(id));
@@ -355,6 +362,7 @@ impl Facade {
                         | Action::SubmitCode(..)
                         | Action::CancelRequest(_)
                         | Action::Trust(_)
+                        | Action::ChooseLoginOption(..)
                         | Action::SaveProfile { .. }
                         | Action::CloseEditor(_)
                         | Action::AskDelete(_)
@@ -590,8 +598,13 @@ impl State {
                 self.run(step);
             }
             Action::Trust(id) => self.trust(id),
+            Action::ChooseLoginOption(id, option) => {
+                self.reload();
+                let step = self.session.choose_login_option(id, option, self.profiles.as_deref().unwrap_or_default());
+                self.run(step);
+            }
             Action::CodeSent { id, result } => self.session.on_code_sent(id, result),
-            Action::HelperState(state, cert_digest, cause) => {
+            Action::HelperState(state, question, cause) => {
                 let notices = self.notices.on_state(&state, cause);
                 if std::mem::replace(&mut self.read, true) {
                     self.notify.extend(notices.into_iter().map(|(title, body)| (title.into(), body.into())));
@@ -608,12 +621,15 @@ impl State {
                     self.helper.discard();
                 }
                 let lost = self.lost(&state, cause);
-                if let Some(id) = self.session.on_state(state, cert_digest, lost, (self.clock)()) {
+                if let Some(id) = self.session.on_state(state, question, lost, (self.clock)()) {
                     self.helper.status(id);
                 }
                 self.open_url = self.session.take_url_to_open();
                 // A Sessão pode ser de um Profile que a CLI acabou de criar.
                 self.reload();
+                if let Some(to) = self.session.take_proven() {
+                    self.keep_login_option(to);
+                }
                 if !std::mem::replace(&mut self.settled, true) {
                     let owner = self.session.live().map(|(id, _)| id.to_string());
                     self.selected_id = owner.filter(|id| self.has(id)).or(self.selected_id.take());
@@ -674,9 +690,9 @@ impl State {
                 let step = self.session.on_answer(id, result);
                 self.run(step);
             }
-            Action::Status { id, state, cert_digest, cause } => {
+            Action::Status { id, state, question, cause } => {
                 let lost = self.lost(&state, cause);
-                self.session.on_status(id, state, cert_digest, lost);
+                self.session.on_status(id, state, question, lost);
             }
             Action::PushHintDue(id) => {
                 if let Some(hint) = self.push_hint.as_mut().filter(|h| h.id == id) {
@@ -832,6 +848,20 @@ impl State {
             return self.session.fail(profile_id, "The certificate was saved. Connect once the Helper is ready.".into());
         }
         self.connect(&profile_id);
+    }
+
+    /// Grava a opção de login com que a Sessão subiu no Profile como ele está agora, que a CLI pode ter mudado.
+    /// Um que já não é o da escolha, ou que ganhou uma opção, fica como está.
+    fn keep_login_option(&mut self, to: VpnProfile) {
+        let free = |p: &&VpnProfile| same_login(p, &to) && p.realm.as_deref().unwrap_or_default().is_empty();
+        let Some(mut profile) = self.list().iter().find(free).cloned() else { return };
+        let Ok(store) = &self.store else { return };
+        profile.realm = to.realm;
+        // A Sessão está no ar: sem a opção gravada, o próximo Connect só pergunta de novo.
+        if let Err(e) = store.save_profile(profile, None) {
+            self.log_changed |= locked(&self.log).warn((self.clock)(), &format!("couldn’t save the login option: {e}"));
+        }
+        self.reload();
     }
 
     fn open_editor(&mut self, open: impl FnOnce(u64, &[VpnProfile]) -> Option<Editor>) {

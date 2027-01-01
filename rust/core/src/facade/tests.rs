@@ -18,7 +18,7 @@ use vpnconnect_fake_helper::{change_to, current_state, event, host, refusal, res
 
 use super::snapshot::time_text_at;
 use super::*;
-use crate::models::{AuthType, Engine};
+use crate::models::{AuthType, Engine, LoginOption};
 
 /// O que o observador recebe, cada coisa no seu canal.
 struct Observed {
@@ -3220,6 +3220,240 @@ fn an_attempt_that_ended_while_the_channel_was_down_still_asks_about_its_certifi
     helper.emit(failed("Login failed: old"));
     let request = shell.until_request();
     assert_eq!(request.confirm, "Trust and Connect");
+}
+
+/// Um Profile Check Point por senha, sem opção de login, com a senha gravada pelo [`asked_for_an_option`].
+fn checkpoint(name: &str) -> VpnProfile {
+    VpnProfile { engine: Engine::Checkpoint, port: 443, username: Some("alex".into()), ..profile(name) }
+}
+
+const SEVERAL: &str = "The gateway offers several password logins; set the login option to one of: vpn_Username_Password, vpn";
+
+/// O fim de um login por senha num gateway com duas opções.
+fn several_options() -> Value {
+    json!({"state": "disconnected", "reason": SEVERAL, "login_options": [
+        {"id": "vpn_Username_Password", "name": "Username Password"},
+        {"id": "vpn", "name": "Standard"},
+    ]})
+}
+
+/// A janela conecta o primeiro Profile, e o gateway dele oferece duas opções de login.
+fn asked_for_an_option(profiles: &[VpnProfile]) -> (Shell, FakeHelper) {
+    let dir = home(profiles);
+    for p in profiles {
+        std::fs::write(dir.join(format!("vpn-{}", p.id)), "s3cret").unwrap();
+    }
+    let helper = FakeHelper::with_state(&dir.join("helper.sock"), idle());
+    let shell = Shell::open_in(dir);
+    shell.next();
+    helper.wait_for("status");
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(several_options());
+    (shell, helper)
+}
+
+/// A opção de login de cada `connect` que chegou ao Helper.
+fn sent_options(helper: &FakeHelper) -> Vec<Option<String>> {
+    let requests = helper.requests();
+    requests.iter().filter(|r| r["cmd"] == "connect").map(|r| r["profile"]["realm"].as_str().map(str::to_string)).collect()
+}
+
+fn saved_option(shell: &Shell, id: &str) -> Option<String> {
+    let store = ProfileStore::with_path(shell.dir.join("profiles.json"));
+    store.get_by_id(id).unwrap().unwrap().realm
+}
+
+#[test]
+fn several_login_options_are_asked_and_the_one_chosen_connects() {
+    let (shell, helper) = asked_for_an_option(&[checkpoint("alpha")]);
+    let s = shell.until("a request", |s| s.request.is_some());
+    // À espera da pessoa, e não uma falha.
+    assert_eq!((face(&s), status(&s, "alpha")), (("Connecting…", Tone::Busy, vec!["Cancel"]), Some(("Connecting…", Tone::Busy))));
+    assert_eq!(header(&s).subtitle, "alpha.example is waiting for a login option.");
+    let request = s.request.unwrap();
+    assert_eq!(
+        (request.title.as_str(), request.message.as_str(), request.cancel.as_str(), request.confirm.as_str()),
+        (
+            "Choose a login option",
+            "alpha.example offers more than one way to sign in with a password. Your choice is saved once you’re connected.",
+            "Cancel",
+            "Connect",
+        )
+    );
+    let option = |id: &str, name: &str| LoginOption { id: id.into(), name: name.into() };
+    let options = vec![option("vpn_Username_Password", "Username Password"), option("vpn", "Standard")];
+    assert_eq!(request.input, LoginInput::Choice { label: "Login options".into(), options });
+
+    shell.facade.choose_login_option(request.id, "vpn".into());
+    let s = shell.next();
+    assert_eq!((&s.request, face(&s).0), (&None, "Connecting…"));
+    wait_for_requests(&helper, "connect", 2);
+    assert_eq!(sent_options(&helper), [None, Some("vpn".into())]);
+    assert_eq!(saved_option(&shell, "alpha"), None);
+}
+
+/// A escolha de `option` no pedido que a janela mostra, já no Helper.
+fn choose(shell: &Shell, helper: &FakeHelper, option: &str) {
+    let request = shell.until_request();
+    let sent = connects(helper).len();
+    shell.facade.choose_login_option(request.id, option.into());
+    wait_for_requests(helper, "connect", sent + 1);
+}
+
+#[test]
+fn the_login_option_is_saved_only_when_the_session_comes_up() {
+    let (shell, helper) = asked_for_an_option(&[checkpoint("alpha")]);
+    choose(&shell, &helper, "vpn");
+    helper.emit(connecting("alpha"));
+    helper.emit(failed("Login failed: Wrong user name or password"));
+    shell.until_title("Couldn’t connect");
+    assert_eq!(saved_option(&shell, "alpha"), None);
+
+    // O Connect seguinte pergunta de novo, e a que serve fica.
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 3);
+    helper.emit(several_options());
+    choose(&shell, &helper, "vpn_Username_Password");
+    helper.emit(connecting("alpha"));
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    assert_eq!(saved_option(&shell, "alpha").as_deref(), Some("vpn_Username_Password"));
+    assert_eq!(sent_options(&helper), [None, Some("vpn".into()), None, Some("vpn_Username_Password".into())]);
+
+    shell.press("Disconnect");
+    wait_for_requests(&helper, "disconnect", 1);
+    helper.emit(idle());
+    shell.until_title("Not connected");
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 5);
+    assert_eq!(sent_options(&helper)[4].as_deref(), Some("vpn_Username_Password"));
+}
+
+#[test]
+fn what_the_cli_changed_during_the_login_is_kept_when_the_option_is_saved() {
+    // O nome novo fica, e a opção entra.
+    let (shell, helper) = asked_for_an_option(&[checkpoint("alpha")]);
+    choose(&shell, &helper, "vpn");
+    write(&shell.dir, &[VpnProfile { name: "Acme".into(), ..checkpoint("alpha") }]);
+    helper.emit(connected("alpha"));
+    let s = shell.until_title("Connected");
+    assert_eq!((s.title.as_str(), saved_option(&shell, "alpha").as_deref()), ("Acme", Some("vpn")));
+
+    // Outro gateway, outra forma de login ou uma opção já preenchida: esta não serve.
+    let now = [
+        VpnProfile { host: "other.example".into(), ..checkpoint("alpha") },
+        VpnProfile { port: 4433, ..checkpoint("alpha") },
+        VpnProfile { auth_type: AuthType::Saml, username: None, ..checkpoint("alpha") },
+        VpnProfile { realm: Some("vpn_Corp".into()), ..checkpoint("alpha") },
+    ];
+    for now in now {
+        let (shell, helper) = asked_for_an_option(&[checkpoint("alpha")]);
+        choose(&shell, &helper, "vpn");
+        write(&shell.dir, std::slice::from_ref(&now));
+        helper.emit(connected("alpha"));
+        shell.until_title("Connected");
+        assert_eq!(saved_option(&shell, "alpha"), now.realm);
+    }
+}
+
+#[test]
+fn a_login_option_that_could_not_be_saved_is_told_in_the_log() {
+    let (shell, helper) = asked_for_an_option(&[checkpoint("alpha")]);
+    choose(&shell, &helper, "vpn");
+    host::lock(&shell.dir);
+    helper.emit(connected("alpha"));
+    shell.until_title("Connected");
+    host::unlock(&shell.dir);
+    let log = shell.facade.log_text();
+    assert!(log.contains("Warning: couldn’t save the login option: "), "{log}");
+}
+
+#[test]
+fn cancel_on_the_login_options_leaves_no_error_and_answers_late_are_ignored() {
+    let (shell, helper) = asked_for_an_option(&[checkpoint("alpha"), checkpoint("mike")]);
+    let request = shell.until_request();
+    // Uma opção que o gateway não ofereceu não fecha o pedido.
+    shell.facade.choose_login_option(request.id, "vpn_Missing".into());
+    assert_eq!(shell.next().request.as_ref(), Some(&request));
+
+    shell.facade.cancel_request(request.id);
+    let s = shell.next();
+    assert_eq!((&s.request, face(&s), status(&s, "alpha")), (&None, ("Not connected", Tone::Off, vec!["Connect"]), None));
+    assert_eq!(header(&s).subtitle, "Ready to connect.");
+    shell.facade.choose_login_option(request.id, "vpn".into());
+    select(&shell, "mike");
+    assert_eq!(connects(&helper).len(), 1);
+}
+
+#[test]
+fn a_profile_that_now_points_elsewhere_does_not_connect_with_the_option() {
+    let elsewhere = VpnProfile { host: "other.example".into(), ..checkpoint("alpha") };
+    for now in [vec![elsewhere], vec![]] {
+        let (shell, helper) = asked_for_an_option(&[checkpoint("alpha")]);
+        let request = shell.until_request();
+        write(&shell.dir, &now);
+        shell.facade.choose_login_option(request.id, "vpn".into());
+        let s = shell.next();
+        assert_eq!((&s.request, s.menu.state.as_str()), (&None, "Not connected"));
+        assert_eq!(connects(&helper).len(), 1);
+    }
+}
+
+#[test]
+fn the_login_options_go_away_with_a_new_login_or_the_helper() {
+    let (shell, helper) = asked_for_an_option(&[checkpoint("alpha"), checkpoint("mike")]);
+    shell.until_request();
+    helper.emit(connected("mike"));
+    let s = shell.until("the session of the CLI", |s| status(s, "mike").is_some());
+    assert_eq!((&s.request, status(&s, "alpha")), (&None, None));
+
+    let (shell, helper) = asked_for_an_option(&[checkpoint("alpha")]);
+    shell.until_request();
+    helper.vanish();
+    let s = shell.next();
+    assert_eq!((&s.request, face(&s).0), (&None, "Couldn’t connect"));
+
+    // Um Connect em outro Profile é outro login.
+    let (shell, helper) = asked_for_an_option(&[checkpoint("alpha"), checkpoint("mike")]);
+    shell.until_request();
+    shell.connect("mike");
+    let s = shell.next();
+    assert_eq!((&s.request, status(&s, "alpha")), (&None, None));
+    wait_for_requests(&helper, "connect", 2);
+    assert_eq!(connects(&helper), ["alpha", "mike"]);
+}
+
+#[test]
+fn the_login_options_stay_through_a_reopened_channel_and_show_the_window_once() {
+    let (shell, helper) = asked_for_an_option(&[checkpoint("alpha")]);
+    let request = shell.until_request();
+    assert_eq!(shell.raised(), 1);
+    write(&shell.dir, &[checkpoint("alpha"), checkpoint("mike")]);
+    helper.drop_connections();
+    let s = shell.until("the reread", |s| s.profiles.len() == 2);
+    assert_eq!((s.request.map(|r| r.id), shell.raised()), (Some(request.id), 0));
+}
+
+#[test]
+fn the_login_options_of_a_login_started_elsewhere_are_left_to_where_it_started() {
+    let (shell, helper) = Shell::with_helper(&[checkpoint("alpha")], connecting("alpha"));
+    shell.until_title("Connecting…");
+    helper.emit(several_options());
+    let s = shell.until_title("Couldn’t connect");
+    assert_eq!((&s.request, header(&s).subtitle.as_str()), (&None, SEVERAL));
+}
+
+#[test]
+fn the_login_options_of_an_identity_provider_say_so() {
+    let (shell, helper) = Shell::with_helper(&[VpnProfile { engine: Engine::Checkpoint, ..browser("alpha") }], idle());
+    shell.next();
+    helper.wait_for("status");
+    shell.press("Connect");
+    wait_for_requests(&helper, "connect", 1);
+    helper.emit(several_options());
+    let message = shell.until_request().message;
+    assert!(message.starts_with("alpha.example offers more than one way to sign in with an identity provider."), "{message}");
 }
 
 impl Shell {

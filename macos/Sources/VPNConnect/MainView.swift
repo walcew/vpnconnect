@@ -83,6 +83,7 @@ private extension View {
                 request: request,
                 onSubmit: { model.submitCode(request.id, $0) },
                 onTrust: { model.trustCertificate(request.id) },
+                onChoose: { model.chooseLoginOption(request.id, $0) },
                 onCancel: { model.cancelRequest(request.id) }
             )
             // Outro pedido é outra sheet, com o campo vazio.

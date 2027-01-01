@@ -35,6 +35,7 @@ final class AppModel: ObservableObject {
     }
     func submitCode(_ id: UInt64, _ code: String) { facade?.submitCode(id: id, code: code) }
     func trustCertificate(_ id: UInt64) { facade?.trustCertificate(id: id) }
+    func chooseLoginOption(_ id: UInt64, _ option: String) { facade?.chooseLoginOption(id: id, option: option) }
     func cancelRequest(_ id: UInt64) { facade?.cancelRequest(id: id) }
     func saveProfile(_ id: UInt64, _ draft: ProfileDraft, _ password: String) { facade?.saveProfile(id: id, draft: draft, password: password) }
     func closeEditor(_ id: UInt64) { facade?.closeEditor(id: id) }

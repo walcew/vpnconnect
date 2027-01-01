@@ -70,8 +70,8 @@ Os pedidos levam `client_type (TRAC)`, a família de cliente que o gateway esper
 
 ## Login pelo IdP
 
-1. **Informações do servidor**: pedido `ClientHello` com `:RequestData (:client_info (:client_type (TRAC) :client_version (1) :client_support_saml (true)))`. A resposta traz `connectivity_info:supported_data_tunnel_protocols`, uma lista com valores como `IPSec`, `SSL` e `L2TP`, e `login_options_data:login_options_list`, com as opções de login: cada uma tem `id`, `display_name` e `factors`, cujos `factor_type` dizem o tipo (`password`, `certificate`, `identity_provider`...). Sem `SSL` na lista, o login falha com "The gateway does not offer the SSL tunnel".
-2. **Opção de login**: com o `realm` do Profile preenchido, a opção com esse `id`, que precisa ter um fator `identity_provider`; vazio, a única opção com esse fator. Sem nenhuma, com várias (a mensagem lista os ids) ou com a opção do Profile inexistente ou de outro tipo, o login falha. O `realm` só aceita até 64 caracteres entre letras, dígitos, `_`, `-` e `.`, conferidos antes de qualquer login (`Invalid login option`). Num Profile com `auth: "password"` a regra é a mesma com o fator `password` (ver "Login por senha").
+1. **Informações do servidor**: pedido `ClientHello` com `:RequestData (:client_info (:client_type (TRAC) :client_version (1) :client_support_saml (true)))`. A resposta traz `connectivity_info:supported_data_tunnel_protocols`, uma lista com valores como `IPSec`, `SSL` e `L2TP`, e `login_options_data:login_options_list`, com as opções de login: cada uma tem `id`, `display_name` (o nome que a pessoa reconhece), `show_realm` e `factors`, cujos `factor_type` dizem o tipo (`password`, `certificate`, `identity_provider`...). `show_realm (0)` esconde a opção da pessoa (**inf**, pelo nome; os gateways de validação mandam 1). Sem `SSL` na lista, o login falha com "The gateway does not offer the SSL tunnel".
+2. **Opção de login**: com o `realm` do Profile preenchido, a opção com esse `id`, que precisa ter um fator `identity_provider`; vazio, a única opção com esse fator, sem contar as escondidas se uma visível serve. Com várias, o login termina para a pessoa escolher (ver "Escolha da opção de login"); sem nenhuma, ou com a opção do Profile inexistente ou de outro tipo, falha. O `realm` só aceita até 64 caracteres entre letras, dígitos, `_`, `-` e `.`, conferidos antes de qualquer login (`Invalid login option`). Num Profile com `auth: "password"` a regra é a mesma com o fator `password` (ver "Login por senha").
 3. **Início da autenticação**: pedido `UserPass` com `client_type`, `username` e `password` vazios (ofuscados), o `client_logging_data` e `selectedLoginOption (<id>)`. A resposta traz `authn_status (continue)`, o `session_id` da autenticação e o `prompt` ofuscado, que desofuscado é a URL do IdP (**ref**). O Engine só aceita uma URL `https://`.
 4. **Espera no navegador**: o Helper escuta em `127.0.0.1:7779`, a porta fixa para onde o portal do gateway manda o navegador no fim do login (**ref**), e só então emite `waiting-saml` com a URL do passo 3. Porta ocupada vira `disconnected` com "Local SSO port 7779 is already in use", que cita quem costuma ocupá-la (o Check Point Endpoint Security ou o snx-rs). A espera dura 120 s, o prazo do snx-rs.
 5. **Código**: o navegador chega com `GET /<código>`. O listener é o mesmo do SAML do Fortinet (`browser_login.rs`: limite de tamanho e de conexões, 400 para qualquer outro pedido e o login continua). Vale só `GET` com um código de 1 a 1024 caracteres entre letras, dígitos e `-_.~%=+` (**inf**; o snx-rs aceita também `OPTIONS`). Num gateway real (**obs**, 2026-12-28), o IdP abre em outra aba, e a página do portal entrega o código, de 60 letras e dígitos, num pedido de imagem em segundo plano. O Chrome trata esse pedido como acesso à rede local, que depende de permissão: o automatizado a nega sozinho (`LocalNetworkAccessPermissionDenied`), e o código só chega se alguém abrir o endereço por fora, como com o `curl`.
@@ -79,11 +79,24 @@ Os pedidos levam `client_type (TRAC)`, a família de cliente que o gateway esper
 
 A chave da sessão e o código do IdP ficam no Helper: não vão em evento, log nem resposta.
 
+### Escolha da opção de login
+
+Com o `realm` vazio e várias opções do método, só a pessoa sabe qual é a dela: o Engine não escolhe por ela nem tenta uma depois da outra, porque um login recusado repetido pode bloquear a conta. O login termina logo depois do `ClientHello`, sem nenhuma credencial enviada, e o `disconnected` leva as opções na ordem do gateway:
+
+```json
+{"state":"disconnected","reason":"The gateway offers several password logins; ...","login_options":[{"id":"vpn_Username_Password","name":"Username Password"},{"id":"vpn","name":"Standard"}]}
+```
+
+- `name` é o `display_name` sem caracteres de controle e cortado em 200; sem ele, vale o `id`. Uma opção com `id` fora do formato do `realm` fica de fora da lista.
+- O cliente conecta de novo com a escolhida no `realm`. A GUI pergunta, e grava a opção no Profile só quando a Sessão sobe: uma escolha errada não fica, e o próximo Connect pergunta outra vez. A CLI sai com `LOGIN_OPTION_REQUIRED` e as mesmas `login_options`.
+- Com o `realm` preenchido nada disso acontece: uma opção errada é o erro da tabela abaixo.
+- Na Reconexão automática, um gateway que passou a oferecer várias encerra a Sessão com `cause: expired`, sem `login_options`.
+
 ## Login por senha
 
 O gateway de validação deste modo (o da PMDF) oferece no `ClientHello` duas opções, `vpn` ("Standard") e `vpn_Username_Password`, cada uma com um único fator `password` e nenhuma de IdP (**obs**). O manual do gateway descreve usuário e senha seguidos de um código enviado ao e-mail corporativo (**obs**, no manual; o desafio em si ainda não foi visto no gateway).
 
-1. **Opção de login**: como no IdP, com o fator `password`. Num gateway com as duas opções acima o Profile precisa do `realm` (`vpn`); sem ele a mensagem lista os ids.
+1. **Opção de login**: como no IdP, com o fator `password`. Num gateway com as duas opções acima, um Profile sem `realm` passa pela escolha.
 2. **Início da autenticação**: o mesmo `UserPass` do IdP, com `username` (o do Profile, sem espaços nas pontas) e `password` (a do `connect`) ofuscados. Profile por senha sem usuário é recusado na resposta do `connect`.
 3. **Desafios**: `authn_status (continue)` traz o `session_id` da autenticação e o `prompt` ofuscado, que desofuscado é o pedido do gateway ao usuário (**ref**: snx-rs e cpyvpn mostram esse texto e mandam o que o usuário digitar). O Engine emite `waiting-otp` com `prompt` (sem caracteres de controle, cortado em 200; vazio vira um texto padrão) e espera que um cliente mande o OTP com o comando `otp` do Helper, por até 300 s. Depois manda o `MultiChallange` do passo 6 do IdP com o OTP em `user_input`. O gateway pode pedir outro passo; acima de 3 desafios seguidos o login falha.
 4. **Fim**: igual ao IdP. `done` com `is_authenticated (true)` entrega a sessão; `done` sem ele, já no `UserPass` (senha errada) ou depois do OTP, é `cause: login-failed`. Um `UserPass` que responde `done` direto, sem desafio, conclui o login sem OTP.
@@ -106,7 +119,7 @@ Só a recusa explícita do gateway nos passos 3 e 6 leva `cause: login-failed`; 
 | `realm` sem opção com esse `id` | `disconnected` | "The gateway has no login option <id>; available: <ids>" |
 | `realm` de opção sem o fator do método | `disconnected` | "Login option <id> is not an identity provider login" (ou "a password login") |
 | `realm` vazio e nenhuma opção do método | `disconnected` | "The gateway offers no identity provider login" (ou "no password login") |
-| `realm` vazio e várias opções do método | `disconnected` | "The gateway offers several identity provider logins; set the login option to one of: <ids>" (ou "password logins") |
+| `realm` vazio e várias opções do método | `disconnected`, `login_options` | "The gateway offers several identity provider logins; set the login option to one of: <ids>" (ou "password logins") |
 | Porta do listener ocupada | `disconnected` | "Local SSO port <porta> is already in use; close the app using it (e.g. Check Point Endpoint Security or snx-rs) and try again" |
 | Sem código em 120 s | `disconnected` | "Identity provider login timed out after 120 s" |
 | Sem OTP em 300 s | `disconnected` | "No OTP was entered within 300 s" |

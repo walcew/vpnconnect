@@ -3,18 +3,18 @@
 //! | saída | quando | `code` no `--json` |
 //! |---|---|---|
 //! | 0 | sucesso | — |
-//! | 1 | recusa do Helper, do gateway ou da checagem antes de conectar; pedido de administrador recusado, sem quem o responda ou falho no `helper install`/`uninstall` | `HELPER_REFUSED`, `PROFILE_NOT_FOUND`, `PROFILE_AMBIGUOUS`, `PROFILE_NAME_TAKEN`, `INVALID_DNS_DOMAIN`, `INVALID_ROUTE`, `INVALID_CERT_DIGEST`, `OTP_REQUIRED`, `CREDENTIALS_MISSING`, `SESSION_ACTIVE`, `CERT_UNTRUSTED`, `NO_OTP_PENDING`, `LOGIN_FAILED`, `CONNECT_FAILED`, `CONNECT_CANCELLED`, `TIMEOUT`, `HELPER_INSTALL_CANCELLED`, `ELEVATION_DENIED`, `HELPER_INSTALL_FAILED` |
+//! | 1 | recusa do Helper, do gateway ou da checagem antes de conectar; pedido de administrador recusado, sem quem o responda ou falho no `helper install`/`uninstall` | `HELPER_REFUSED`, `PROFILE_NOT_FOUND`, `PROFILE_AMBIGUOUS`, `PROFILE_NAME_TAKEN`, `INVALID_DNS_DOMAIN`, `INVALID_ROUTE`, `INVALID_CERT_DIGEST`, `OTP_REQUIRED`, `CREDENTIALS_MISSING`, `SESSION_ACTIVE`, `CERT_UNTRUSTED`, `LOGIN_OPTION_REQUIRED`, `NO_OTP_PENDING`, `LOGIN_FAILED`, `CONNECT_FAILED`, `CONNECT_CANCELLED`, `TIMEOUT`, `HELPER_INSTALL_CANCELLED`, `ELEVATION_DENIED`, `HELPER_INSTALL_FAILED` |
 //! | 255 | falha da CLI: argumento, falha interna (IO, saída fechada), Helper inacessível | `INVALID_ARGUMENT`, `CLI_ERROR`, `HELPER_UNAVAILABLE`, `HELPER_UNAUTHORIZED`, `HELPER_NOT_INSTALLED`, `HELPER_OUTDATED` |
 //! | 130 | Ctrl-C | — |
 //!
 //! Com `--json`, a stdout leva só o JSON do resultado, numa linha, e o erro sai na stderr como
-//! `{"error":{"code","message"}}`, mais `cert_digest` no `CERT_UNTRUSTED`. Sem ele, a stderr
-//! leva só a mensagem.
+//! `{"error":{"code","message"}}`, mais `cert_digest` no `CERT_UNTRUSTED` e `login_options` no
+//! `LOGIN_OPTION_REQUIRED`. Sem ele, a stderr leva só a mensagem, com a lista das opções de login.
 
 use serde_json::{json, Value};
 
 use super::console;
-use crate::helper_client::HelperError;
+use crate::helper_client::{HelperError, Question};
 
 pub const EXIT_REFUSED: u8 = 1;
 pub const EXIT_FAILURE: u8 = 255;
@@ -26,13 +26,13 @@ pub struct CliError {
     pub exit: u8,
     pub code: &'static str,
     pub message: String,
-    /// sha256 do certificado recusado, só no `CERT_UNTRUSTED`.
-    pub cert_digest: Option<String>,
+    /// O que a pessoa decide antes de conectar de novo, só no `CERT_UNTRUSTED` e no `LOGIN_OPTION_REQUIRED`.
+    pub question: Option<Question>,
 }
 
 impl CliError {
     pub fn failure(code: &'static str, message: impl Into<String>) -> Self {
-        Self { exit: EXIT_FAILURE, code, message: message.into(), cert_digest: None }
+        Self { exit: EXIT_FAILURE, code, message: message.into(), question: None }
     }
 
     /// Falha interna da CLI (IO, saída fechada), não de argumento nem do Helper.
@@ -41,7 +41,7 @@ impl CliError {
     }
 
     pub fn refused(code: &'static str, message: impl Into<String>) -> Self {
-        Self { exit: EXIT_REFUSED, code, message: message.into(), cert_digest: None }
+        Self { exit: EXIT_REFUSED, code, message: message.into(), question: None }
     }
 }
 
@@ -87,12 +87,19 @@ impl Out {
     pub fn fail(&self, e: CliError) -> u8 {
         if self.json {
             let mut error = json!({"code": e.code, "message": e.message});
-            if let Some(digest) = e.cert_digest {
-                error["cert_digest"] = json!(digest);
+            match e.question {
+                Some(Question::Certificate(digest)) => error["cert_digest"] = json!(digest),
+                Some(Question::LoginOption(options)) => error["login_options"] = json!(options),
+                None => {}
             }
             eprintln!("{}", console::json(json!({ "error": error }).to_string()));
         } else {
-            eprintln!("{}{}", console::stderr_mark(&e.message), e.message);
+            let mut text = e.message;
+            if let Some(Question::LoginOption(options)) = e.question {
+                let width = options.iter().map(|o| o.id.len()).max().unwrap_or_default();
+                text.extend(options.iter().map(|o| format!("\n  {:width$}  {}", o.id, o.name)));
+            }
+            eprintln!("{}{text}", console::stderr_mark(&text));
         }
         e.exit
     }

@@ -104,7 +104,7 @@ impl CheckPoint {
             return Err("A Check Point password Profile needs a user name".into());
         }
         let login_option = profile.realm.clone().unwrap_or_default();
-        if login_option.len() > MAX_LOGIN_OPTION_LEN || !login_option.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) {
+        if !login_option.is_empty() && !valid_login_option(&login_option) {
             return Err("Invalid login option".into());
         }
         Ok(Self {
@@ -204,8 +204,9 @@ impl CheckPoint {
             [] => Err(Failed(format!("The gateway offers no {} login", kind))),
             several => {
                 let reason = format!("The gateway offers several {} logins; set the login option to one of: {}", kind, ids(several));
+                // A de id fora do formato fica de fora: escolhida, o próximo `connect` a recusaria.
                 let option = |o: &&Sexp| {
-                    let id = o.text("id")?;
+                    let id = o.text("id").filter(|id| valid_login_option(id))?;
                     let name = o.text("display_name").map(clean).filter(|n| !n.is_empty()).unwrap_or_else(|| id.into());
                     Some(LoginOption { id: id.into(), name })
                 };
@@ -284,6 +285,11 @@ impl CheckPoint {
             ],
         )
     }
+}
+
+/// O id de opção de login que um Profile pode guardar.
+fn valid_login_option(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_LOGIN_OPTION_LEN && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
 }
 
 /// Texto do gateway que chega ao usuário: sem caracteres de controle e cortado em `MAX_ERROR_MESSAGE`.

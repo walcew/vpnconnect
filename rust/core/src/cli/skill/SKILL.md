@@ -61,6 +61,7 @@ Ask the human, then wait. Never guess or work around these:
 - SAML login and OTP, unless the human gave you the means to do them (see Agent login). Without the means, the human signs in on the browser page, or reads you the code from their authenticator or e-mail.
 - FortiToken push, and any approval on the phone, passkey or captcha during a login.
 - Trusting a certificate (`profile trust`, `--auto-trust`): the human decides after checking the digest.
+- The login option of a Check Point gateway that offers several: only the human knows which one is theirs.
 <!-- macos -->
 - The administrator permission of the Helper install: the human types the password in the macOS dialog, or answers the Windows prompt.
 <!-- windows -->
@@ -91,8 +92,9 @@ vpnconnect otp <code> --json
 4. A SAML Profile, Fortinet or Check Point, prints the login URL on stderr and opens the default browser; `--browser "<command>"` opens it with that command instead, and `--no-browser` only prints it. With the means to sign in yourself, follow Agent login. Otherwise, and for a FortiToken push (stderr says it waits for the phone), run `connect` in the background, read stderr, tell the human what to do (show the URL, ask for the approval) and wait for the exit.
 5. A Check Point password Profile may stop in `waiting-otp`: the gateway accepted the password and asks for an OTP, often a code it sends by e-mail. `connect` prints the gateway's prompt on stderr and keeps waiting. Get the code the prompt describes (see Agent login), then send it with `vpnconnect otp <code>` while `connect` still runs; `connect` then finishes by itself. The e-mail can be slow: give `connect` a longer `--timeout`. `NO_OTP_PENDING` means no login is waiting for a code (it ended or never asked). A wrong code ends the login with `LOGIN_FAILED`.
 6. On `CERT_UNTRUSTED` the error carries `cert_digest`. Show the human the digest and the command `vpnconnect profile trust <profile> <digest>`, then stop. The human verifies the certificate and runs it. Run it yourself only when the human, having seen this digest, tells you to.
-7. `HELPER_NOT_INSTALLED` and `HELPER_OUTDATED` mean the Helper needs `vpnconnect helper install`; tell the human (see Helper).
-8. If the session comes up in full tunnel, `connect` still exits 0 and prints a warning on stderr. Tell the human (see Full tunnel).
+7. On `LOGIN_OPTION_REQUIRED` a Check Point gateway offers several logins and the Profile names none. The error carries `login_options`, each with `id` and `name`; no credential was sent. Show the human the names, save the one they pick with `vpnconnect profile edit <profile> --realm <id>` and connect again. Do not try them one by one: a login refused again and again can lock the account.
+8. `HELPER_NOT_INSTALLED` and `HELPER_OUTDATED` mean the Helper needs `vpnconnect helper install`; tell the human (see Helper).
+9. If the session comes up in full tunnel, `connect` still exits 0 and prints a warning on stderr. Tell the human (see Full tunnel).
 
 <!-- macos -->
 Ctrl-C or SIGINT during `connect` cancels the pending login and exits 130. After a successful `connect` there is nothing to keep running.
@@ -208,8 +210,9 @@ A Profile is a saved gateway: engine (`fortinet` or `checkpoint`), host, port, a
 vpnconnect profile ls --json
 vpnconnect profile show <profile> --json
 vpnconnect profile add --name <name> --host <host> --auth password --username <user> --dns-domain corp.example.com
-vpnconnect profile add --engine checkpoint --name <name> --host <host> --realm <login-option>
-vpnconnect profile add --engine checkpoint --name <name> --host <host> --auth password --username <user> --realm <login-option>
+vpnconnect profile add --engine checkpoint --name <name> --host <host>
+vpnconnect profile add --engine checkpoint --name <name> --host <host> --auth password --username <user>
+vpnconnect profile edit <profile> --realm <login-option>
 vpnconnect profile edit <profile> --port 443
 vpnconnect profile edit <profile> --route 10.0.0.0/8 --route 172.16.0.0/12
 vpnconnect profile rm <profile>
@@ -223,7 +226,7 @@ vpnconnect profile untrust <profile> <sha256>
 - `profile add` and `profile edit` take the same flags, and `edit` changes only the flags passed. `--dns-domain` repeats and replaces the whole list; `--clear-dns-domains` empties it. `--route` and `--clear-routes` work the same way for the networks (see Full tunnel).
 - `--engine fortinet|checkpoint` is a `profile add` flag only: the engine is chosen at creation and `profile edit` cannot change it. Fortinet is the default. Ask the human which one the gateway is; there is no detection.
 - For Fortinet, `--realm` selects the gateway realm for password or SAML login. For a gateway URL ending in `/example`, pass `--realm example`. Leave it empty for the default realm.
-- A Check Point Profile has port 443 and `--auth saml` as defaults. With `saml` it signs in through the identity provider, in the browser, without user name or password (`profile set-password` on it is refused with `INVALID_ARGUMENT`). With `--auth password` it takes `--username` and a saved password, like a Fortinet one, and the gateway may ask for an OTP during the login (see Connect). `--otp-required` is refused with `INVALID_ARGUMENT` on any Check Point Profile, on `add` and on `edit`. Which method the gateway uses is the human's answer, not a guess. `--realm` holds the login option id (the gateway's id for its identity provider or password login); leave it out when the gateway offers a single option of the Profile's method, and ask the human for the id when `connect` fails because the gateway offers several (the error lists them). No command lists the options.
+- A Check Point Profile has port 443 and `--auth saml` as defaults. With `saml` it signs in through the identity provider, in the browser, without user name or password (`profile set-password` on it is refused with `INVALID_ARGUMENT`). With `--auth password` it takes `--username` and a saved password, like a Fortinet one, and the gateway may ask for an OTP during the login (see Connect). `--otp-required` is refused with `INVALID_ARGUMENT` on any Check Point Profile, on `add` and on `edit`. Which method the gateway uses is the human's answer, not a guess. `--realm` holds the login option id (the gateway's id for its identity provider or password login); leave it out when you create the Profile. Only a gateway with several options of the Profile's method needs it, and `connect` then fails with `LOGIN_OPTION_REQUIRED` and lists them (see Connect); no command lists them before that. `--realm ""` clears it, to choose again.
 - A Check Point gateway announces DNS suffixes, and only names under them go to the VPN DNS. If the internal names fall outside those suffixes (an internal host does not resolve although `status` is `connected`), the Profile needs `--dns-domain` for each domain: `profile edit <profile> --dns-domain corp.example.com`. The Profile list replaces the gateway's, so include every domain you still need. Ask the human which domains; do not guess them.
 <!-- macos -->
 - The password goes in through stdin only, never as an argument: `printf '%s' "$PW" | vpnconnect profile set-password <profile> --password-stdin`. Read `$PW` from the human or a secret store into the pipe, not into a file. `profile show` reports `has_password`; no command prints the password.
@@ -263,7 +266,7 @@ vpnconnect helper uninstall
 
 ## Output and exit codes
 
-Without `--json`, stdout is for people. With `--json`, stdout carries only JSON, on one line (`watch` is NDJSON either way). Progress, warnings and the SAML URL go to stderr. Errors go to stderr as `{"error":{"code","message"}}`, plus `cert_digest` for `CERT_UNTRUSTED`. The CLI never prompts, even with a terminal. Branch on `code`, not on the message; the one exception is the timed-out login of Agent login.
+Without `--json`, stdout is for people. With `--json`, stdout carries only JSON, on one line (`watch` is NDJSON either way). Progress, warnings and the SAML URL go to stderr. Errors go to stderr as `{"error":{"code","message"}}`, plus `cert_digest` for `CERT_UNTRUSTED` and `login_options` for `LOGIN_OPTION_REQUIRED`. The CLI never prompts, even with a terminal. Branch on `code`, not on the message; the one exception is the timed-out login of Agent login.
 
 | Exit | Meaning |
 |---|---|
@@ -285,6 +288,7 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `CREDENTIALS_MISSING` | 1 | No saved password; ask the human, then `profile set-password` |
 | `SESSION_ACTIVE` | 1 | A session is up or signing in; keep it. `connect` does not replace it (see Connect), `profile rm` does not delete its Profile (see Profiles) and `helper install`/`uninstall` do not change the Helper under it (see Helper) |
 | `CERT_UNTRUSTED` | 1 | The gateway certificate is unknown; show `cert_digest` to the human |
+| `LOGIN_OPTION_REQUIRED` | 1 | The Check Point gateway offers several logins; the human picks one of `login_options`, then `profile edit --realm <id>` |
 | `NO_OTP_PENDING` | 1 | `otp` found no login waiting for an OTP; check `status`, do not loop |
 | `LOGIN_FAILED` | 1 | The gateway rejected the login (password, OTP, push or the browser login, SAML/IdP); ask the human, do not loop |
 | `CONNECT_FAILED` | 1 | The connection failed for another reason, such as the network or a login that timed out; report the message (a timed-out Agent login may be tried once more) |
