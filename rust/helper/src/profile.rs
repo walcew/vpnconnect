@@ -2,6 +2,7 @@
 
 use std::net::Ipv4Addr;
 
+use serde::de::IgnoredAny;
 use serde::Deserialize;
 
 use crate::net::Route;
@@ -13,6 +14,8 @@ pub enum Auth {
     Password,
     /// Navegador externo; sem username nem senha.
     Saml,
+    /// OpenVPN: só o certificado, sem username nem senha.
+    Certificate,
 }
 
 /// O Engine do Profile; sem o campo, Fortinet (Profiles de antes do Check Point).
@@ -22,6 +25,78 @@ pub enum EngineKind {
     #[default]
     Fortinet,
     Checkpoint,
+    Openvpn,
+}
+
+/// O que o Arquivo .ovpn define, só no Engine OpenVPN. Os certificados vêm em DER, em base64.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct OpenVpn {
+    pub remotes: Vec<Remote>,
+    pub ca: Vec<String>,
+    /// O certificado do cliente e os intermediários dele; vazio no login só por senha.
+    pub cert: Vec<String>,
+    /// A proteção do canal de controle; a chave vai no corpo do `connect`.
+    pub control_key: Option<ControlKey>,
+    pub cipher: Option<String>,
+    /// As que o gateway pode escolher; vazia, valem as que o Engine fala.
+    pub data_ciphers: Vec<String>,
+    /// A de um gateway que não negocia.
+    pub data_ciphers_fallback: Option<String>,
+    pub static_challenge: Option<IgnoredAny>,
+    /// O certificado do gateway precisa dizer que é de servidor.
+    pub remote_cert_tls: bool,
+    pub verify_x509_name: Option<VerifyName>,
+    pub tls_version_min: Option<String>,
+    /// Em segundos; valem se o gateway não mandar os dele.
+    pub ping: Option<u32>,
+    pub ping_restart: Option<u32>,
+    pub tun_mtu: Option<u32>,
+    /// Em CIDR IPv4, pela VPN; a `0.0.0.0/0` vale.
+    pub routes: Vec<String>,
+    /// Ignora as rotas e o DNS que o gateway manda.
+    pub route_nopull: bool,
+    pub redirect_gateway: bool,
+    pub dns_servers: Vec<Ipv4Addr>,
+    pub dns_domains: Vec<String>,
+    /// O enquadramento de compressão.
+    pub compress: Option<IgnoredAny>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Remote {
+    pub host: String,
+    pub port: u16,
+    pub proto: Proto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Proto {
+    Udp,
+    Tcp,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ControlKey {
+    /// `tls-auth`, `tls-crypt` ou `tls-crypt-v2`.
+    pub kind: String,
+}
+
+/// O nome que o certificado do gateway tem de ter (`verify-x509-name`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct VerifyName {
+    pub name: String,
+    pub matches: NameMatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NameMatch {
+    /// O sujeito inteiro.
+    Subject,
+    Name,
+    NamePrefix,
 }
 
 /// Só o que o Helper usa; o resto é ignorado.
@@ -33,7 +108,7 @@ pub struct Profile {
     pub host: String,
     pub port: u16,
     pub auth: Auth,
-    /// Vazio no SAML.
+    /// Vazio no SAML e no login só por certificado.
     #[serde(default)]
     pub username: String,
     #[serde(default)]
@@ -61,4 +136,6 @@ pub struct Profile {
     /// do gateway para o método do Profile e, com várias, o `connect` termina com a lista delas.
     #[serde(default)]
     pub realm: Option<String>,
+    #[serde(default)]
+    pub openvpn: Option<OpenVpn>,
 }

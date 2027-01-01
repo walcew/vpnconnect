@@ -4,6 +4,7 @@ mod engine;
 mod fortinet;
 mod http;
 mod net;
+mod openvpn;
 mod profile;
 mod protocol;
 mod server;
