@@ -614,7 +614,7 @@ async fn otp_wait_times_out_with_a_clear_reason() {
 }
 
 #[tokio::test]
-async fn several_password_options_without_realm_list_the_ids() {
+async fn several_password_options_without_realm_come_back_for_the_person_to_choose() {
     let gw = FakeCheckpoint::start(password_options()).await;
     let (path, _os) = start(&gw, None).await;
     let mut c = client(&path).await;
@@ -623,7 +623,39 @@ async fn several_password_options_without_realm_list_the_ids() {
     let state = next_state_after(&mut c, password_connect_cmd(profile, CP_PASSWORD)).await;
     let reason = state["reason"].as_str().unwrap();
     assert!(reason.contains(&format!("several password logins; set the login option to one of: vpn_Corp_Pass, {}", PASSWORD_OPTION)), "{}", reason);
+    // Na ordem do gateway, e só as do método do Profile.
+    assert_eq!(state["login_options"], json!([{"id": "vpn_Corp_Pass", "name": "Corp Pass"}, {"id": PASSWORD_OPTION, "name": "Standard"}]));
+    assert!(state.get("cause").is_none(), "{}", state);
     assert!(gw.requests().iter().all(|r| r.text("RequestHeader:type") == Some("ClientHello")), "the login started");
+}
+
+/// Conecta por senha com o `realm` dado num gateway que esconde `hidden`: o primeiro estado que não seja
+/// `connecting` e a opção que o login levou, se começou.
+async fn login_with_hidden(hidden: &[&'static str], realm: Option<&str>) -> (Value, Option<String>) {
+    let gw = FakeCheckpoint::start(CheckpointOptions { hidden_options: hidden.to_vec(), ..password_options() }).await;
+    let (path, _os) = start(&gw, None).await;
+    let mut c = client(&path).await;
+    let mut profile = gw.password_profile();
+    profile["realm"] = json!(realm);
+    let state = next_state_after(&mut c, password_connect_cmd(profile, CP_PASSWORD)).await;
+    let login = gw.requests().into_iter().find(|r| r.text("RequestHeader:type") == Some("UserPass"));
+    (state, login.and_then(|l| l.text("RequestData:selectedLoginOption").map(str::to_string)))
+}
+
+#[tokio::test]
+async fn an_option_the_gateway_hides_is_left_out_while_a_visible_one_fits() {
+    let (state, option) = login_with_hidden(&["vpn_Corp_Pass"], None).await;
+    assert_eq!((&state["state"], option.as_deref()), (&json!("waiting-otp"), Some(PASSWORD_OPTION)));
+    // Escrita no Profile, a escondida ainda vale.
+    let (_, option) = login_with_hidden(&[PASSWORD_OPTION], Some(PASSWORD_OPTION)).await;
+    assert_eq!(option.as_deref(), Some(PASSWORD_OPTION));
+}
+
+#[tokio::test]
+async fn options_all_hidden_are_offered_as_if_visible() {
+    let (state, option) = login_with_hidden(&["vpn_Corp_Pass", PASSWORD_OPTION], None).await;
+    let ids: Vec<_> = state["login_options"].as_array().unwrap().iter().map(|o| o["id"].clone()).collect();
+    assert_eq!((ids, option), (vec![json!("vpn_Corp_Pass"), json!(PASSWORD_OPTION)], None));
 }
 
 #[tokio::test]
@@ -1083,7 +1115,7 @@ fn engine(gw: &FakeCheckpoint) -> super::CheckPoint {
 async fn engine_login(engine: &mut super::CheckPoint) -> Result<(), String> {
     use crate::engine::{Credentials, Engine, LoginError};
     let credentials = Credentials { password: CP_PASSWORD.into(), otp: None };
-    engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e))| e)
+    engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::NeedsOption(e, _))| e)
 }
 
 async fn open(engine: &super::CheckPoint) -> Result<crate::engine::Tunnel, TunnelError> {
@@ -1266,6 +1298,25 @@ async fn otp_asked_in_the_silent_login_ends_expired_without_waiting() {
     // Direto ao `disconnected`, sem `waiting-otp`.
     let state = next_state(&mut c).await;
     assert_dropped(&state, &os, "expired", "The gateway asked for an OTP code");
+    assert_eq!(gw.logins(), 1);
+}
+
+#[tokio::test]
+async fn several_options_in_the_silent_login_end_expired_without_asking() {
+    let gw = FakeCheckpoint::start(CheckpointOptions { no_otp: true, login_options: Some(vec![(PASSWORD_OPTION, "password")]), ..Default::default() }).await;
+    let (path, os, _session) = start_built(&gw, Tuning::default(), |s| s.with_reconnect(quick_reconnect())).await;
+    let mut c = client(&path).await;
+    let mut profile = gw.password_profile();
+    profile["realm"] = Value::Null;
+    let state = next_state_after(&mut c, resumable(password_connect_cmd(profile, CP_PASSWORD))).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+    gw.offer_another_password_option();
+    gw.expire_session();
+    gw.close_tunnel();
+    assert_resuming(&mut c).await;
+    let state = next_state(&mut c).await;
+    assert_dropped(&state, &os, "expired", "The gateway asked for a login option");
+    assert!(state.get("login_options").is_none(), "{}", state);
     assert_eq!(gw.logins(), 1);
 }
 

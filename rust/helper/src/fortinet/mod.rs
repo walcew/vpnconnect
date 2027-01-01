@@ -352,7 +352,7 @@ mod tests {
 
     async fn login(engine: &mut Fortinet) -> Result<(), String> {
         let credentials = Credentials { password: PASSWORD.into(), otp: None };
-        engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e))| e)
+        engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::NeedsOption(e, _))| e)
     }
 
     async fn open(engine: &Fortinet) -> Result<Tunnel, TunnelError> {

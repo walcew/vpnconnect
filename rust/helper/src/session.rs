@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::JoinSet;
 
 use crate::checkpoint::CheckPoint;
-use crate::engine::{Credentials, Engine, LoginError, Tuning, Tunnel, TunnelError, Waiting};
+use crate::engine::{Credentials, Engine, LoginError, LoginOption, Tuning, Tunnel, TunnelError, Waiting};
 use crate::fortinet::Fortinet;
 use crate::net::{self, Os, Packets, TunnelConfig};
 use crate::profile::{Auth, EngineKind, Profile};
@@ -76,6 +76,8 @@ enum End {
     Failed(String),
     /// O gateway recusou o login: `disconnected` com `cause: login-failed`.
     Refused(String),
+    /// O gateway oferece várias opções de login e o Profile não diz qual: `disconnected` com `login_options`.
+    NeedsOption(String, Vec<LoginOption>),
     /// Já conectada, caiu ou expirou.
     Lost(String, Cause),
 }
@@ -130,6 +132,9 @@ pub enum State {
         /// outras falhas antes de conectar e na desconexão normal.
         #[serde(skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
+        /// As opções de login entre as quais a pessoa escolhe, na ordem do gateway, quando é essa a causa.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        login_options: Vec<LoginOption>,
     },
     Connecting {
         profile_id: String,
@@ -261,7 +266,7 @@ impl Session {
         Self {
             os,
             trust: Arc::new(trust),
-            inner: Mutex::new(Inner { state: State::Disconnected { reason: None, cert_digest: None, cause: None }, cancel: None, stopping: false, otp: None }),
+            inner: Mutex::new(Inner { state: State::Disconnected { reason: None, cert_digest: None, cause: None, login_options: Vec::new() }, cancel: None, stopping: false, otp: None }),
             applied: Mutex::default(),
             events: broadcast::channel(256).0,
             network: Notify::new(),
@@ -390,10 +395,15 @@ impl Session {
             // nem a sessão presa em connecting/connected.
             let s = session.clone();
             let run = tokio::spawn(async move { s.drive(&profile, &mut engine, &credentials, auto_reconnect, &cancel).await });
+            let mut login_options = Vec::new();
             let (reason, cause) = match run.await {
                 Ok(End::Stopped) => (None, None),
                 Ok(End::Failed(reason)) => (Some(reason), None),
                 Ok(End::Refused(reason)) => (Some(reason), Some(Cause::LoginFailed)),
+                Ok(End::NeedsOption(reason, options)) => {
+                    login_options = options;
+                    (Some(reason), None)
+                }
                 Ok(End::Lost(reason, cause)) => (Some(reason), Some(cause)),
                 Err(e) => {
                     session.teardown();
@@ -408,7 +418,7 @@ impl Session {
             inner.otp = None;
             // Só a recusa de certificado deste connect põe o digest no estado.
             let cert_digest = reason.as_ref().and_then(|_| tls.refused_digest());
-            Self::set_state(&mut inner, &session.events, State::Disconnected { reason, cert_digest, cause });
+            Self::set_state(&mut inner, &session.events, State::Disconnected { reason, cert_digest, cause, login_options });
         });
         Ok(())
     }
@@ -547,6 +557,7 @@ impl Session {
                 Ok(()) => {}
                 Err(LoginError::Refused(e)) => return End::Refused(e),
                 Err(LoginError::Failed(e) | LoginError::NeedsOtp(e)) => return End::Failed(e),
+                Err(LoginError::NeedsOption(e, options)) => return End::NeedsOption(e, options),
             },
             _ = cancel.notified() => return End::Stopped,
         };
@@ -815,7 +826,7 @@ impl Session {
     }
 
     /// Refaz o login com as credenciais do `connect` sem nunca esperar o usuário: se o gateway pede
-    /// navegador, push ou código, a reconexão desiste, sem estado `waiting-*`.
+    /// navegador, push, código ou a escolha da opção de login, a reconexão desiste, sem estado `waiting-*`.
     async fn silent_login<E: Engine>(&self, engine: &mut E, credentials: &Credentials) -> Result<(), Retry> {
         let asked = Mutex::new(None);
         let abort = Notify::new();
@@ -833,7 +844,11 @@ impl Session {
             r = engine.login(credentials, &waiting) => r,
             _ = abort.notified() => Ok(()),
         };
-        let what = asked.lock().unwrap().take().or(matches!(r, Err(LoginError::NeedsOtp(_))).then_some("an OTP code"));
+        let what = asked.lock().unwrap().take().or(match r {
+            Err(LoginError::NeedsOtp(_)) => Some("an OTP code"),
+            Err(LoginError::NeedsOption(..)) => Some("a login option"),
+            _ => None,
+        });
         if let Some(what) = what {
             self.log(format!("automatic login needs {}: giving up", what));
             return Err(Retry::GiveUp(End::Lost(format!("The gateway asked for {} to log in again; connect again", what), Cause::Expired)));
@@ -845,7 +860,7 @@ impl Session {
                 // Nunca outra tentativa: repetir a senha recusada pode bloquear a conta.
                 Err(Retry::GiveUp(End::Lost("The gateway refused the saved password; connect again".into(), Cause::Expired)))
             }
-            Err(LoginError::Failed(e) | LoginError::NeedsOtp(e)) => Err(Retry::Later(e)),
+            Err(LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::NeedsOption(e, _)) => Err(Retry::Later(e)),
         }
     }
 
