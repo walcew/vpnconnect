@@ -45,7 +45,9 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
             save(out, &store, p)?;
         }
         ProfileCmd::Export { profile } => {
-            let file = profile_file::of(&target::resolve(&profile)?);
+            let p = target::resolve(&profile)?;
+            let file = profile_file::content(&p)
+                .map_err(|m| CliError::refused("INVALID_PROFILE_FILE", format!("Cannot export '{}': {m}", p.name)))?;
             out.emit(&file, || format!("{}\n", console::json(format!("{file:#}"))));
         }
         ProfileCmd::Import { file, name, trust_certs } => {

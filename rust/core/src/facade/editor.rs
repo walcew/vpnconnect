@@ -5,7 +5,6 @@ use crate::models::{AuthType, Engine, VpnProfile};
 use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, ProfileStore};
 use crate::wording::the_vault;
 
-use super::log_buffer::plain;
 use super::snapshot::{browser_label, button, engine_label, fingerprint, Command, PanelButton};
 
 /// O que a pessoa digita, do jeito que está nos campos. Fica na casca até o Save. A senha vai à parte,
@@ -454,8 +453,7 @@ impl Editor {
     }
 
     /// Mostra o Profile de um arquivo no lugar do que estava na sheet.
-    pub fn fill(&mut self, file_name: &str, profile: &VpnProfile) {
-        let file = shortened(&plain(file_name));
+    pub fn fill(&mut self, file: &str, profile: &VpnProfile) {
         let notice = match profile.trusted_certs.len() {
             0 => format!("Filled in from {file}. Check the gateway before you save."),
             1 => format!("Filled in from {file}, which trusts 1 certificate. Check the gateway and the certificate before you save."),

@@ -1378,6 +1378,15 @@ fn profile_import_refuses_what_is_not_a_profile_file_and_saves_nothing() {
         // O "a" é o cirílico, e a marca de direção inverte o que vem depois.
         (&with("host", json!("vpn.ex\u{430}mple.com")), "gateway"),
         (&with("name", json!("Corp\u{202e}x")), "name"),
+        // Na lista, estes seriam iguais a "Corp".
+        (&with("name", json!("Co\u{200b}rp")), "name has invisible"),
+        (&with("name", json!("Corp\u{200d}")), "name has invisible"),
+        (&with("name", json!("Corp\u{e0041}")), "name has invisible"),
+        (&with("name", json!("x".repeat(70_000))), "name is too long"),
+        (&with("realm", json!("x".repeat(70_000))), "realm is too long"),
+        (&with("host", json!("-vpn.example.com")), "gateway"),
+        (&with("host", json!(format!("{}.example.com", "x".repeat(250)))), "gateway"),
+        (&json!({"version": 0, "profile": shared_corp()["profile"]}).to_string(), "not a VPN Connect Profile file"),
         (&with("dns_domains", json!(["bad_domain!"])), "Invalid DNS domain"),
         (&with("routes", json!(["0.0.0.0/0"])), "Invalid network"),
         (&with("trusted_certs", json!(["abc"])), "sha256"),
@@ -1393,6 +1402,45 @@ fn profile_import_refuses_what_is_not_a_profile_file_and_saves_nothing() {
 
     let missing = home.0.join("missing.vpnconnect");
     assert_refused(&home.run(&["profile", "import", missing.to_str().unwrap(), "--json"]), 255, "INVALID_ARGUMENT");
+}
+
+#[test]
+fn a_refused_value_of_the_file_does_not_reach_the_terminal_as_it_came() {
+    let home = Home::new();
+    for key in ["dns_domains", "routes"] {
+        let mut file = shared_corp();
+        file["profile"][key] = json!(["\u{1b}[31mbad\u{202e}\nvalue"]);
+        let file = home.file("bad.vpnconnect", file.to_string());
+        let out = home.run(&["profile", "import", &file]);
+        assert_eq!(out.status.code(), Some(1));
+        let shown = text(&out.stderr);
+        assert!(shown.contains("bad") && shown.trim_end().chars().all(|c| !c.is_control() && c != '\u{202e}'), "{shown:?}");
+    }
+}
+
+#[test]
+fn profile_import_keeps_an_emoji_in_the_name_and_a_repeated_certificate_once() {
+    let home = Home::new();
+    let mut file = shared_corp();
+    file["profile"]["name"] = json!("\u{2601}\u{fe0f} Corp \u{1f468}\u{200d}\u{1f4bb}");
+    file["profile"]["trusted_certs"] = json!([DIGEST, DIGEST.to_uppercase()]);
+    let file = home.file("Corp.vpnconnect", file.to_string());
+    let out = home.run(&["profile", "import", &file, "--trust-certs", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(home.stored_profiles()[0]["name"], "\u{2601}\u{fe0f} Corp \u{1f468}\u{200d}\u{1f4bb}");
+    assert_eq!(home.stored_profiles()[0]["trusted_certs"], json!([DIGEST]));
+}
+
+/// O host é digitado livre, e este levaria o usuário dentro do arquivo.
+#[test]
+fn profile_export_refuses_what_the_import_would_not_take() {
+    let home = Home::new();
+    let mut corp = full_profile();
+    corp["host"] = json!("https://alex@vpn.example.com");
+    home.profiles(json!([corp]));
+    let out = home.run(&["profile", "export", "Corp", "--json"]);
+    assert_refused(&out, 1, "INVALID_PROFILE_FILE");
+    assert!(out.stdout.is_empty());
 }
 
 #[test]

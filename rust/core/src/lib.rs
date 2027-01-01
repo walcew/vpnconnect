@@ -10,6 +10,7 @@ mod keychain;
 mod models;
 mod notices;
 mod paths;
+mod plain_text;
 mod preconnect;
 mod profile_file;
 mod profile_store;

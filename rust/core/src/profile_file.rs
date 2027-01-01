@@ -5,13 +5,17 @@
 use std::io::Read;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
-use crate::facade::hidden;
 use crate::models::{AuthType, Engine, VpnProfile};
-use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes};
+use crate::plain_text::{hidden, plain};
+use crate::profile_store::{is_valid_hostname, normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes};
 
 /// Sobe quando um app de antes não entenderia o arquivo.
-const VERSION: u32 = 1;
+const VERSION: u64 = 1;
+
+/// O maior nome ou realm. Ninguém confere mais que isto.
+const MAX_TEXT: usize = 500;
 
 const EXTENSION: &str = "vpnconnect";
 
@@ -20,7 +24,7 @@ const MAX_BYTES: u64 = 256 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct File {
-    version: u32,
+    version: u64,
     profile: Shared,
 }
 
@@ -72,8 +76,9 @@ pub fn name(name: &str) -> String {
     format!("{name}.{EXTENSION}")
 }
 
-/// O conteúdo do arquivo.
-pub fn of(p: &VpnProfile) -> serde_json::Value {
+/// O que vai no arquivo, ou por que quem o recebesse não o importaria. O host é digitado livre: num
+/// `https://pessoa@gateway`, o usuário iria junto.
+pub fn content(p: &VpnProfile) -> Result<Value, String> {
     let profile = Shared {
         name: p.name.clone(),
         engine: p.engine,
@@ -89,7 +94,8 @@ pub fn of(p: &VpnProfile) -> serde_json::Value {
         routes: p.tunnel_routes.clone(),
         trusted_certs: p.trusted_certs.clone(),
     };
-    serde_json::json!(File { version: VERSION, profile })
+    let content = json!(File { version: VERSION, profile });
+    parse(content.to_string().as_bytes()).map(|_| content)
 }
 
 /// O conteúdo de um arquivo escolhido pela pessoa, que pode ser qualquer um: para logo depois do [`MAX_BYTES`].
@@ -102,50 +108,73 @@ pub fn read(source: impl Read) -> std::io::Result<Vec<u8>> {
 /// O Profile que o arquivo descreve, sem id, ou por que ele não serve. O arquivo vem de fora e pode ter sido mexido:
 /// tudo nele é conferido aqui, antes de chegar a uma tela, ao terminal ou ao `profiles.json`.
 pub fn parse(bytes: &[u8]) -> Result<VpnProfile, String> {
+    // O motivo pode citar um valor do arquivo.
+    checked(bytes).map_err(|reason| plain(&reason))
+}
+
+fn checked(bytes: &[u8]) -> Result<VpnProfile, String> {
     let not_one = || "It is not a VPN Connect Profile file.".to_string();
-    let content: serde_json::Value = text(bytes).and_then(|text| serde_json::from_str(&text).ok()).ok_or_else(not_one)?;
+    let content: Value = decoded(bytes).and_then(|text| serde_json::from_str(&text).ok()).ok_or_else(not_one)?;
     // Antes do resto, que numa versão mais nova pode ser outro.
-    if content["version"].as_u64().is_some_and(|version| version > VERSION.into()) {
-        return Err("It was made by a newer version of VPN Connect. Update the app to import it.".into());
+    match content["version"].as_u64() {
+        Some(VERSION) => {}
+        Some(newer) if newer > VERSION => return Err("It was made by a newer version of VPN Connect. Update the app to import it.".into()),
+        _ => return Err(not_one()),
     }
     let File { profile: shared, .. } = serde_json::from_value(content).map_err(|_| not_one())?;
     if shared.port == 0 {
         return Err("Its port must be from 1 to 65535.".into());
     }
-    let host = shown("gateway", &shared.host)?;
-    // Só o que o Helper aceita num host. Com letras de outro alfabeto, ele passaria por um conhecido na conferência.
-    if !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+    // Só letras sem acento: com as de outro alfabeto, um endereço passaria por um conhecido na conferência.
+    if !is_valid_hostname(shared.host.trim()) {
         return Err("Its gateway address is not valid.".into());
     }
+    // O nome do campo na sheet.
+    let realm = if shared.engine == Engine::Checkpoint { "login option" } else { "realm" };
+    let mut trusted_certs = Vec::new();
+    for digest in &shared.trusted_certs {
+        let digest = normalize_cert_digest(digest)?;
+        if !trusted_certs.contains(&digest) {
+            trusted_certs.push(digest);
+        }
+    }
     Ok(VpnProfile {
-        name: shown("name", &shared.name)?,
+        name: visible("name", &shared.name)?,
         engine: shared.engine,
-        host,
+        host: shared.host.trim().into(),
         port: shared.port,
         auth_type: match shared.auth {
             Auth::Password => AuthType::Password,
             Auth::Saml => AuthType::Saml,
         },
         otp_required: shared.otp_required,
-        realm: shared.realm.filter(|r| !r.trim().is_empty()).map(|r| shown("realm", &r)).transpose()?,
+        realm: shared.realm.filter(|r| !r.trim().is_empty()).map(|r| visible(realm, &r)).transpose()?,
         dns_match_domains: normalize_dns_domains(&shared.dns_domains)?,
         tunnel_routes: normalize_tunnel_routes(&shared.routes)?,
-        trusted_certs: shared.trusted_certs.iter().map(|d| normalize_cert_digest(d)).collect::<Result<_, _>>()?,
+        trusted_certs,
         ..VpnProfile::default()
     })
 }
 
-/// Um texto que a pessoa vai conferir: nem vazio nem com o que o faria parecer outro.
-fn shown(what: &str, text: &str) -> Result<String, String> {
-    match text.trim() {
-        "" => Err(format!("Its {what} is empty.")),
-        text if text.chars().any(hidden) => Err(format!("Its {what} has invisible characters.")),
-        text => Ok(text.into()),
+/// Um texto que a pessoa vai conferir: nem vazio, nem enorme, nem com o que o faria parecer outro.
+fn visible(what: &str, text: &str) -> Result<String, String> {
+    let text = text.trim();
+    // Os que unem emojis, colados numa letra comum, não aparecem.
+    let joins = |c: char| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}');
+    let stray = text.chars().zip(text.chars().skip(1)).any(|(before, c)| joins(c) && before.is_ascii());
+    if text.is_empty() {
+        Err(format!("Its {what} is empty."))
+    } else if text.chars().count() > MAX_TEXT {
+        Err(format!("Its {what} is too long."))
+    } else if stray || text.starts_with(joins) || text.chars().any(hidden) {
+        Err(format!("Its {what} has invisible characters."))
+    } else {
+        Ok(text.into())
     }
 }
 
 /// O `>` do Windows PowerShell grava em UTF-16, com a marca; outros programas podem pôr a de UTF-8.
-fn text(bytes: &[u8]) -> Option<String> {
+fn decoded(bytes: &[u8]) -> Option<String> {
     let utf16 = |from: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|unit| from([unit[0], unit[1]])).collect();
         String::from_utf16(&units).ok()

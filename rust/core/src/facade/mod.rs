@@ -25,6 +25,7 @@ use crate::helper_installer::{HelperStatus, Installer};
 use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices, STILL_UP_NOTICE};
 use crate::paths::write_atomic;
+use crate::plain_text::plain;
 use crate::profile_store::{DeleteProfileError, ProfileStore};
 use crate::settings_store::SettingsStore;
 use crate::wording::the_vault;
@@ -33,7 +34,6 @@ use editor::{Editor, Phase};
 pub use editor::*;
 use helper::{Requester, Requests, SavedPassword};
 use log_buffer::Log;
-pub(crate) use log_buffer::hidden;
 pub use log_buffer::{log_texts, LogLine, LogPage, LogTexts};
 pub use menu::{app_menu_texts, AboutCredits, AppMenuTexts, Menu, MenuIcon, MenuProfile};
 use session::{still_lacks_option, CertAsk, Ending, Session, Status, Step};
@@ -89,8 +89,10 @@ enum Action {
     ChooseLoginOption(u64, String),
     /// O Save da sheet `id`, com a senha digitada.
     SaveProfile { id: u64, draft: ProfileDraft, password: String },
-    /// O que havia no arquivo `file` que a pessoa escolheu para importar.
-    ImportProfile { file: String, result: Result<VpnProfile, String> },
+    /// A pessoa escolheu este arquivo para importar.
+    ImportProfile { path: String },
+    /// O que havia nele. `into` é a sheet que estava aberta na escolha.
+    FileRead { into: Option<u64>, file: String, result: Result<VpnProfile, String> },
     ExportProfile { profile_id: String, path: String },
     /// O arquivo não foi gravado, por este motivo.
     ExportFailed(String),
@@ -310,13 +312,7 @@ impl Facade {
     /// Preenche a sheet de New Profile, aberta se preciso, com o Arquivo de Profile em `path`, ou diz nela por que
     /// não deu. Nada é gravado antes do Save.
     pub fn import_profile(&self, path: String) {
-        let actions = self.actions.clone();
-        // O arquivo pode estar na nuvem ou na rede, e demorar.
-        std::thread::spawn(move || {
-            let result = std::fs::File::open(&path).and_then(profile_file::read).map_err(|e| format!("{e}.")).and_then(|bytes| profile_file::parse(&bytes));
-            let file = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let _ = actions.send(Action::ImportProfile { file, result });
-        });
+        let _ = self.actions.send(Action::ImportProfile { path });
     }
 
     /// Grava o Arquivo de Profile em `path`, por cima do que houver. Se não der, avisa por
@@ -399,7 +395,8 @@ impl Facade {
                         | Action::Trust(_)
                         | Action::ChooseLoginOption(..)
                         | Action::SaveProfile { .. }
-                        | Action::ImportProfile { .. }
+                        // E não o `ImportProfile`, que só começa a leitura.
+                        | Action::FileRead { .. }
                         | Action::ExportProfile { .. }
                         | Action::CloseEditor(_)
                         | Action::AskDelete(_)
@@ -600,10 +597,8 @@ impl State {
                 let found = self.store.as_ref().map_err(Clone::clone).and_then(|store| store.get_by_id(&profile_id));
                 let actions = self.actions.clone();
                 std::thread::spawn(move || {
-                    let written = found.and_then(|p| p.ok_or("This Profile was removed.".into())).and_then(|p| {
-                        let content = format!("{:#}\n", profile_file::of(&p));
-                        write_atomic(Path::new(&path), &content).map_err(|e| format!("{e}."))
-                    });
+                    let content = found.and_then(|p| p.ok_or("This Profile was removed.".into())).and_then(|p| profile_file::content(&p));
+                    let written = content.and_then(|content| write_atomic(Path::new(&path), &format!("{content:#}\n")).map_err(|e| format!("{e}.")));
                     if let Err(reason) = written {
                         let _ = actions.send(Action::ExportFailed(reason));
                     }
@@ -612,12 +607,32 @@ impl State {
             Action::ExportFailed(reason) => {
                 self.alerts.push(Alert { title: "Couldn’t export this Profile".into(), message: reason, close: "OK".into() });
             }
-            Action::ImportProfile { file, result } => {
-                self.open_editor(|id, _| Some(Editor::create(id)));
-                let Some(editor) = self.editor.as_mut().filter(|e| e.imports()) else { return };
+            Action::ImportProfile { path } => {
+                let into = self.editor.as_ref().map(|e| e.id);
+                let actions = self.actions.clone();
+                // O arquivo pode estar na nuvem ou na rede, e demorar.
+                std::thread::spawn(move || {
+                    let bytes = std::fs::File::open(&path).and_then(profile_file::read).map_err(|e| format!("{e}."));
+                    let result = bytes.and_then(|bytes| profile_file::parse(&bytes));
+                    let file = Path::new(&path).file_name().unwrap_or_default().to_string_lossy();
+                    let _ = actions.send(Action::FileRead { into, file: shortened(&plain(&file)), result });
+                });
+            }
+            Action::FileRead { into, file, result } => {
+                if into.is_none() {
+                    // Um pedido de login, ou outra sheet, chegou antes.
+                    if !snapshot::can_open_editor(self.editor.as_ref(), &self.session) {
+                        let message = "Close what is open in the window and import it again.".into();
+                        self.alerts.push(Alert { title: format!("Couldn’t import “{file}”"), message, close: "OK".into() });
+                        return;
+                    }
+                    self.open_editor(|id, _| Some(Editor::create(id)));
+                }
+                // Fechada durante a leitura, a sheet não volta, nem o arquivo dela vai para outra.
+                let Some(editor) = self.editor.as_mut().filter(|e| into.is_none_or(|id| e.id == id) && e.imports()) else { return };
                 match result {
                     Ok(profile) => editor.fill(&file, &profile),
-                    Err(reason) => editor.refuse(format!("Couldn’t import “{}”. {reason}", shortened(&log_buffer::plain(&file)))),
+                    Err(reason) => editor.refuse(format!("Couldn’t import “{file}”. {reason}")),
                 }
             }
             Action::CloseEditor(id) => {

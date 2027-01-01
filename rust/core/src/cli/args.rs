@@ -253,7 +253,8 @@ pub enum ProfileCmd {
     #[command(long_about = "Write a Profile to stdout as a Profile file, for someone else to import: \
         `vpnconnect profile export Corp > Corp.vpnconnect`. It carries the name, engine, gateway, port, \
         authentication, OTP flag, realm, DNS domains, networks and trusted certificates. The user name, the password \
-        and auto-trust never go in it: each person has their own. The output is JSON either way; --json puts it on one line.")]
+        and auto-trust never go in it: each person has their own. A Profile with a value no import would take, such as \
+        an invalid host, is refused with INVALID_PROFILE_FILE. The output is JSON either way; --json puts it on one line.")]
     Export {
         /// Profile id or exact name
         profile: String,

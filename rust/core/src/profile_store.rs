@@ -175,6 +175,11 @@ pub fn normalize_cert_digest(input: &str) -> Result<String, String> {
     Err("The digest must be a sha256: 64 hex characters (':' separators allowed)".into())
 }
 
+/// A mesma regra do `is_valid_hostname` do Helper.
+pub fn is_valid_hostname(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 253 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') && !s.starts_with(['-', '.'])
+}
+
 /// Limpa os domínios de split DNS digitados: apara, põe em minúsculas e tira o `*.` ou `.`
 /// inicial (o domínio do scutil é o sufixo puro), depois descarta vazios e duplicados.
 /// Rejeita o que a validação de hostname do Helper recusaria.
@@ -186,11 +191,7 @@ pub fn normalize_dns_domains(domains: &[String]) -> Result<Vec<String>, String> 
         if d.is_empty() || out.contains(&d) {
             continue;
         }
-        // Mesma regra do is_valid_hostname do helper.
-        let valid = d.len() <= 253
-            && !d.starts_with('-')
-            && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-        if !valid {
+        if !is_valid_hostname(&d) {
             return Err(format!("Invalid DNS domain: {}", d));
         }
         out.push(d);

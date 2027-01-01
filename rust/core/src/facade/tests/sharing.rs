@@ -125,6 +125,36 @@ fn importing_never_touches_the_sheet_of_a_profile_that_exists() {
     assert_eq!(editor, open);
 }
 
+/// A leitura pode demorar, num disco de rede, e o arquivo é da sheet em que foi escolhido.
+#[test]
+fn a_file_read_late_does_not_reopen_the_sheet_that_was_closed_nor_fill_another() {
+    let shell = Shell::open(&[]);
+    shell.next();
+    let first = shell.create().id;
+    shell.facade.close_editor(first);
+    shell.next();
+    let read = |into| {
+        let result = crate::profile_file::parse(file().to_string().as_bytes());
+        shell.facade.actions.send(Action::FileRead { into, file: "lab.vpnconnect".into(), result }).unwrap();
+        shell.next()
+    };
+    assert_eq!(read(Some(first)).editor, None);
+    let second = shell.create();
+    assert_eq!(read(Some(first)).editor, Some(second));
+}
+
+#[test]
+fn a_file_with_no_sheet_to_fill_is_not_dropped_in_silence() {
+    let (shell, helper) = Shell::with_helper(&[browser("alpha")], idle());
+    shell.next();
+    helper.wait_for("status");
+    helper.emit(waiting_otp("alpha", "Code?"));
+    shell.until("the code request", |s| s.request.is_some());
+    assert_eq!(shell.import("lab.vpnconnect", &file().to_string()).editor, None);
+    let alert = shell.alerts.recv_timeout(Duration::from_secs(5)).expect("no alert");
+    assert_eq!((alert.title.as_str(), alert.message.as_str()), ("Couldn’t import “lab.vpnconnect”", "Close what is open in the window and import it again."));
+}
+
 #[test]
 fn quitting_with_an_imported_profile_not_saved_asks_first() {
     let shell = Shell::open(&[]);

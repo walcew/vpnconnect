@@ -36,8 +36,22 @@ sealed class Confirmations(DialogSlot slot, Facade facade)
     public async Task<bool> MayQuit(Confirmation question) =>
         await slot.Confirm(Dialog(question)) == ContentDialogResult.Primary;
 
-    /// Um aviso sem nada a decidir.
-    public void Tell(Alert alert) => _ = slot.Confirm(Dialog(new Confirmation(alert.Title, alert.Message, alert.Close, "")));
+    /// Um aviso sem nada a decidir. Espera a vez: com um pedido de login na vaga ele se perderia, e de outra
+    /// confirmação tomaria o lugar.
+    public void Tell(Alert alert)
+    {
+        if (!slot.Busy)
+        {
+            _ = slot.Confirm(Dialog(new Confirmation(alert.Title, alert.Message, alert.Close, "")));
+            return;
+        }
+        void Later()
+        {
+            slot.Emptied -= Later;
+            Tell(alert);
+        }
+        slot.Emptied += Later;
+    }
 
     async void AskToDelete(ulong editor, Confirmation question)
     {

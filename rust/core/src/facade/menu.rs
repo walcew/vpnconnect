@@ -2,11 +2,11 @@
 //! do app.
 
 use super::editor::{cut, Editor};
-use super::log_buffer::plain;
 use super::session::{Session, Status};
 use super::settings::Settings;
 use super::snapshot::{button, Command, PanelButton, NO_PROFILES, UNREADABLE};
 use crate::models::{AuthType, VpnProfile, FULL_TUNNEL_NOTICE};
+use crate::plain_text::plain;
 
 /// Os textos dos menus do app que não esperam um snapshot: menu que nasce vazio não é criado.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

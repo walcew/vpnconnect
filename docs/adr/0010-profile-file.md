@@ -9,7 +9,7 @@ Para passar uma VPN a um colega, era preciso ditar cada campo, e o digest do cer
 - **O Auto-trust nunca vai.** Quem recebe passaria a aceitar qualquer certificado sem ter escolhido isso.
 - **Importar cria sempre um Profile novo.** Trocar o host de um Profile que já tem senha salva mandaria essa senha ao endereço do arquivo no primeiro Connect.
 - **Nada é gravado sem a pessoa conferir.** Na janela, o arquivo só preenche a sheet de New Profile, com o aviso do que olhar e o Advanced aberto. Na CLI, os certificados ficam de fora sem `--trust-certs`, e a saída os lista.
-- **O arquivo é entrada de fora.** O Rust confere tudo antes de mostrar ou gravar: tamanho, versão, host com os caracteres que o Helper aceita, e nenhum caractere invisível, que faria um nome ou um endereço parecer outro.
+- **O arquivo é entrada de fora.** O Rust confere tudo antes de mostrar ou gravar: tamanho, versão, o host pela regra do Helper, e nenhum caractere de controle, de direção ou de largura zero, que faria um nome parecer outro. Os que unem emojis passam, porque nomes comuns os usam. A exportação passa pela mesma conferência: o que ninguém importaria não sai.
 
 ## Considered Options
 

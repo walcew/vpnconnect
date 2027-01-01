@@ -1,5 +1,6 @@
 use super::*;
-use crate::facade::log_buffer::{MAX_CHARS, MAX_LINES};
+use crate::facade::log_buffer::MAX_LINES;
+use crate::plain_text::MAX_CHARS;
 
 /// A janela com o canal de eventos já aberto, para o que o Helper falso mandar chegar.
 fn watching() -> (Shell, FakeHelper) {

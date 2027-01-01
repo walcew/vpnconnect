@@ -286,7 +286,7 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `PROFILE_NOT_FOUND` | 1 | No Profile with that id or exact name; check `profile ls` |
 | `PROFILE_AMBIGUOUS` | 1 | The name matches several Profiles; use the id |
 | `PROFILE_NAME_TAKEN` | 1 | Profile names are unique; pick another |
-| `INVALID_PROFILE_FILE` | 1 | `profile import` got something that is not a Profile file, has an invalid value or was made by a newer version; report the message, do not repair the file |
+| `INVALID_PROFILE_FILE` | 1 | `profile import` got something that is not a Profile file, has an invalid value or was made by a newer version, or `profile export` found such a value in the Profile; report the message, do not repair the file |
 | `INVALID_DNS_DOMAIN` | 1 | A `--dns-domain` the app would reject; fix the value |
 | `INVALID_ROUTE` | 1 | A `--route` that is not an IPv4 network in CIDR (`10.0.0.0/8`), is `0.0.0.0/0` or one of too many; fix the value |
 | `INVALID_CERT_DIGEST` | 1 | Not a sha256 (64 hex characters); copy it again |

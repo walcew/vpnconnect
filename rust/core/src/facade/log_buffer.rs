@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 
 use chrono::{DateTime, FixedOffset, SecondsFormat};
 
+use crate::plain_text::plain;
+
 pub(super) const MAX_LINES: usize = 5_000;
-pub(super) const MAX_CHARS: usize = 2_000;
 
 /// Os textos da janela de Log.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -55,23 +56,6 @@ pub struct LogPage {
     pub empty: bool,
     /// Quantas linhas há guardadas; vazio sem nenhuma.
     pub count: String,
-}
-
-/// Um caractere que muda como o resto aparece sem aparecer ele mesmo.
-pub(crate) fn hidden(c: char) -> bool {
-    // Os separadores de linha e de parágrafo e as marcas de direção, que `is_control` não cobre.
-    c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
-/// O texto vem do gateway: fica numa linha só, sem controle nem marca de direção, e com tamanho
-/// limitado.
-pub(super) fn plain(line: &str) -> String {
-    let mut chars = line.chars().map(|c| if hidden(c) { ' ' } else { c });
-    let mut text: String = chars.by_ref().take(MAX_CHARS).collect();
-    if chars.next().is_some() {
-        text.push('…');
-    }
-    text
 }
 
 #[derive(Default)]
