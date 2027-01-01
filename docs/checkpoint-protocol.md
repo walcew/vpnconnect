@@ -87,7 +87,7 @@ Com o `realm` vazio e várias opções do método, só a pessoa sabe qual é a d
 {"state":"disconnected","reason":"The gateway offers several password logins; ...","login_options":[{"id":"vpn_Username_Password","name":"Username Password"},{"id":"vpn","name":"Standard"}]}
 ```
 
-- `name` é o `display_name` sem caracteres de controle e cortado em 200; sem ele, vale o `id`. Uma opção com `id` fora do formato do `realm` fica de fora da lista.
+- `name` é o `display_name` sem caracteres de controle e cortado em 200; sem ele, vale o `id`. Uma opção com `id` fora do formato do `realm` fica de fora da lista; se sobra uma, ela é usada sem perguntar.
 - O cliente conecta de novo com a escolhida no `realm`. A GUI pergunta, e grava a opção no Profile só quando a Sessão sobe: uma escolha errada não fica, e o próximo Connect pergunta outra vez. A CLI sai com `LOGIN_OPTION_REQUIRED` e as mesmas `login_options`.
 - Com o `realm` preenchido nada disso acontece: uma opção errada é o erro da tabela abaixo.
 - Na Reconexão automática, um gateway que passou a oferecer várias encerra a Sessão com `cause: expired`, sem `login_options`.

@@ -660,15 +660,20 @@ async fn options_all_hidden_are_offered_as_if_visible() {
 
 #[tokio::test]
 async fn an_option_with_an_id_no_profile_can_keep_is_not_offered() {
-    let login_options = Some(vec![("vpn Corp\u{1b}[2J", "password"), ("vpn_Corp_Pass", "password"), (PASSWORD_OPTION, "password")]);
-    let gw = FakeCheckpoint::start(CheckpointOptions { login_options, ..Default::default() }).await;
-    let (path, _os) = start(&gw, None).await;
-    let mut c = client(&path).await;
-    let mut profile = gw.password_profile();
-    profile["realm"] = Value::Null;
-    let state = next_state_after(&mut c, password_connect_cmd(profile, CP_PASSWORD)).await;
+    let odd = ("vpn Corp\u{1b}[2J", "password");
+    let login = |options: Vec<(&'static str, &'static str)>| async {
+        let gw = FakeCheckpoint::start(CheckpointOptions { login_options: Some(options), ..Default::default() }).await;
+        let (path, _os) = start(&gw, None).await;
+        let mut c = client(&path).await;
+        let mut profile = gw.password_profile();
+        profile["realm"] = Value::Null;
+        next_state_after(&mut c, password_connect_cmd(profile, CP_PASSWORD)).await
+    };
+    let state = login(vec![odd, ("vpn_Corp_Pass", "password"), (PASSWORD_OPTION, "password")]).await;
     let ids: Vec<_> = state["login_options"].as_array().unwrap().iter().map(|o| o["id"].clone()).collect();
     assert_eq!(ids, [json!("vpn_Corp_Pass"), json!(PASSWORD_OPTION)]);
+    // Com uma só que sirva, não há o que escolher.
+    assert_eq!(login(vec![odd, (PASSWORD_OPTION, "password")]).await["state"], "waiting-otp");
 }
 
 #[tokio::test]

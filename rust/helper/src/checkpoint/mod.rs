@@ -210,7 +210,11 @@ impl CheckPoint {
                     let name = o.text("display_name").map(clean).filter(|n| !n.is_empty()).unwrap_or_else(|| id.into());
                     Some(LoginOption { id: id.into(), name })
                 };
-                Err(NeedsOption(reason, several.iter().filter_map(option).collect()))
+                let mut offered: Vec<_> = several.iter().filter_map(option).collect();
+                match offered.len() {
+                    1 => Ok(offered.remove(0).id),
+                    _ => Err(NeedsOption(reason, offered)),
+                }
             }
         }
     }

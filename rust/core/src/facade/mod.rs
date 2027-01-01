@@ -34,7 +34,7 @@ use helper::{Requester, Requests, SavedPassword};
 use log_buffer::Log;
 pub use log_buffer::{log_texts, LogLine, LogPage, LogTexts};
 pub use menu::{app_menu_texts, AboutCredits, AppMenuTexts, Menu, MenuIcon, MenuProfile};
-use session::{same_login, CertAsk, Ending, Session, Status, Step};
+use session::{still_lacks_option, CertAsk, Ending, Session, Status, Step};
 use settings::{HelperJob, Settings};
 pub use settings::{HelperPanel, SettingsPanel, Switch};
 pub use snapshot::*;
@@ -627,7 +627,7 @@ impl State {
                 self.open_url = self.session.take_url_to_open();
                 // A Sessão pode ser de um Profile que a CLI acabou de criar.
                 self.reload();
-                if let Some(to) = self.session.take_proven() {
+                if let Some(to) = self.session.take_option_to_save() {
                     self.keep_login_option(to);
                 }
                 if !std::mem::replace(&mut self.settled, true) {
@@ -853,8 +853,7 @@ impl State {
     /// Grava a opção de login com que a Sessão subiu no Profile como ele está agora, que a CLI pode ter mudado.
     /// Um que já não é o da escolha, ou que ganhou uma opção, fica como está.
     fn keep_login_option(&mut self, to: VpnProfile) {
-        let free = |p: &&VpnProfile| same_login(p, &to) && p.realm.as_deref().unwrap_or_default().is_empty();
-        let Some(mut profile) = self.list().iter().find(free).cloned() else { return };
+        let Some(mut profile) = self.list().iter().find(|p| still_lacks_option(p, &to)).cloned() else { return };
         let Ok(store) = &self.store else { return };
         profile.realm = to.realm;
         // A Sessão está no ar: sem a opção gravada, o próximo Connect só pergunta de novo.

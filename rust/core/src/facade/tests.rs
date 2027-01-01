@@ -3387,17 +3387,26 @@ fn cancel_on_the_login_options_leaves_no_error_and_answers_late_are_ignored() {
 }
 
 #[test]
-fn a_profile_that_now_points_elsewhere_does_not_connect_with_the_option() {
-    let elsewhere = VpnProfile { host: "other.example".into(), ..checkpoint("alpha") };
-    for now in [vec![elsewhere], vec![]] {
+fn a_profile_changed_while_the_options_were_asked_does_not_connect_with_the_one_chosen() {
+    let choose_after = |now: &[VpnProfile]| {
         let (shell, helper) = asked_for_an_option(&[checkpoint("alpha")]);
         let request = shell.until_request();
-        write(&shell.dir, &now);
+        write(&shell.dir, now);
         shell.facade.choose_login_option(request.id, "vpn".into());
         let s = shell.next();
-        assert_eq!((&s.request, s.menu.state.as_str()), (&None, "Not connected"));
-        assert_eq!(connects(&helper).len(), 1);
+        assert_eq!((&s.request, connects(&helper).len()), (&None, 1));
+        s
+    };
+    // A opção gravada no meio também é uma mudança: a escolhida não passa por cima dela.
+    for now in [
+        VpnProfile { host: "other.example".into(), ..checkpoint("alpha") },
+        VpnProfile { realm: Some("vpn_Corp".into()), ..checkpoint("alpha") },
+    ] {
+        let s = choose_after(&[now]);
+        let why = "The Profile changed while the app waited for a login option. Connect again.";
+        assert_eq!((header(&s).title.as_str(), header(&s).subtitle.as_str()), ("Couldn’t connect", why));
     }
+    assert_eq!(choose_after(&[]).menu.state, "Not connected");
 }
 
 #[test]

@@ -146,7 +146,7 @@ pub(super) struct Session {
     attempt: Option<Attempt>,
     own: Option<OwnLogin>,
     /// O Profile com a opção de login escolhida que acabou de virar Sessão, a gravar.
-    proven: Option<VpnProfile>,
+    option_to_save: Option<VpnProfile>,
     code: Option<CodeAsk>,
     /// O pedido cujo código saiu, enquanto o login dele segue: o gateway ainda pode recusar e pedir outro.
     checking: Option<u64>,
@@ -235,14 +235,15 @@ impl EndReason {
     }
 }
 
-/// O Profile ainda é o da escolha da opção de login: o mesmo gateway e a mesma forma de login.
-pub(super) fn same_login(now: &VpnProfile, then: &VpnProfile) -> bool {
-    now.id == then.id && now.host == then.host && now.port == then.port && now.auth_type == then.auth_type
+/// O Profile ainda é o que pediu a opção de login: o mesmo gateway, a mesma forma de login e nenhuma gravada.
+pub(super) fn still_lacks_option(now: &VpnProfile, then: &VpnProfile) -> bool {
+    (&now.id, &now.host, now.port, &now.auth_type) == (&then.id, &then.host, then.port, &then.auth_type)
+        && now.realm.as_deref().unwrap_or_default().is_empty()
 }
 
 impl Session {
     pub fn new() -> Self {
-        Self { helper: ConnectionState::Disconnected, before_drop: None, pending: None, end: None, unowned: None, disconnect_error: None, attempt: None, own: None, proven: None, code: None, checking: None, leftover: None, up: false, last_request: 0 }
+        Self { helper: ConnectionState::Disconnected, before_drop: None, pending: None, end: None, unowned: None, disconnect_error: None, attempt: None, own: None, option_to_save: None, code: None, checking: None, leftover: None, up: false, last_request: 0 }
     }
 
     /// O estado de um Profile: o do Connect que espera, o dono da Sessão ou a última tentativa; `None`
@@ -426,8 +427,11 @@ impl Session {
     pub fn choose_login_option(&mut self, id: u64, option: String, profiles: &[VpnProfile]) -> Option<Step> {
         let attempt = self.attempt.as_mut().filter(|a| a.id == id && a.options.iter().any(|o| o.id == option))?;
         // Um Profile que a CLI apontou para outro gateway não conecta com a opção deste.
-        let Some(to) = profiles.iter().find(|p| same_login(p, &attempt.to)) else {
-            self.attempt = None;
+        let Some(to) = profiles.iter().find(|p| still_lacks_option(p, &attempt.to)) else {
+            let profile_id = self.attempt.take()?.to.id;
+            if profiles.iter().any(|p| p.id == profile_id) {
+                self.fail(profile_id, "The Profile changed while the app waited for a login option. Connect again.".into());
+            }
             return None;
         };
         attempt.to = VpnProfile { realm: Some(option), ..to.clone() };
@@ -437,8 +441,8 @@ impl Session {
     }
 
     /// O Profile com a opção de login a gravar, uma vez: a escolhida no login desta janela que virou Sessão.
-    pub fn take_proven(&mut self) -> Option<VpnProfile> {
-        self.proven.take()
+    pub fn take_option_to_save(&mut self) -> Option<VpnProfile> {
+        self.option_to_save.take()
     }
 
     /// Consome o pedido `id` de certificado: o Profile e o que confiar.
@@ -707,7 +711,7 @@ impl Session {
         if self.helper.profile_id().is_some() {
             let over = self.own.take_if(|own| !own.continues_in(&self.helper));
             if let ConnectionState::Connected { profile_id, .. } = &self.helper {
-                self.proven = over.filter(|own| own.chosen && own.to.id == *profile_id).map(|own| own.to);
+                self.option_to_save = over.filter(|own| own.chosen && own.to.id == *profile_id).map(|own| own.to);
             }
             // Durante um Disconnect, é o estado de antes do fim.
             self.pending.take_if(|p| p.kind != RequestKind::Disconnect);
