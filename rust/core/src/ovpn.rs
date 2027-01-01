@@ -47,7 +47,7 @@ const DIGESTS: [&str; 4] = ["SHA1", "SHA256", "SHA384", "SHA512"];
 const DEFAULT_PORT: u16 = 1194;
 
 /// No lugar do que pode ser um segredo.
-const HIDDEN: &str = "…";
+pub const HIDDEN: &str = "…";
 
 /// O que sai de um arquivo aceito. Sem `Debug`, porque leva as chaves.
 pub struct Import {
@@ -62,19 +62,19 @@ pub struct Import {
 /// Por que o arquivo não entra.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refusal {
-    /// Uma diretiva que não é atendida, ou que ninguém conhece.
-    Unsupported { option: String, line: usize },
+    /// Uma diretiva que não é atendida, ou que ninguém conhece. Sem a `option`, a palavra pode ser a senha.
+    Unsupported { option: Option<String>, line: usize },
     Invalid(String),
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Unsupported { option, line } if option == HIDDEN => write!(
+            Refusal::Unsupported { option: None, line } => write!(
                 f,
                 "Line {line} has a word that VPN Connect does not support. It is not shown because it comes right after “auth-user-pass” and may be the password.",
             ),
-            Refusal::Unsupported { option, line } => write!(f, "Line {line} has “{option}”, which VPN Connect does not support."),
+            Refusal::Unsupported { option: Some(option), line } => write!(f, "Line {line} has “{option}”, which VPN Connect does not support."),
             Refusal::Invalid(reason) => f.write_str(reason),
         }
     }
@@ -177,14 +177,14 @@ impl Directive {
 
     /// A diretiva não é atendida, com qualquer valor.
     fn unsupported<T>(&self) -> Result<T, Refusal> {
-        Err(Refusal::Unsupported { option: self.name.clone(), line: self.line })
+        Err(Refusal::Unsupported { option: Some(self.name.clone()), line: self.line })
     }
 
     /// Este valor da diretiva não é atendido.
     fn unsupported_value<T>(&self, value: &str) -> Result<T, Refusal> {
         let short = value.len() <= 30 && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
         let option = if short { format!("{} {value}", self.name).trim_end().into() } else { self.name.clone() };
-        Err(Refusal::Unsupported { option, line: self.line })
+        Err(Refusal::Unsupported { option: Some(option), line: self.line })
     }
 }
 
@@ -483,7 +483,7 @@ impl Reading<'_> {
             name if IMPLIED.contains(&name) => {}
             name if NO_EFFECT.contains(&name) => add(&mut self.ignored, name),
             name if SCRIPTS.contains(&name) => add(&mut self.scripts, name),
-            _ if d.loose => return Err(Refusal::Unsupported { option: HIDDEN.into(), line: d.line }),
+            _ if d.loose => return Err(Refusal::Unsupported { option: None, line: d.line }),
             _ => return d.unsupported(),
         }
         Ok(())
@@ -725,7 +725,7 @@ mod tests {
     }
 
     fn unsupported(option: &str, line: usize) -> Refusal {
-        Refusal::Unsupported { option: option.into(), line }
+        Refusal::Unsupported { option: Some(option.into()), line }
     }
 
     fn gateways(text: &str) -> Vec<(String, u16, Proto)> {
@@ -992,10 +992,10 @@ mod tests {
     #[test]
     fn a_word_that_may_be_the_password_is_not_repeated() {
         for (login, line) in [("hunter2", 4), ("\nhunter2", 5), ("user\nhunter2", 5), ("# john\nuser\n\nhunter2", 7)] {
-            assert_eq!(refusal(login), unsupported("…", line), "{login}");
+            assert_eq!(refusal(login), Refusal::Unsupported { option: None, line }, "{login}");
         }
         let inline = parse(&file("hunter2").replace("auth-user-pass", "auth-user-pass [inline]"), None).err().unwrap();
-        assert_eq!(inline, unsupported("…", 4));
+        assert_eq!(inline, Refusal::Unsupported { option: None, line: 4 });
         assert_eq!(
             inline.to_string(),
             "Line 4 has a word that VPN Connect does not support. It is not shown because it comes right after “auth-user-pass” and may be the password.",

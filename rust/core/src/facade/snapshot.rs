@@ -399,7 +399,7 @@ fn edit_button(label: &str, profile: Option<&VpnProfile>, sheet_opens: bool) -> 
 /// de Profile.
 fn export_button(label: &str, profile: Option<&VpnProfile>, sheet_opens: bool) -> PanelButton {
     let (profile_id, file_name) = profile.map(|p| (p.id.clone(), profile_file::name(&p.name))).unwrap_or_default();
-    PanelButton { enabled: sheet_opens && profile.is_some_and(|p| p.engine != Engine::Openvpn), ..button(label, Command::ExportProfile { profile_id, file_name }) }
+    PanelButton { enabled: sheet_opens && profile.is_some_and(|p| profile_file::shareable(p.engine)), ..button(label, Command::ExportProfile { profile_id, file_name }) }
 }
 
 /// Como o Edit, e desligado também no Profile em uso.
