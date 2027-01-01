@@ -1353,25 +1353,22 @@ fn a_password_that_is_refused_leaves_the_keys_of_the_profile() {
     assert_eq!(vault(&shell), ["vpn-alpha-control-key", "vpn-alpha-key", "vpn-mike"]);
 }
 
-/// Importado pela CLI, o Profile aparece na janela, não conecta e sobrevive a um Save.
+/// Importado pela CLI, o Profile aparece na janela, sobrevive a um Save e conecta com as chaves do cofre.
 #[test]
-fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save() {
+fn an_openvpn_profile_shows_in_the_window_survives_a_save_and_connects_with_its_keys() {
     let certificate = VpnProfile {
         engine: Engine::Openvpn,
         auth_type: AuthType::Certificate,
-        openvpn: Some(crate::models::OpenVpn { ca: vec!["AA==".into()], ..Default::default() }),
+        openvpn: Some(crate::models::OpenVpn { ca: vec!["AA==".into()], cert: vec!["AQ==".into()], ..Default::default() }),
         ..profile("alpha")
     };
-    let password = VpnProfile { auth_type: AuthType::Password, username: Some("j.doe".into()), otp_required: true, ..certificate.clone() };
-    for profile in [certificate, password] {
+    let password = VpnProfile { auth_type: AuthType::Password, username: Some("j.doe".into()), ..certificate.clone() };
+    for (profile, auth, secret) in [(certificate, "certificate", Value::Null), (password, "password", json!("pw"))] {
         let (shell, helper) = Shell::with_helper(&[profile.clone()], idle());
+        std::fs::write(shell.dir.join("vpn-alpha"), "pw").unwrap();
+        std::fs::write(shell.dir.join("vpn-alpha-key"), [0x30, 0xff]).unwrap();
         let s = shell.until("the Helper", |s| !header(s).buttons.is_empty() && header(s).buttons[0].enabled);
         assert_eq!((s.profiles[0].engine, s.profiles[0].spoken_label.as_str()), (Engine::Openvpn, "alpha, OpenVPN, Not connected"));
-
-        shell.press("Connect");
-        let s = shell.until("the reason", |s| header(s).tone == Tone::Failed);
-        assert!(header(&s).subtitle.contains("OpenVPN Profiles cannot connect yet"), "{:?}", header(&s));
-        assert!(!helper.commands().contains(&"connect".to_string()));
 
         let editor = shell.edit("alpha");
         let form = profile_form(editor.draft.engine, editor.draft.auth_type.clone(), editor.saved_auth_type.clone());
@@ -1379,6 +1376,28 @@ fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save
         assert_eq!(form.sign_ins.iter().map(|o| &o.auth_type).collect::<Vec<_>>(), [&profile.auth_type]);
         shell.facade.save_profile(editor.id, ProfileDraft { name: "Office".into(), ..editor.draft }, "".into());
         shell.until("the sheet to close", |s| s.editor.is_none());
-        assert_eq!(shell.saved(), [VpnProfile { name: "Office".into(), ..profile }]);
+        assert_eq!(shell.saved(), [VpnProfile { name: "Office".into(), ..profile.clone() }]);
+
+        shell.press("Connect");
+        helper.wait_for("connect");
+        let request = helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap();
+        assert_eq!((&request["profile"]["engine"], &request["profile"]["auth"]), (&json!("openvpn"), &json!(auth)));
+        assert_eq!(request["profile"]["openvpn"], json!(profile.openvpn));
+        assert_eq!((&request["password"], &request["private_key"], &request["control_key"]), (&secret, &json!("MP8="), &Value::Null));
+        helper.emit(connected("alpha"));
+        shell.until_title("Connected");
     }
+}
+
+/// Sem a chave no cofre não há o que mandar ao gateway.
+#[test]
+fn an_openvpn_profile_without_its_key_in_the_vault_says_so() {
+    let openvpn = crate::models::OpenVpn { cert: vec!["AQ==".into()], ..Default::default() };
+    let profile = VpnProfile { engine: Engine::Openvpn, auth_type: AuthType::Certificate, openvpn: Some(openvpn), ..profile("alpha") };
+    let (shell, helper) = Shell::with_helper(&[profile], idle());
+    shell.until("the Helper", |s| !header(s).buttons.is_empty() && header(s).buttons[0].enabled);
+    shell.press("Connect");
+    let s = shell.until("the reason", |s| header(s).tone == Tone::Failed);
+    assert!(header(&s).subtitle.contains("No private key stored for profile 'alpha'. Import its .ovpn file again."), "{:?}", header(&s));
+    assert!(!helper.commands().contains(&"connect".to_string()));
 }

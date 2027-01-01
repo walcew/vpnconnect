@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use data_encoding::BASE64;
 use serde_json::{json, Value};
 
 use crate::models::*;
@@ -129,9 +130,11 @@ pub enum Credentials {
     Password { username: String, password: String },
     /// Pelo navegador externo, sem usuário nem senha.
     Saml,
+    /// Sem `login` (usuário e senha), só com o certificado do Profile.
+    OpenVpn { login: Option<(String, String)>, private_key: Option<Vec<u8>>, control_key: Option<Vec<u8>> },
 }
 
-/// Corpo do `connect`: senha e OTP só viajam aqui, nunca em argv. O OTP já vem normalizado por
+/// Corpo do `connect`: senha, chaves e OTP só viajam aqui, nunca em argv. O OTP já vem normalizado por
 /// `VpnProfile::otp_to_send`; sem ele e com o gateway oferecendo push, o Helper pede o push.
 /// `dns_fallback_servers` é o DNS do sistema lido antes de conectar (vazio com o fallback
 /// desligado); o Helper o usa, com os do Google, só se o gateway não mandar DNS.
@@ -146,8 +149,9 @@ pub fn connect_request(profile: &VpnProfile, creds: &Credentials, otp: Option<&s
             "host": profile.host,
             "port": profile.port,
             "auth": match creds {
-                Credentials::Password { .. } => "password",
+                Credentials::Password { .. } | Credentials::OpenVpn { login: Some(_), .. } => "password",
                 Credentials::Saml => "saml",
+                Credentials::OpenVpn { login: None, .. } => "certificate",
             },
             "trusted_certs": profile.trusted_certs,
             "ignore_cert_errors": profile.ignore_cert_errors,
@@ -159,9 +163,15 @@ pub fn connect_request(profile: &VpnProfile, creds: &Credentials, otp: Option<&s
         "otp": otp,
         "auto_reconnect": auto_reconnect,
     });
-    if let Credentials::Password { username, password } = creds {
+    if let Credentials::Password { username, password } | Credentials::OpenVpn { login: Some((username, password)), .. } = creds {
         req["profile"]["username"] = json!(username);
         req["password"] = json!(password);
+    }
+    // As chaves são binárias: no JSON, vão em base64, como os certificados do bloco.
+    if let Credentials::OpenVpn { private_key, control_key, .. } = creds {
+        req["profile"]["openvpn"] = json!(profile.openvpn);
+        req["private_key"] = json!(private_key.as_ref().map(|k| BASE64.encode(k)));
+        req["control_key"] = json!(control_key.as_ref().map(|k| BASE64.encode(k)));
     }
     req
 }

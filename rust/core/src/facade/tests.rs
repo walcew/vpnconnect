@@ -276,9 +276,10 @@ fn file_keychain(dir: &Path) -> Keychain {
         let dir = dir.to_path_buf();
         move |id: &str| dir.join(format!("vpn-{id}"))
     };
-    let (get, set, delete) = (file(dir), file(dir), file(dir));
+    let (get, get_key, set, delete) = (file(dir), file(dir), file(dir), file(dir));
     Keychain {
         get: Box::new(move |id| Ok(std::fs::read_to_string(get(id)).ok())),
+        get_key: Box::new(move |id, item| Ok(std::fs::read(get_key(id).with_file_name(item.account(id))).ok())),
         set: Box::new(move |id, password| std::fs::write(set(id), password).map_err(|e| e.to_string())),
         delete: Box::new(move |id, item| {
             let _ = std::fs::remove_file(delete(id).with_file_name(item.account(id)));
