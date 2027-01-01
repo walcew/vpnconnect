@@ -49,9 +49,11 @@ struct MainView: View {
                 onAskDelete: { model.askDeleteProfile(editor.id) },
                 onCancelDelete: { model.cancelDeleteProfile(editor.id) },
                 onDelete: { model.deleteProfile(editor.id) },
+                onPerform: model.perform,
                 onShow: { model.typedProfile = $0 }
             )
-            .id(editor.id)
+            // Um arquivo importado recomeça a sheet, e o que estava digitado vai embora com a anterior.
+            .id([editor.id, editor.fills])
             // A janela mostra uma sheet por vez: com esta aberta, o pedido de um login vai sobre ela.
             .loginSheet(model, shown: true)
         }

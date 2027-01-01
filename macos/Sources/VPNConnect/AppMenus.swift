@@ -23,12 +23,17 @@ struct AppMenus: Commands {
                     model.perform($0)
                 }
                 .keyboardShortcut("n")
+                CommandButton(button: commands.importProfile) {
+                    AppWindows.showMain()
+                    model.perform($0)
+                }
                 Divider()
                 onSelection(commands.connect).keyboardShortcut("k")
                 CommandButton(button: commands.disconnect, perform: model.perform)
                     .keyboardShortcut("k", modifiers: [.command, .shift])
                 Divider()
                 onSelection(commands.edit).keyboardShortcut("i")
+                onSelection(commands.export)
                 onSelection(commands.delete).keyboardShortcut(.delete)
             }
         }

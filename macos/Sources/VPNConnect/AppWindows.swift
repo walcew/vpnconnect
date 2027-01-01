@@ -61,6 +61,12 @@ enum AppWindows {
         NSApp.isHidden || NSApp.windows.contains { $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized) }
     }
 
+    /// Onde se prende um seletor de arquivo ou um aviso: a sheet aberta na principal, ou ela.
+    static var front: NSWindow? {
+        guard let main = window(MainView.id), main.isVisible else { return nil }
+        return main.attachedSheet ?? main
+    }
+
     static var mainIsVisible: Bool { window(MainView.id)?.isVisible == true }
 
     /// O SwiftUI começa o identificador da janela pelo id da cena.
