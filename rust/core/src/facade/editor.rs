@@ -1,10 +1,13 @@
 //! A sheet de Profile: os campos que ela mostra, o rascunho que a casca guarda e o que sai dele para
 //! o arquivo.
 
+use crate::keychain::Item;
 use crate::models::{AuthType, Engine, VpnProfile};
+use crate::ovpn::Import;
 use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, ProfileStore};
 use crate::wording::the_vault;
 
+use super::from_file::FromFile;
 use super::snapshot::{browser_label, button, engine_label, fingerprint, Command, PanelButton, CERTIFICATE_SIGN_IN};
 
 /// O que a pessoa digita, do jeito que está nos campos. Fica na casca até o Save. A senha vai à parte,
@@ -148,11 +151,22 @@ pub enum EngineField {
     Fixed { text: String },
 }
 
-/// Os campos da sheet, com os textos. Os que são `None` não valem para o Engine e a forma de login.
+/// O que um Engine que só nasce de um arquivo mostra no lugar dos campos, enquanto não há um.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FilePrompt {
+    pub title: String,
+    pub text: String,
+    pub button: PanelButton,
+}
+
+/// Os campos da sheet, com os textos. Os que são `None` não valem para o Engine e a forma de login. Com um
+/// [`ProfileEditor::from_file`], o que ele traz vai no lugar do gateway, do sign-in, da login option e dos certificados.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProfileForm {
     pub engine_label: String,
     pub engine: EngineField,
+    /// No lugar de todos os campos, menos o Engine: sem o arquivo não há o que salvar, e o Save fica desligado.
+    pub file_prompt: Option<FilePrompt>,
     pub name: FormField,
     pub host: FormField,
     pub port: FormField,
@@ -175,10 +189,11 @@ pub struct ProfileForm {
     pub auto_trust: FormField,
 }
 
-/// A casca chama a cada desenho da sheet: é uma conta barata, sem estado. `saved_auth_type` é o de
-/// [`ProfileEditor`].
+/// A casca chama a cada desenho da sheet: é uma conta barata, sem estado. `draft` é o que está digitado em `editor`.
 #[uniffi::export]
-pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option<AuthType>) -> ProfileForm {
+pub fn profile_form(editor: ProfileEditor, draft: ProfileDraft) -> ProfileForm {
+    let ProfileEditor { saved_auth_type, from_file, .. } = editor;
+    let ProfileDraft { engine, auth_type, username, .. } = draft;
     let field = |label: &str, placeholder: &str, help: Option<&str>| FormField {
         label: label.into(),
         placeholder: placeholder.into(),
@@ -186,16 +201,25 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
     };
     let by_password = auth_type == AuthType::Password;
     let option = |engine| EngineOption { engine, label: engine_label(engine).into() };
+    // A senha do arquivo é do usuário dele.
+    let in_file = from_file.as_ref().is_some_and(|f| f.has_password) && username.trim() == editor.draft.username.trim();
     let password_hint = match saved_auth_type {
+        None if in_file => "Leave empty to use the one in the file",
         Some(AuthType::Password) => "Leave empty to keep the current one",
         Some(AuthType::Saml | AuthType::Certificate) | None => concat!("Stored in ", the_vault!()),
     };
     ProfileForm {
         engine_label: "Engine".into(),
         engine: match saved_auth_type {
-            None => EngineField::Choice { options: vec![option(Engine::Fortinet), option(Engine::Checkpoint)] },
+            None if from_file.is_some() => EngineField::Fixed { text: engine_label(engine).into() },
+            None => EngineField::Choice { options: vec![option(Engine::Fortinet), option(Engine::Checkpoint), option(Engine::Openvpn)] },
             Some(_) => EngineField::Fixed { text: format!("{} · fixed after creation", engine_label(engine)) },
         },
+        file_prompt: (engine == Engine::Openvpn && from_file.is_none() && saved_auth_type.is_none()).then(|| FilePrompt {
+            title: "An OpenVPN Profile comes from a file".into(),
+            text: "Choose the .ovpn file your VPN administrator gave you. It brings the gateway, the certificates and the keys.".into(),
+            button: PanelButton { prominent: true, ..button("Choose File…", Command::ImportProfile) },
+        }),
         name: field("Name", "My VPN", None),
         host: field("Gateway", "vpn.example.com", None),
         port: field("Port", &engine.default_port().to_string(), None),
@@ -219,7 +243,7 @@ pub fn profile_form(engine: Engine, auth_type: AuthType, saved_auth_type: Option
         username: by_password.then(|| field("User name", "john.doe", None)),
         password: by_password.then(|| field("Password", password_hint, None)),
         otp: (by_password && engine == Engine::Fortinet).then(|| "Ask for a one-time password (OTP) on connect".into()),
-        advanced: "Advanced: DNS, networks, certificates".into(),
+        advanced: if from_file.is_some() { "Advanced: DNS, networks" } else { "Advanced: DNS, networks, certificates" }.into(),
         login_option: match engine {
             Engine::Fortinet | Engine::Openvpn => field("Realm", "Optional", Some("Enter the gateway’s realm name. For a gateway URL ending in /example, enter example.")),
             Engine::Checkpoint => field("Login option", "Optional", Some("Leave empty: the app asks if the gateway offers several.")),
@@ -271,6 +295,8 @@ pub struct ProfileEditor {
     pub saved_auth_type: Option<AuthType>,
     /// Como a sheet abre. O que a pessoa digita depois fica na casca.
     pub draft: ProfileDraft,
+    /// O que veio do Arquivo .ovpn, num Profile OpenVPN ou no que está sendo importado.
+    pub from_file: Option<FromFile>,
     /// Sobe a cada arquivo importado: a casca joga fora o que está digitado, a senha inclusive, e recomeça do `draft`.
     pub fills: u64,
     /// O Import, só na criação.
@@ -408,8 +434,10 @@ pub(super) struct Editor {
     focus_networks: bool,
     /// O que a sheet mostrou ao abrir: só o que ficou diferente disso é gravado.
     base: ProfileDraft,
-    /// O que o último arquivo importado pôs no lugar, com o aviso do que conferir.
-    filled: Option<(ProfileDraft, String)>,
+    /// O do Profile que se edita.
+    from_file: Option<FromFile>,
+    /// O último arquivo importado.
+    filled: Option<Filled>,
     /// Quantos arquivos já foram importados.
     fills: u64,
     pub phase: Phase,
@@ -418,11 +446,20 @@ pub(super) struct Editor {
     refusals: u64,
 }
 
+/// O que um arquivo importado pôs no lugar do que estava na sheet. Sem `Debug`, porque o `import` leva as chaves.
+struct Filled {
+    import: Import,
+    draft: ProfileDraft,
+    from_file: Option<FromFile>,
+    /// O que conferir.
+    notice: String,
+}
+
 /// O que a sheet está fazendo.
 pub(super) enum Phase {
     Idle,
-    /// O Save espera o Keychain, com o que vai ser gravado.
-    Saving(ProfileDraft),
+    /// O Save espera o Keychain, com o que vai ser gravado e se há uma senha digitada.
+    Saving(ProfileDraft, bool),
     /// A confirmação da exclusão está aberta. `cancel_closes`: a sheet abriu já nela, e o Cancel a fecha.
     Confirming { cancel_closes: bool },
     /// Exclusão confirmada, à espera do Helper e do Keychain. `erasing`: a senha já está saindo.
@@ -432,11 +469,11 @@ pub(super) enum Phase {
 impl Editor {
     pub fn create(id: u64) -> Self {
         let profile_id = uuid::Uuid::new_v4().to_string();
-        Self { id, profile_id, is_new: true, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), filled: None, fills: 0, phase: Phase::Idle, error: None, refusals: 0 }
+        Self { id, profile_id, is_new: true, focus_networks: false, base: ProfileDraft::of(&VpnProfile::default()), from_file: None, filled: None, fills: 0, phase: Phase::Idle, error: None, refusals: 0 }
     }
 
     pub fn edit(id: u64, profile: &VpnProfile, focus_networks: bool) -> Self {
-        Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), filled: None, fills: 0, phase: Phase::Idle, error: None, refusals: 0 }
+        Self { id, profile_id: profile.id.clone(), is_new: false, focus_networks, base: ProfileDraft::of(profile), from_file: FromFile::of(profile, None), filled: None, fills: 0, phase: Phase::Idle, error: None, refusals: 0 }
     }
 
     pub fn deleting(id: u64, profile: &VpnProfile) -> Self {
@@ -453,7 +490,7 @@ impl Editor {
     }
 
     pub fn busy(&self) -> bool {
-        matches!(self.phase, Phase::Saving(_) | Phase::Deleting { .. })
+        matches!(self.phase, Phase::Saving(..) | Phase::Deleting { .. })
     }
 
     /// Uma sheet de criação à espera da pessoa.
@@ -462,14 +499,17 @@ impl Editor {
     }
 
     /// Mostra o Profile de um arquivo no lugar do que estava na sheet.
-    pub fn fill(&mut self, file: &str, profile: &VpnProfile) {
+    pub fn fill(&mut self, file: &str, import: Import) {
+        let profile = &import.profile;
+        let from_file = FromFile::of(profile, Some(&import));
         let notice = match profile.trusted_certs.len() {
+            _ if from_file.is_some() => format!("Filled in from {file}. Check the gateway and the certificate authority before you save."),
             0 => format!("Filled in from {file}. Check the gateway before you save."),
             1 => format!("Filled in from {file}, which trusts 1 certificate. Check the gateway and the certificate before you save."),
             n => format!("Filled in from {file}, which trusts {n} certificates. Check the gateway and the certificates before you save."),
         };
         let draft = ProfileDraft { added_certs: profile.trusted_certs.clone(), ..ProfileDraft::of(profile) };
-        self.filled = Some((draft, notice));
+        self.filled = Some(Filled { import, draft, from_file, notice });
         self.fills += 1;
         self.error = None;
     }
@@ -481,6 +521,25 @@ impl Editor {
         self.error = Some(Refusal { reason, attempt: self.refusals });
     }
 
+    /// O Arquivo .ovpn de que o rascunho nasce, se é de um.
+    fn source(&self, draft: &ProfileDraft) -> Option<&Import> {
+        self.filled.as_ref().map(|f| &f.import).filter(|i| i.profile.openvpn.is_some() && i.profile.engine == draft.engine)
+    }
+
+    /// O que o Save põe no cofre: as chaves do arquivo e a senha, a digitada ou a que ele traz.
+    pub fn secrets(&self, draft: &ProfileDraft, password: &str) -> Vec<(Item, Vec<u8>)> {
+        let typed = draft.keeps_password(password);
+        let mut secrets = self.source(draft).map(|i| i.secrets.clone()).unwrap_or_default();
+        // A senha do arquivo é do usuário dele, e não do que a pessoa pôs no lugar.
+        if typed || self.source(draft).is_some_and(|i| optional(&draft.username) != i.profile.username) {
+            secrets.retain(|(item, _)| *item != Item::Password);
+        }
+        if typed {
+            secrets.push((Item::Password, password.into()));
+        }
+        secrets
+    }
+
     /// O Profile a gravar, ou o que o impede. Na edição, parte do que está no arquivo agora: a CLI pode
     /// tê-lo mudado com a sheet aberta, e só o que a pessoa mudou nela passa por cima.
     ///
@@ -490,7 +549,9 @@ impl Editor {
         let base = &self.base;
         let changed = |new: &str, old: &str| self.is_new || new != old;
         let mut p = if self.is_new {
-            VpnProfile { id: self.profile_id.clone(), engine: draft.engine, ..VpnProfile::default() }
+            // Sem o nome, que o do rascunho substitui: assim ele é conferido contra os que existem.
+            let from_file = self.source(draft).map(|i| VpnProfile { name: String::new(), ..i.profile.clone() });
+            VpnProfile { id: self.profile_id.clone(), engine: draft.engine, ..from_file.unwrap_or_default() }
         } else {
             store.get_by_id(&self.profile_id)?.ok_or("This Profile was removed while you were editing it.")?
         };
@@ -552,26 +613,28 @@ impl Editor {
             cancel: "Cancel".into(),
             confirm: "Delete".into(),
         });
-        let (draft, filled) = self.filled.as_ref().map_or((&self.base, None), |(draft, notice)| (draft, Some(notice)));
+        let filled = self.filled.as_ref();
+        let (draft, from_file) = filled.map_or((&self.base, &self.from_file), |f| (&f.draft, &f.from_file));
         let to_check = [&draft.login_option, &draft.dns_domains, &draft.networks].iter().any(|t| !t.is_empty()) || !draft.added_certs.is_empty();
         ProfileEditor {
             id: self.id,
             title: if self.is_new { "New Profile" } else { "Edit Profile" }.into(),
             saved_auth_type: (!self.is_new).then(|| self.base.auth_type.clone()),
             draft: draft.clone(),
+            from_file: from_file.clone(),
             fills: self.fills,
             import: self.is_new.then(|| PanelButton { enabled: self.imports(), ..button("Import…", Command::ImportProfile) }),
             advanced: self.focus_networks || (filled.is_some() && to_check),
             certificates: profile.map(|p| p.trusted_certs.iter().map(|d| TrustedCertificate::of(d)).collect()).unwrap_or_default(),
             focus_networks: self.focus_networks,
-            notice: in_use.then(|| "This Profile is in use. Changes apply the next time you connect.".into()).or(filled.cloned()),
+            notice: in_use.then(|| "This Profile is in use. Changes apply the next time you connect.".into()).or(filled.map(|f| f.notice.clone())),
             error: self.error.clone(),
             busy: self.busy(),
             can_cancel: !matches!(self.phase, Phase::Deleting { erasing: true }),
             delete,
             delete_confirmation,
             cancel: "Cancel".into(),
-            save: if matches!(self.phase, Phase::Saving(_)) { "Saving…" } else { "Save" }.into(),
+            save: if matches!(self.phase, Phase::Saving(..)) { "Saving…" } else { "Save" }.into(),
         }
     }
 }

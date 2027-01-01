@@ -52,7 +52,7 @@ impl Shell {
     }
 
     /// Os arquivos de senha, seja de que Profile for.
-    fn passwords(&self) -> usize {
+    pub(super) fn passwords(&self) -> usize {
         std::fs::read_dir(&self.dir).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().starts_with("vpn-")).count()
     }
 }
@@ -67,9 +67,9 @@ pub(super) fn slow_writes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<Strin
     let (asks, asked) = mpsc::channel();
     let files = file_keychain(dir);
     let set = files.set;
-    let write = move |id: &str, password: &str| {
-        let _ = asks.send(password.to_string());
-        if answers.recv() == Ok(false) { Err("Failed to save password to Keychain: denied".into()) } else { set(id, password) }
+    let write = move |id: &str, item: Item, secret: &[u8]| {
+        let _ = asks.send(String::from_utf8_lossy(secret).into_owned());
+        if answers.recv() == Ok(false) { Err("Failed to save password to Keychain: denied".into()) } else { set(id, item, secret) }
     };
     (Keychain { set: Box::new(write), ..files }, answer, asked)
 }
@@ -78,9 +78,14 @@ pub(super) fn asked_to_save(asked: &Receiver<String>) -> String {
     asked.recv_timeout(Duration::from_secs(5)).expect("the password was not sent to the Keychain")
 }
 
+fn form(engine: Engine, auth_type: AuthType, saved_auth_type: Option<AuthType>) -> ProfileForm {
+    let editor = ProfileEditor { saved_auth_type, ..Editor::create(1).view(None, false) };
+    profile_form(editor, ProfileDraft { engine, auth_type, ..blank() })
+}
+
 #[test]
 fn the_form_follows_the_engine_and_the_sign_in() {
-    let form = |engine, auth_type| profile_form(engine, auth_type, None);
+    let form = |engine, auth_type| form(engine, auth_type, None);
     let has = |f: &ProfileForm| (f.username.is_some(), f.password.is_some(), f.otp.is_some());
     assert_eq!(has(&form(Engine::Fortinet, AuthType::Password)), (true, true, true));
     assert_eq!(has(&form(Engine::Fortinet, AuthType::Saml)), (false, false, false));
@@ -102,16 +107,16 @@ fn the_form_follows_the_engine_and_the_sign_in() {
 
 #[test]
 fn the_engine_is_a_choice_only_on_creation_and_the_password_field_says_what_empty_means() {
-    let new = profile_form(Engine::Checkpoint, AuthType::Password, None);
+    let new = form(Engine::Checkpoint, AuthType::Password, None);
     let EngineField::Choice { options } = new.engine else { panic!("{:?}", new.engine) };
-    assert_eq!(options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fortinet SSL VPN", "Check Point"]);
+    assert_eq!(options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fortinet SSL VPN", "Check Point", "OpenVPN"]);
     assert_eq!(new.password.unwrap().placeholder, per_system("Stored in the Keychain", "Stored in Windows Credential Manager"));
 
-    let edit = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Password));
+    let edit = form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Password));
     assert_eq!(edit.engine, EngineField::Fixed { text: "Check Point · fixed after creation".into() });
     assert_eq!(edit.password.unwrap().placeholder, "Leave empty to keep the current one");
     // Quem entrava pelo navegador não tem uma senha a manter.
-    let from_browser = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Saml));
+    let from_browser = form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Saml));
     assert_eq!(from_browser.password.unwrap().placeholder, per_system("Stored in the Keychain", "Stored in Windows Credential Manager"));
 }
 
@@ -1374,7 +1379,7 @@ fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save
         assert!(!helper.commands().contains(&"connect".to_string()));
 
         let editor = shell.edit("alpha");
-        let form = profile_form(editor.draft.engine, editor.draft.auth_type.clone(), editor.saved_auth_type.clone());
+        let form = profile_form(editor.clone(), editor.draft.clone());
         // A forma de login é a do arquivo.
         assert_eq!(form.sign_ins.iter().map(|o| &o.auth_type).collect::<Vec<_>>(), [&profile.auth_type]);
         shell.facade.save_profile(editor.id, ProfileDraft { name: "Office".into(), ..editor.draft }, "".into());

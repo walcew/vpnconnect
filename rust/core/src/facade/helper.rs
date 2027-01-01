@@ -68,25 +68,33 @@ enum HelperRequest {
 /// O que vai para a thread do Keychain, que faz um por vez e na ordem.
 enum KeychainJob {
     Prepare(u64, Box<VpnProfile>),
-    Save { id: u64, profile_id: String, password: String, is_new: bool },
-    Undo(SavedPassword),
+    Save { id: u64, profile_id: String, secrets: Vec<(Item, Vec<u8>)>, is_new: bool },
+    Undo(SavedSecrets),
     Delete { id: u64, profile_id: String },
 }
 
-/// Uma senha que acabou de entrar no Keychain, e o que havia no lugar dela, se deu para ler.
-pub(super) struct SavedPassword {
+/// Os segredos que acabaram de entrar no Keychain. Só a senha entra no lugar de outra: as chaves, só na criação.
+pub(super) struct SavedSecrets {
     pub profile_id: String,
+    items: Vec<Item>,
+    /// O que havia no lugar da senha, se deu para ler.
     pub previous: Result<Option<String>, String>,
 }
 
-impl SavedPassword {
+impl SavedSecrets {
     fn undo(self, keychain: &Keychain) {
         // Se o Keychain recusar também isto, não há mais o que fazer.
-        let _ = match self.previous {
-            Ok(Some(password)) => (keychain.set)(&self.profile_id, &password),
-            Ok(None) => (keychain.delete)(&self.profile_id, Item::Password),
-            Err(_) => Ok(()),
-        };
+        match self.previous {
+            Ok(Some(password)) => {
+                let _ = (keychain.set)(&self.profile_id, Item::Password, password.as_bytes());
+            }
+            Ok(None) => {
+                for item in self.items {
+                    let _ = (keychain.delete)(&self.profile_id, item);
+                }
+            }
+            Err(_) => {}
+        }
     }
 }
 
@@ -171,13 +179,13 @@ impl Requests {
                     KeychainJob::Prepare(id, profile) => {
                         Action::Prepared { id, result: preconnect::resolve_credentials(&profile, &keychain.get) }
                     }
-                    KeychainJob::Save { id, profile_id, password, is_new } => {
+                    KeychainJob::Save { id, profile_id, secrets, is_new } => {
                         if wanted.load(SeqCst) != id {
                             continue;
                         }
                         let previous = if is_new { Ok(None) } else { (keychain.get)(&profile_id) };
-                        let result = (keychain.set)(&profile_id, &password);
-                        let saved = SavedPassword { profile_id, previous };
+                        let result = secrets.iter().try_for_each(|(item, secret)| (keychain.set)(&profile_id, *item, secret));
+                        let saved = SavedSecrets { profile_id, items: secrets.into_iter().map(|(item, _)| item).collect(), previous };
                         let kept = take(&wanted, id);
                         let result = match result {
                             Ok(()) if kept => Ok(saved),
@@ -188,7 +196,7 @@ impl Requests {
                                 Err(e)
                             }
                         };
-                        Action::PasswordSaved { id, result }
+                        Action::SecretsSaved { id, result }
                     }
                     KeychainJob::Undo(saved) => {
                         saved.undo(&keychain);
@@ -265,10 +273,10 @@ impl Requests {
         let _ = self.keychain.send(KeychainJob::Prepare(id, Box::new(profile)));
     }
 
-    /// Grava a senha digitada na sheet `id`.
-    pub fn save_password(&self, id: u64, profile_id: String, password: String, is_new: bool) {
+    /// Grava os segredos da sheet `id`.
+    pub fn save_secrets(&self, id: u64, profile_id: String, secrets: Vec<(Item, Vec<u8>)>, is_new: bool) {
         self.cancellable.store(id, SeqCst);
-        self.write(KeychainJob::Save { id, profile_id, password, is_new });
+        self.write(KeychainJob::Save { id, profile_id, secrets, is_new });
     }
 
     /// O primeiro passo da exclusão da sheet `id`, que o Cancel ainda desfaz.
@@ -286,7 +294,7 @@ impl Requests {
         take(&self.cancellable, id)
     }
 
-    pub fn undo_password(&self, saved: SavedPassword) {
+    pub fn undo_secrets(&self, saved: SavedSecrets) {
         self.write(KeychainJob::Undo(saved));
     }
 

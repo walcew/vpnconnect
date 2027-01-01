@@ -50,7 +50,8 @@ enum Auth {
     Saml,
 }
 
-/// O que os seletores de arquivo da casca mostram e filtram.
+/// O que os seletores de arquivo da casca mostram e filtram. O de gravar usa o [`profile_file_type`]; o de importar, os
+/// [`import_file_types`].
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProfileFileType {
     pub label: String,
@@ -61,6 +62,11 @@ pub struct ProfileFileType {
 #[uniffi::export]
 pub fn profile_file_type() -> ProfileFileType {
     ProfileFileType { label: "VPN Connect Profile".into(), extension: EXTENSION.into() }
+}
+
+#[uniffi::export]
+pub fn import_file_types() -> Vec<ProfileFileType> {
+    vec![profile_file_type(), ProfileFileType { label: "OpenVPN Profile".into(), extension: "ovpn".into() }]
 }
 
 /// O nome sugerido para o arquivo do Profile `name`, que qualquer sistema aceita: quem o recebe pode estar em outro.

@@ -107,6 +107,21 @@ private struct NoticeBanner: View {
     let onPerform: (Command) -> Void
 
     var body: some View {
+        WarningBanner(title: notice.title, text: notice.text) {
+            Button(notice.button.label) { onPerform(notice.button.command) }
+                .disabled(!notice.button.enabled)
+                .fixedSize()
+        }
+    }
+}
+
+/// Um aviso destacado: o símbolo, o texto e, ao lado, o que fazer.
+struct WarningBanner<Action: View>: View {
+    let title: String
+    let text: String
+    @ViewBuilder let action: Action
+
+    var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         HStack(alignment: .center, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
@@ -114,17 +129,15 @@ private struct NoticeBanner: View {
                     .foregroundStyle(Color(nsColor: .systemOrange))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(notice.title).fontWeight(.semibold)
-                    Text(notice.text).fontWeight(.regular)
+                    Text(title).fontWeight(.semibold)
+                    Text(text).fontWeight(.regular)
                 }
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .accessibilityElement(children: .combine)
-            Button(notice.button.label) { onPerform(notice.button.command) }
-                .disabled(!notice.button.enabled)
-                .fixedSize()
+            action
         }
         .font(.body)
         .padding(10)

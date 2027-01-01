@@ -18,6 +18,20 @@ struct EngineTile: View {
     }
 }
 
+/// A marca do Engine no quadro cinza dos estados vazios.
+struct LargeEngineMark: View {
+    let engine: Engine
+
+    var body: some View {
+        EngineGlyph(engine: engine)
+            .fill(.secondary)
+            .frame(width: 28, height: 28)
+            .frame(width: 56, height: 56)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
 /// As marcas oficiais, convertidas do SVG para uma grade de 24 por 24: a da Fortinet e a do OpenVPN vêm do
 /// Simple Icons, e a da Check Point, do logo no site dela.
 private struct EngineGlyph: Shape {

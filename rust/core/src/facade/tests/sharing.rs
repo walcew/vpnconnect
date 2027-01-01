@@ -87,7 +87,7 @@ fn a_file_that_cannot_be_imported_says_why_in_the_sheet_and_keeps_what_was_typed
     shell.next();
     let editor = shell.import("notes.txt", "hello").editor.expect("no sheet");
     let reason = |e: &ProfileEditor| e.error.clone().expect("no error").reason;
-    assert_eq!(reason(&editor), "Couldn’t import “notes.txt”. It is not a VPN Connect Profile file.");
+    assert_eq!(reason(&editor), "Couldn’t import “notes.txt”. It is not a VPN Connect Profile file or an .ovpn file.");
     assert_eq!((editor.fills, editor.notice.clone(), &editor.draft.name), (0, None, &"".to_string()));
 
     // O mesmo motivo de novo também é anunciado.
@@ -134,7 +134,7 @@ fn a_file_read_late_does_not_reopen_the_sheet_that_was_closed_nor_fill_another()
     shell.facade.close_editor(first);
     shell.next();
     let read = |into| {
-        let result = crate::profile_file::parse(file().to_string().as_bytes());
+        let result = crate::profile_file::parse(file().to_string().as_bytes()).map(Into::into);
         shell.facade.actions.send(Action::FileRead { into, file: "lab.vpnconnect".into(), result }).unwrap();
         shell.next()
     };
@@ -221,4 +221,290 @@ fn the_suggested_file_name_is_one_every_system_accepts() {
     let Command::ExportProfile { file_name, .. } = shell.next().commands.export.command else { panic!() };
     // O limite dos sistemas de arquivos é de 255 bytes.
     assert!(file_name.len() <= 255 && file_name.ends_with("ã.vpnconnect"), "{file_name}");
+}
+
+/// O Arquivo .ovpn na janela: o que veio dele é texto, e as chaves não saem do Rust.
+mod ovpn {
+    use data_encoding::BASE64;
+
+    use super::*;
+
+    const CA: &str = include_str!("../../../tests/ovpn/ca.crt");
+    const CLIENT: &str = include_str!("../../../tests/ovpn/client.crt");
+    /// A chave privada inventada: um DER que só tem a forma de uma.
+    const KEY: [u8; 5] = [0x30, 0x03, 0x04, 0x01, 0x5a];
+
+    /// Com certificado de cliente e senha; `extra` vai a partir da linha 4.
+    fn office(extra: &str) -> String {
+        let (key, line) = (BASE64.encode(&KEY), "0f".repeat(16));
+        let control = format!("{line}\n").repeat(16);
+        format!(
+            "client\nremote vpn.example.com 1194 tcp\nauth-user-pass\n{extra}\n<ca>\n{CA}</ca>\n<cert>\n{CLIENT}</cert>\n\
+             <key>\n-----BEGIN EC PRIVATE KEY-----\n{key}\n-----END EC PRIVATE KEY-----\n</key>\n\
+             <tls-crypt>\n-----BEGIN OpenVPN Static key V1-----\n{control}-----END OpenVPN Static key V1-----\n</tls-crypt>\n"
+        )
+    }
+
+    fn certificate_only(extra: &str) -> String {
+        office(extra).replace("auth-user-pass\n", "")
+    }
+
+    fn opened() -> Shell {
+        let shell = Shell::open(&[]);
+        shell.next();
+        shell
+    }
+
+    fn item(shell: &Shell, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(shell.dir.join(name)).ok()
+    }
+
+    /// Salva e devolve o Profile criado.
+    fn created(shell: &Shell, editor: &ProfileEditor, draft: ProfileDraft, password: &str) -> VpnProfile {
+        shell.facade.save_profile(editor.id, draft, password.into());
+        shell.until("the sheet to close", |s| s.editor.is_none());
+        shell.saved().remove(0)
+    }
+
+    #[test]
+    fn importing_shows_what_came_from_the_file_as_text_and_saves_with_the_keys_in_the_vault() {
+        let shell = opened();
+        let s = shell.import("head-office.ovpn", &office("persist-tun\npersist-key\nresolv-retry infinite"));
+        let editor = s.editor.clone().expect("no sheet");
+
+        assert_eq!((editor.title.as_str(), editor.error.clone(), editor.advanced), ("New Profile", None, false));
+        assert_eq!(editor.notice.as_deref(), Some("Filled in from head-office.ovpn. Check the gateway and the certificate authority before you save."));
+        let text = |label: &str, value: &str, help: Option<&str>| FixedField { label: label.into(), value: value.into(), help: help.map(Into::into) };
+        assert_eq!(editor.from_file, Some(FromFile {
+            gateway: text("Gateway", "vpn.example.com:1194 · TCP", None),
+            authority: text("Authority", "Example VPN CA", Some("Valid until Mar 30, 2035. Only a gateway with a certificate from it is accepted.")),
+            sign_in: text("Sign-in", "Client certificate and password", None),
+            scripts: None,
+            unused: Some("Not used from this file, with no effect on the connection: persist-tun, persist-key, resolv-retry.".into()),
+            has_password: false,
+        }));
+        let form = profile_form(editor.clone(), editor.draft.clone());
+        assert_eq!((form.engine, form.file_prompt), (EngineField::Fixed { text: "OpenVPN".into() }, None));
+        assert_eq!((form.username.unwrap().label, form.password.unwrap().label, form.otp), ("User name".into(), "Password".into(), None));
+        assert_eq!(form.advanced, "Advanced: DNS, networks");
+        assert_eq!(editor.draft.name, "head-office");
+
+        // Nada é gravado antes do Save, e as chaves não passam pelo snapshot, em forma nenhuma.
+        assert_eq!((shell.saved(), shell.passwords()), (vec![], 0));
+        let shown = format!("{s:?}");
+        for secret in [BASE64.encode(&KEY), "0f0f0f".into(), format!("{KEY:?}"), "15, 15, 15".into()] {
+            assert!(!shown.contains(&secret), "{secret} is in the snapshot");
+        }
+
+        let p = created(&shell, &editor, ProfileDraft { name: "Office".into(), username: "alex".into(), ..editor.draft.clone() }, "s3cret");
+        assert_eq!((p.name.as_str(), p.engine, p.host.as_str(), p.port, p.username.as_deref()), ("Office", Engine::Openvpn, "vpn.example.com", 1194, Some("alex")));
+        assert_eq!(p.openvpn.as_ref().unwrap().remotes.len(), 1);
+        assert_eq!(item(&shell, &format!("vpn-{}", p.id)), Some(b"s3cret".to_vec()));
+        assert_eq!(item(&shell, &format!("vpn-{}-key", p.id)), Some(KEY.to_vec()));
+        assert_eq!(item(&shell, &format!("vpn-{}-control-key", p.id)), Some(vec![0x0f; 256]));
+        assert_eq!(shell.shown.borrow().as_ref().unwrap().selected_id.as_deref(), Some(p.id.as_str()));
+    }
+
+    #[test]
+    fn openvpn_without_a_file_asks_for_one_in_the_place_of_the_fields() {
+        let shell = opened();
+        let editor = shell.create();
+        let draft = change_engine(editor.draft.clone(), Engine::Openvpn);
+        let form = profile_form(editor.clone(), draft.clone());
+        let prompt = form.file_prompt.expect("no prompt");
+        assert_eq!(prompt.title, "An OpenVPN Profile comes from a file");
+        assert_eq!(prompt.text, "Choose the .ovpn file your VPN administrator gave you. It brings the gateway, the certificates and the keys.");
+        assert_eq!((prompt.button.label.as_str(), prompt.button.enabled, prompt.button.command), ("Choose File…", true, Command::ImportProfile));
+        // Ainda é uma escolha: a pessoa pode voltar a outro Engine, e nos outros não há o que pedir.
+        assert!(matches!(form.engine, EngineField::Choice { .. }));
+        assert_eq!(profile_form(editor.clone(), change_engine(draft, Engine::Checkpoint)).file_prompt, None);
+        assert_eq!(profile_form(editor.clone(), editor.draft).file_prompt, None);
+    }
+
+    #[test]
+    fn the_file_pickers_take_both_formats_on_import_and_only_ours_on_export() {
+        let extensions: Vec<_> = crate::profile_file::import_file_types().into_iter().map(|t| t.extension).collect();
+        assert_eq!(extensions, ["vpnconnect", "ovpn"]);
+        assert_eq!(crate::profile_file::profile_file_type().extension, "vpnconnect");
+    }
+
+    #[test]
+    fn a_file_that_asks_for_scripts_warns_and_several_gateways_show_their_order() {
+        let shell = opened();
+        let content = office("remote vpn2.example.com 443 udp\nup /bin/x\ndown /bin/y").replace("client\n", "client\nsetenv FRIENDLY_NAME \"Head Office\"\n");
+        let editor = shell.import("warehouse.ovpn", &content).editor.unwrap();
+        let file = editor.from_file.unwrap();
+        assert_eq!(file.scripts, Some(ScriptNotice {
+            title: "This file asks to run scripts, and VPN Connect never runs them".into(),
+            text: "Skipped: up, down. If this VPN depends on them, something may not work after you connect.".into(),
+        }));
+        assert_eq!(file.unused, None);
+        assert_eq!((file.gateway.label.as_str(), file.gateway.value.as_str()), ("Gateways", "vpn.example.com:1194 · TCP\nvpn2.example.com:443 · UDP"));
+        assert_eq!(file.gateway.help.as_deref(), Some("Tried in this order."));
+        assert_eq!(editor.draft.name, "Head Office");
+
+        let random = shell.import("warehouse.ovpn", &content.replace("client\n", "client\nremote-random\n")).editor.unwrap();
+        assert_eq!(random.from_file.unwrap().gateway.help.as_deref(), Some("Tried in random order."));
+    }
+
+    #[test]
+    fn a_file_without_a_password_login_asks_for_neither_user_name_nor_password() {
+        let shell = opened();
+        let editor = shell.import("lab.ovpn", &certificate_only("")).editor.unwrap();
+        let form = profile_form(editor.clone(), editor.draft.clone());
+        assert_eq!((form.username, form.password, form.otp), (None, None, None));
+        assert_eq!(editor.from_file.as_ref().unwrap().sign_in.value, "Client certificate");
+        let p = created(&shell, &editor, editor.draft.clone(), "typed before");
+        assert_eq!((p.auth_type, p.username), (AuthType::Certificate, None));
+        // As duas chaves, e nenhuma senha.
+        assert_eq!((shell.passwords(), item(&shell, &format!("vpn-{}", p.id))), (2, None));
+    }
+
+    #[test]
+    fn a_code_that_goes_with_the_password_is_part_of_the_sign_in() {
+        let shell = opened();
+        let editor = shell.import("lab.ovpn", &office("static-challenge \"Enter the code\" 1")).editor.unwrap();
+        assert_eq!(editor.from_file.as_ref().unwrap().sign_in.value, "Client certificate and password + OTP");
+        assert!(created(&shell, &editor, editor.draft.clone(), "").otp_required);
+    }
+
+    #[test]
+    fn a_refused_file_says_the_option_and_the_line_and_leaves_the_sheet_as_it_was() {
+        let shell = opened();
+        let open = shell.create();
+        let refused = shell.import("lab.ovpn", &office("dev tap")).editor.unwrap();
+        assert_eq!(refused.error.as_ref().unwrap().reason, "Couldn’t import “lab.ovpn”. Line 4 has “dev tap”, which VPN Connect does not support.");
+        assert_eq!(ProfileEditor { error: None, ..refused }, open);
+
+        // Nem o que outro arquivo já tinha preenchido muda.
+        let filled = shell.import("head-office.ovpn", &office("")).editor.unwrap();
+        let refused = shell.import("lab.ovpn", &office("dev tap")).editor.unwrap();
+        assert!(refused.error.is_some());
+        assert_eq!(ProfileEditor { error: None, ..refused }, filled);
+        let p = created(&shell, &filled, filled.draft.clone(), "");
+        assert_eq!((p.name.as_str(), shell.passwords()), ("head-office", 2));
+
+        // A palavra que pode ser a senha não aparece na tela.
+        let s = shell.import("login.ovpn", "client\nremote vpn.example.com\nauth-user-pass\nhunter2\n");
+        assert!(s.editor.as_ref().unwrap().error.as_ref().unwrap().reason.contains("Line 4") && !format!("{s:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn cancelling_or_importing_another_file_leaves_nothing_of_the_first() {
+        let shell = opened();
+        let editor = shell.import("head-office.ovpn", &office("")).editor.unwrap();
+        shell.facade.close_editor(editor.id);
+        assert_eq!(shell.next().editor, None);
+        assert_eq!((shell.saved(), shell.passwords()), (vec![], 0));
+
+        shell.import("head-office.ovpn", &office(""));
+        let other = shell.import("lab.vpnconnect", &file().to_string()).editor.unwrap();
+        assert_eq!(other.from_file, None);
+        let p = created(&shell, &other, other.draft.clone(), "");
+        assert_eq!((p.engine, p.openvpn, shell.passwords()), (Engine::Checkpoint, None, 0));
+    }
+
+    /// Com a senha embutida, ela só vale para o usuário que veio com ela.
+    #[test]
+    fn the_password_in_the_file_is_saved_only_with_its_user_name() {
+        let content = office("").replace("auth-user-pass\n", "<auth-user-pass>\njohn\nhunter2\n</auth-user-pass>\n");
+        for (username, typed, saved, hint) in [
+            ("john", "", Some("hunter2"), "Leave empty to use the one in the file"),
+            ("john", "mine", Some("mine"), "Leave empty to use the one in the file"),
+            ("alex", "", None, per_system("Stored in the Keychain", "Stored in Windows Credential Manager")),
+            ("alex", "mine", Some("mine"), per_system("Stored in the Keychain", "Stored in Windows Credential Manager")),
+        ] {
+            let shell = opened();
+            let s = shell.import("lab.ovpn", &content);
+            assert!(!format!("{s:?}").contains("hunter2"));
+            let editor = s.editor.unwrap();
+            assert_eq!(editor.draft.username, "john");
+            let draft = ProfileDraft { username: username.into(), ..editor.draft.clone() };
+            assert_eq!(profile_form(editor.clone(), draft.clone()).password.unwrap().placeholder, hint);
+            let p = created(&shell, &editor, draft, typed);
+            assert_eq!(shell.password(&p.id).as_deref(), saved, "{username}, {typed:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_the_vault_refuses_leaves_neither_profile_nor_secret() {
+        let dir = home(&[]);
+        let files = file_keychain(&dir);
+        let set = files.set;
+        let refuses = move |id: &str, item: Item, secret: &[u8]| if item == Item::ControlKey { Err("denied".into()) } else { set(id, item, secret) };
+        let shell = Shell::open_with_keychain(dir, Keychain { set: Box::new(refuses), ..files });
+        shell.next();
+        let editor = shell.import("lab.ovpn", &office("")).editor.unwrap();
+        shell.facade.save_profile(editor.id, editor.draft, "s3cret".into());
+        let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
+        assert_eq!(s.editor.unwrap().error.unwrap().reason, "denied");
+        assert_eq!((shell.saved(), shell.passwords()), (vec![], 0));
+    }
+
+    #[test]
+    fn a_name_in_use_is_refused_before_anything_reaches_the_vault() {
+        let shell = Shell::open(&[profile("lab")]);
+        shell.next();
+        let editor = shell.import("lab.ovpn", &office("")).editor.unwrap();
+        shell.facade.save_profile(editor.id, editor.draft, "s3cret".into());
+        assert_eq!(shell.next().editor.unwrap().error.unwrap().reason, "Another Profile is already named “lab”.");
+        assert_eq!((shell.saved().len(), shell.passwords()), (1, 0));
+    }
+
+    #[test]
+    fn editing_shows_where_the_gateway_came_from_and_the_panel_the_authority() {
+        let shell = opened();
+        let editor = shell.import("office.ovpn", &office("persist-tun\nup /bin/x")).editor.unwrap();
+        let p = created(&shell, &editor, ProfileDraft { username: "alex".into(), ..editor.draft.clone() }, "");
+
+        let Panel::Profile { section, .. } = shell.shown.borrow().as_ref().unwrap().panel.clone() else { panic!("no Profile") };
+        let value = |label: &str| section.fields.iter().find(|f| f.label == label).unwrap().value.clone();
+        assert_eq!((value("Gateway"), value("Engine")), ("vpn.example.com:1194 · TCP".into(), "OpenVPN".into()));
+        assert_eq!(value("Sign-in"), "Client certificate and password · alex");
+        assert_eq!(value("Certificate"), "Example VPN CA, until Mar 30, 2035");
+
+        let editor = shell.edit(&p.id);
+        let form = profile_form(editor.clone(), editor.draft.clone());
+        assert_eq!((form.engine, form.file_prompt), (EngineField::Fixed { text: "OpenVPN · fixed after creation".into() }, None));
+        assert_eq!((form.advanced.as_str(), form.password.unwrap().placeholder.as_str()), ("Advanced: DNS, networks", "Leave empty to keep the current one"));
+        let file = editor.from_file.clone().expect("the file is not shown");
+        assert_eq!(file.gateway.value, "vpn.example.com:1194 · TCP");
+        assert_eq!(file.gateway.help.as_deref(), Some("The gateway and the keys come from the .ovpn file. If you get a new file, import it as a new Profile."));
+        assert_eq!((file.authority.value.as_str(), file.authority.help.as_deref()), ("Example VPN CA", Some("Valid until Mar 30, 2035")));
+        // O que o arquivo pedia além disso já foi dito na importação.
+        assert_eq!((file.scripts, file.unused), (None, None));
+
+        // Uma senha nova não mexe nas chaves.
+        shell.facade.save_profile(editor.id, editor.draft, "new".into());
+        shell.until("the sheet to close", |s| s.editor.is_none());
+        assert_eq!((shell.password(&p.id).as_deref(), shell.passwords()), (Some("new"), 3));
+        assert_eq!(shell.saved(), [p]);
+    }
+
+    #[test]
+    fn several_authorities_say_each_validity_and_the_panel_counts_a_long_list_of_gateways() {
+        const EXPIRED: &str = include_str!("../../../tests/ovpn/expired-ca.crt");
+        let shell = opened();
+        let remotes: String = (2..=9).map(|i| format!("remote vpn{i}.example.com\n")).collect();
+        let content = office(&remotes).replace(CA, &format!("{CA}{EXPIRED}"));
+        let editor = shell.import("lab.ovpn", &content).editor.unwrap();
+        let file = editor.from_file.as_ref().unwrap();
+        assert_eq!((file.authority.label.as_str(), file.authority.value.as_str()), ("Authorities", "Example VPN CA, until Mar 30, 2035\nOld Example CA, expired on Feb 1, 2020"));
+        assert_eq!(file.authority.help.as_deref(), Some("Only a gateway with a certificate from one of them is accepted."));
+        // A sheet mostra todos, que é onde se conferem.
+        assert_eq!(file.gateway.value.lines().count(), 9);
+        let p = created(&shell, &editor, editor.draft.clone(), "");
+        assert_eq!(field(p, "Gateway"), "vpn.example.com:1194 · TCP\nvpn2.example.com:1194 · UDP\nvpn3.example.com:1194 · UDP\nand 6 more");
+
+        let editor = shell.import("old.ovpn", &office("").replace(CA, EXPIRED)).editor.unwrap();
+        let help = editor.from_file.unwrap().authority.help;
+        assert_eq!(help.as_deref(), Some("Expired on Feb 1, 2020. Only a gateway with a certificate from it is accepted."));
+    }
+
+    #[test]
+    fn quitting_with_an_ovpn_file_not_saved_asks_first() {
+        let shell = opened();
+        let editor = shell.import("lab.ovpn", &office("")).editor.unwrap();
+        assert!(quit_confirmation(editor.clone(), editor.draft, "".into()).is_some());
+    }
 }

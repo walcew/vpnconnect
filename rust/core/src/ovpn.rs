@@ -59,6 +59,13 @@ pub struct Import {
     pub skipped_scripts: Vec<String>,
 }
 
+/// Um Arquivo de Profile, que não traz segredo nem diretivas.
+impl From<VpnProfile> for Import {
+    fn from(profile: VpnProfile) -> Self {
+        Self { profile, secrets: Vec::new(), ignored_options: Vec::new(), skipped_scripts: Vec::new() }
+    }
+}
+
 /// Por que o arquivo não entra.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refusal {
