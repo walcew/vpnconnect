@@ -11,7 +11,7 @@ use super::args::{Auth, Fields, ProfileCmd};
 use super::{console, output, target, CliError, Out};
 use crate::keychain::{self, Item};
 use crate::models::{AuthType, Engine, VpnProfile};
-use crate::ovpn::{self, Refusal};
+use crate::ovpn::{self, Import, Refusal};
 use crate::profile_file;
 use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normalize_tunnel_routes, DeleteProfileError, ProfileStore, OPENVPN_FIXED};
 
@@ -57,17 +57,20 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
             let bytes = read_file(&file)?;
             let name = name.map(|name| required("name", name)).transpose()?;
             let username = username.map(|username| required("username", username)).transpose()?;
-            let refused = |m: String| CliError::refused("INVALID_PROFILE_FILE", format!("Cannot import '{}': {m}", file.display()));
-            let text = profile_file::decoded(&bytes).ok_or_else(|| refused(profile_file::UNREADABLE.into()))?;
-            if ovpn::recognize(&text) {
-                return import_ovpn(out, &store, &file, &text, name, username, trust_certs);
+            let import = ovpn::import(&bytes, Some(file.as_path()).filter(|file| *file != Path::new("-"))).map_err(|refusal| {
+                let message = format!("Cannot import '{}': {refusal}", file.display());
+                match refusal {
+                    Refusal::Unsupported { option, line } => {
+                        let option = option.unwrap_or_else(|| ovpn::HIDDEN.into());
+                        CliError { option: Some((option, line)), ..CliError::refused("UNSUPPORTED_OPTION", message) }
+                    }
+                    Refusal::Invalid(_) => CliError::refused("INVALID_PROFILE_FILE", message),
+                }
+            })?;
+            if import.profile.engine == Engine::Openvpn {
+                return import_ovpn(out, &store, import, name, username, trust_certs);
             }
-            let parsed = if profile_file::is_json(&text) {
-                profile_file::parse(&bytes)
-            } else {
-                Err(profile_file::UNKNOWN.into())
-            };
-            let mut p = parsed.map_err(refused)?;
+            let mut p = import.profile;
             p.name = name.unwrap_or(p.name);
             p.username = username;
             ensure_name_free(&store, &p)?;
@@ -125,23 +128,14 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
 
 /// Cria o Profile de um Arquivo .ovpn, com as chaves no cofre.
 fn import_ovpn(
-    out: &Out, store: &ProfileStore, file: &Path, text: &str, name: Option<String>, username: Option<String>, trust_certs: bool,
+    out: &Out, store: &ProfileStore, import: Import, name: Option<String>, username: Option<String>, trust_certs: bool,
 ) -> Result<(), CliError> {
     if trust_certs {
         let why = "--trust-certs does not apply to an .ovpn file: only its certificate authority is trusted";
         return Err(CliError::failure("INVALID_ARGUMENT", why));
     }
-    let import = ovpn::parse(text, Some(file).filter(|file| *file != Path::new("-"))).map_err(|refusal| {
-        let message = format!("Cannot import '{}': {refusal}", file.display());
-        match refusal {
-            Refusal::Unsupported { option, line } => {
-                let option = option.unwrap_or_else(|| ovpn::HIDDEN.into());
-                CliError { option: Some((option, line)), ..CliError::refused("UNSUPPORTED_OPTION", message) }
-            }
-            Refusal::Invalid(_) => CliError::refused("INVALID_PROFILE_FILE", message),
-        }
-    })?;
-    let (mut p, mut secrets) = (import.profile, import.secrets);
+    let secrets = import.secrets_for(username.as_deref().or(import.profile.username.as_deref()));
+    let mut p = import.profile;
     p.name = name.unwrap_or(p.name);
     if p.name.is_empty() {
         return Err(CliError::failure("INVALID_ARGUMENT", "This file suggests no name for the Profile: pass --name"));
@@ -150,10 +144,6 @@ fn import_ovpn(
         if p.auth_type == AuthType::Certificate {
             let why = format!("--username does not apply to this file: {CERTIFICATE_ONLY}");
             return Err(CliError::failure("INVALID_ARGUMENT", why));
-        }
-        // A senha embutida é do usuário do arquivo, e não do que a pessoa deu.
-        if p.username.as_ref() != Some(&username) {
-            secrets.retain(|(item, _)| *item != Item::Password);
         }
         p.username = Some(username);
     }

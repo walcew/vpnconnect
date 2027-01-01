@@ -3,6 +3,7 @@
 use chrono::Utc;
 
 use super::editor::{cut, shortened};
+use super::snapshot::CERTIFICATE_SIGN_IN;
 use crate::keychain::Item;
 use crate::models::{AuthType, OpenVpn, Proto, VpnProfile};
 use crate::ovpn::{self, Authority, Import};
@@ -123,7 +124,7 @@ fn gateways(openvpn: &OpenVpn) -> Vec<String> {
 pub(super) fn sign_in_method(p: &VpnProfile) -> String {
     let client_cert = p.openvpn.as_ref().is_some_and(|o| !o.cert.is_empty());
     let method = match (&p.auth_type, client_cert) {
-        (AuthType::Certificate, _) => "Client certificate",
+        (AuthType::Certificate, _) => CERTIFICATE_SIGN_IN,
         (_, true) => "Client certificate and password",
         (_, false) => "Password",
     };

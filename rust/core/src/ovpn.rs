@@ -59,6 +59,14 @@ pub struct Import {
     pub skipped_scripts: Vec<String>,
 }
 
+impl Import {
+    /// Os segredos de um Profile com este usuário: a senha do arquivo é do usuário dele, e não serve a outro.
+    pub fn secrets_for(&self, username: Option<&str>) -> Vec<(Item, Vec<u8>)> {
+        let same = username == self.profile.username.as_deref();
+        self.secrets.iter().filter(|(item, _)| same || *item != Item::Password).cloned().collect()
+    }
+}
+
 /// Um Arquivo de Profile, que não traz segredo nem diretivas.
 impl From<VpnProfile> for Import {
     fn from(profile: VpnProfile) -> Self {
@@ -137,6 +145,18 @@ fn authority(der: &[u8]) -> Option<Authority> {
     });
     let name = common.unwrap_or_else(|| cert.subject().to_string_with_registry(oid_registry()).unwrap_or_default());
     rest.is_empty().then(|| Authority { name, expires_at: DateTime::from_timestamp(cert.validity().not_after.timestamp(), 0) })
+}
+
+/// O que há num arquivo de um dos dois formatos que se importam, distinguidos pelo conteúdo. `path` como no [`parse`].
+pub fn import(bytes: &[u8], path: Option<&Path>) -> Result<Import, Refusal> {
+    let Some(text) = profile_file::decoded(bytes) else { return invalid(profile_file::UNREADABLE) };
+    if recognize(&text) {
+        parse(&text, path)
+    } else if profile_file::is_json(&text) {
+        profile_file::parse(bytes).map(Into::into).map_err(Refusal::Invalid)
+    } else {
+        invalid(profile_file::UNKNOWN)
+    }
 }
 
 /// Lê o arquivo. `path` é onde ele está, para o nome sugerido e os arquivos que ele cita; `None` se veio pela stdin.

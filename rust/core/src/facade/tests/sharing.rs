@@ -78,7 +78,7 @@ fn importing_with_new_profile_open_replaces_what_was_typed() {
     let again = shell.import("lab.vpnconnect", &file().to_string()).editor.unwrap();
     assert_eq!((first.id, again.id), (open.id, open.id));
     assert!(open.fills < first.fills && first.fills < again.fills);
-    assert_eq!(again.draft, first.draft);
+    assert_eq!(again.draft, ProfileDraft { fills: again.fills, ..first.draft });
 }
 
 #[test]
@@ -290,7 +290,7 @@ mod ovpn {
         assert_eq!(editor.draft.name, "head-office");
 
         // Nada é gravado antes do Save, e as chaves não passam pelo snapshot, em forma nenhuma.
-        assert_eq!((shell.saved(), shell.passwords()), (vec![], 0));
+        assert_eq!((shell.saved(), shell.secrets()), (vec![], 0));
         let shown = format!("{s:?}");
         for secret in [BASE64.encode(&KEY), "0f0f0f".into(), format!("{KEY:?}"), "15, 15, 15".into()] {
             assert!(!shown.contains(&secret), "{secret} is in the snapshot");
@@ -322,7 +322,7 @@ mod ovpn {
     }
 
     #[test]
-    fn the_file_pickers_take_both_formats_on_import_and_only_ours_on_export() {
+    fn the_file_types_offered_are_both_on_import_and_only_ours_on_export() {
         let extensions: Vec<_> = crate::profile_file::import_file_types().into_iter().map(|t| t.extension).collect();
         assert_eq!(extensions, ["vpnconnect", "ovpn"]);
         assert_eq!(crate::profile_file::profile_file_type().extension, "vpnconnect");
@@ -357,7 +357,7 @@ mod ovpn {
         let p = created(&shell, &editor, editor.draft.clone(), "typed before");
         assert_eq!((p.auth_type, p.username), (AuthType::Certificate, None));
         // As duas chaves, e nenhuma senha.
-        assert_eq!((shell.passwords(), item(&shell, &format!("vpn-{}", p.id))), (2, None));
+        assert_eq!((shell.secrets(), item(&shell, &format!("vpn-{}", p.id))), (2, None));
     }
 
     #[test]
@@ -382,7 +382,7 @@ mod ovpn {
         assert!(refused.error.is_some());
         assert_eq!(ProfileEditor { error: None, ..refused }, filled);
         let p = created(&shell, &filled, filled.draft.clone(), "");
-        assert_eq!((p.name.as_str(), shell.passwords()), ("head-office", 2));
+        assert_eq!((p.name.as_str(), shell.secrets()), ("head-office", 2));
 
         // A palavra que pode ser a senha não aparece na tela.
         let s = shell.import("login.ovpn", "client\nremote vpn.example.com\nauth-user-pass\nhunter2\n");
@@ -395,13 +395,27 @@ mod ovpn {
         let editor = shell.import("head-office.ovpn", &office("")).editor.unwrap();
         shell.facade.close_editor(editor.id);
         assert_eq!(shell.next().editor, None);
-        assert_eq!((shell.saved(), shell.passwords()), (vec![], 0));
+        assert_eq!((shell.saved(), shell.secrets()), (vec![], 0));
 
         shell.import("head-office.ovpn", &office(""));
         let other = shell.import("lab.vpnconnect", &file().to_string()).editor.unwrap();
         assert_eq!(other.from_file, None);
         let p = created(&shell, &other, other.draft.clone(), "");
-        assert_eq!((p.engine, p.openvpn, shell.passwords()), (Engine::Checkpoint, None, 0));
+        assert_eq!((p.engine, p.openvpn, shell.secrets()), (Engine::Checkpoint, None, 0));
+    }
+
+    /// A leitura pode demorar: o clique em Save ainda na sheet do primeiro arquivo chega com o segundo já nela.
+    #[test]
+    fn a_save_of_what_another_file_already_replaced_is_ignored() {
+        let shell = opened();
+        let first = shell.import("a.ovpn", &office("")).editor.unwrap();
+        let second = shell.import("b.ovpn", &office("remote other.example.com 1194 tcp\nup /bin/x")).editor.unwrap();
+        shell.facade.save_profile(first.id, first.draft, "s3cret".into());
+        assert_eq!(shell.next().editor, Some(second.clone()));
+        assert_eq!((shell.saved(), shell.secrets()), (vec![], 0));
+
+        let p = created(&shell, &second, second.draft.clone(), "");
+        assert_eq!((p.name.as_str(), p.openvpn.unwrap().remotes.len()), ("b", 2));
     }
 
     /// Com a senha embutida, ela só vale para o usuário que veio com ela.
@@ -438,7 +452,7 @@ mod ovpn {
         shell.facade.save_profile(editor.id, editor.draft, "s3cret".into());
         let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
         assert_eq!(s.editor.unwrap().error.unwrap().reason, "denied");
-        assert_eq!((shell.saved(), shell.passwords()), (vec![], 0));
+        assert_eq!((shell.saved(), shell.secrets()), (vec![], 0));
     }
 
     #[test]
@@ -448,7 +462,7 @@ mod ovpn {
         let editor = shell.import("lab.ovpn", &office("")).editor.unwrap();
         shell.facade.save_profile(editor.id, editor.draft, "s3cret".into());
         assert_eq!(shell.next().editor.unwrap().error.unwrap().reason, "Another Profile is already named “lab”.");
-        assert_eq!((shell.saved().len(), shell.passwords()), (1, 0));
+        assert_eq!((shell.saved().len(), shell.secrets()), (1, 0));
     }
 
     #[test]
@@ -477,7 +491,7 @@ mod ovpn {
         // Uma senha nova não mexe nas chaves.
         shell.facade.save_profile(editor.id, editor.draft, "new".into());
         shell.until("the sheet to close", |s| s.editor.is_none());
-        assert_eq!((shell.password(&p.id).as_deref(), shell.passwords()), (Some("new"), 3));
+        assert_eq!((shell.password(&p.id).as_deref(), shell.secrets()), (Some("new"), 3));
         assert_eq!(shell.saved(), [p]);
     }
 

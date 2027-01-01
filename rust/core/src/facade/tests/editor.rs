@@ -5,6 +5,7 @@ use super::*;
 /// O texto que a sheet mostra enquanto nada mudou nela.
 fn blank() -> ProfileDraft {
     ProfileDraft {
+        fills: 0,
         engine: Engine::Fortinet,
         name: "".into(),
         host: "".into(),
@@ -51,8 +52,8 @@ impl Shell {
         std::fs::read_to_string(self.dir.join(format!("vpn-{id}"))).ok()
     }
 
-    /// Os arquivos de senha, seja de que Profile for.
-    pub(super) fn passwords(&self) -> usize {
+    /// Quantas senhas e chaves há no cofre, seja de que Profile for.
+    pub(super) fn secrets(&self) -> usize {
         std::fs::read_dir(&self.dir).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().starts_with("vpn-")).count()
     }
 }
@@ -188,7 +189,7 @@ fn a_new_check_point_profile_takes_its_engine_even_with_the_port_of_the_other() 
     shell.until("the sheet to close", |s| s.editor.is_none());
     let p = &shell.saved()[0];
     assert_eq!((p.engine, p.port, p.auth_type.clone(), p.username.as_deref()), (Engine::Checkpoint, 8443, AuthType::Saml, None));
-    assert_eq!(shell.passwords(), 0);
+    assert_eq!(shell.secrets(), 0);
 }
 
 #[test]
@@ -218,7 +219,7 @@ fn what_is_refused_shows_in_the_sheet_and_saves_nothing() {
         // O mesmo motivo de novo também conta: é por aqui que a casca o anuncia a cada vez.
         assert_eq!(s.editor.unwrap().error.unwrap().attempt, i as u64 + 1);
     }
-    assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
+    assert_eq!((shell.saved(), shell.secrets()), (vec![profile("alpha")], 0));
 
     // Corrigido, salva na mesma sheet; sem porta, vale a do Engine.
     let s = shell.save(&editor, ProfileDraft { port: " ".into(), ..acme() });
@@ -354,7 +355,7 @@ fn a_password_hidden_by_the_browser_sign_in_is_never_saved() {
     write(&shell.dir, &[profile("alpha")]);
     shell.facade.save_profile(editor.id, editor.draft, "s3cret".into());
     shell.until("the sheet to close", |s| s.editor.is_none());
-    assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
+    assert_eq!((shell.saved(), shell.secrets()), (vec![profile("alpha")], 0));
 }
 
 #[test]
@@ -530,7 +531,7 @@ fn a_keychain_that_refuses_keeps_the_sheet_open_and_saves_no_profile() {
     answer.send(false).unwrap();
     let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| !e.busy));
     assert_eq!((error(&s), s.editor.as_ref().unwrap().save.as_str()), ("Failed to save password to Keychain: denied", "Save"));
-    assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
+    assert_eq!((shell.saved(), shell.secrets()), (vec![profile("alpha")], 0));
 
     // A segunda tentativa vale.
     asked_to_save(&asked);
@@ -605,7 +606,7 @@ fn a_cancelled_creation_leaves_no_password_behind() {
     }
     answer.send(true).unwrap();
     shell.until("the sheet to close", |s| s.editor.is_none());
-    assert_eq!((shell.saved().len(), shell.passwords()), (1, 1));
+    assert_eq!((shell.saved().len(), shell.secrets()), (1, 1));
 }
 
 #[test]

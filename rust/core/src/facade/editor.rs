@@ -14,6 +14,8 @@ use super::snapshot::{browser_label, button, engine_label, fingerprint, Command,
 /// em `Facade::save_profile`, para nunca passar por um snapshot.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProfileDraft {
+    /// O [`ProfileEditor::fills`] de onde ele saiu: o Save de um rascunho que outro arquivo já substituiu não vale.
+    pub fills: u64,
     pub engine: Engine,
     pub name: String,
     pub host: String,
@@ -43,6 +45,7 @@ impl ProfileDraft {
 
     fn of(p: &VpnProfile) -> Self {
         Self {
+            fills: 0,
             engine: p.engine,
             name: p.name.clone(),
             host: p.host.clone(),
@@ -389,6 +392,7 @@ fn written(draft: &ProfileDraft, saved: &[String]) -> Result<VpnProfile, String>
     // Sem `..`: um campo novo no rascunho tem que entrar aqui, ou o Quit o descartaria sem perguntar.
     // Os três dos certificados entram pelo `trusted`.
     let ProfileDraft {
+        fills: _,
         engine,
         name,
         host,
@@ -439,7 +443,7 @@ pub(super) struct Editor {
     /// O último arquivo importado.
     filled: Option<Filled>,
     /// Quantos arquivos já foram importados.
-    fills: u64,
+    pub fills: u64,
     pub phase: Phase,
     pub error: Option<Refusal>,
     /// Quantas recusas já houve.
@@ -508,9 +512,9 @@ impl Editor {
             1 => format!("Filled in from {file}, which trusts 1 certificate. Check the gateway and the certificate before you save."),
             n => format!("Filled in from {file}, which trusts {n} certificates. Check the gateway and the certificates before you save."),
         };
-        let draft = ProfileDraft { added_certs: profile.trusted_certs.clone(), ..ProfileDraft::of(profile) };
-        self.filled = Some(Filled { import, draft, from_file, notice });
         self.fills += 1;
+        let draft = ProfileDraft { fills: self.fills, added_certs: profile.trusted_certs.clone(), ..ProfileDraft::of(profile) };
+        self.filled = Some(Filled { import, draft, from_file, notice });
         self.error = None;
     }
 
@@ -529,12 +533,9 @@ impl Editor {
     /// O que o Save põe no cofre: as chaves do arquivo e a senha, a digitada ou a que ele traz.
     pub fn secrets(&self, draft: &ProfileDraft, password: &str) -> Vec<(Item, Vec<u8>)> {
         let typed = draft.keeps_password(password);
-        let mut secrets = self.source(draft).map(|i| i.secrets.clone()).unwrap_or_default();
-        // A senha do arquivo é do usuário dele, e não do que a pessoa pôs no lugar.
-        if typed || self.source(draft).is_some_and(|i| optional(&draft.username) != i.profile.username) {
-            secrets.retain(|(item, _)| *item != Item::Password);
-        }
+        let mut secrets = self.source(draft).map(|i| i.secrets_for(optional(&draft.username).as_deref())).unwrap_or_default();
         if typed {
+            secrets.retain(|(item, _)| *item != Item::Password);
             secrets.push((Item::Password, password.into()));
         }
         secrets

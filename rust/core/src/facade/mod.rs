@@ -615,7 +615,7 @@ impl State {
                 // O arquivo pode estar na nuvem ou na rede, e demorar.
                 std::thread::spawn(move || {
                     let bytes = std::fs::File::open(&path).and_then(profile_file::read).map_err(|e| format!("{e}."));
-                    let result = bytes.and_then(|bytes| read_import(&bytes, Path::new(&path)));
+                    let result = bytes.and_then(|bytes| ovpn::import(&bytes, Some(Path::new(&path))).map_err(|refusal| refusal.to_string()));
                     let file = Path::new(&path).file_name().unwrap_or_default().to_string_lossy();
                     let _ = actions.send(Action::FileRead { into, file: shortened(&plain(&file)), result });
                 });
@@ -959,7 +959,9 @@ impl State {
     /// Primeiro o que pode ser recusado, depois os segredos e por último o Profile: assim ele nunca
     /// fica gravado sem a senha que a pessoa digitou, nem sem as chaves do arquivo.
     fn save(&mut self, id: u64, draft: ProfileDraft, password: String) {
-        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Idle)) else { return };
+        // Um arquivo que chegou depois do clique já trocou o que a pessoa conferiu.
+        let current = |e: &&mut Editor| e.id == id && e.fills == draft.fills && matches!(e.phase, Phase::Idle);
+        let Some(editor) = self.editor.as_mut().filter(current) else { return };
         editor.error = None;
         let with_password = draft.keeps_password(&password);
         let checked = self.store.as_ref().map_err(Clone::clone).and_then(|store| editor.merge(&draft, with_password, store));
@@ -1141,18 +1143,6 @@ impl State {
     fn snapshot(&self) -> Snapshot {
         let hinted = self.push_hint.as_ref().filter(|h| h.due).map(|h| h.profile_id.as_str());
         snapshot::snapshot(self.profiles.as_deref(), self.selected_id.as_deref(), &self.session, hinted, self.editor.as_ref(), &self.settings)
-    }
-}
-
-/// O que há num arquivo de um dos dois formatos, que se distinguem pelo conteúdo.
-fn read_import(bytes: &[u8], path: &Path) -> Result<ovpn::Import, String> {
-    let text = profile_file::decoded(bytes).ok_or(profile_file::UNREADABLE)?;
-    if ovpn::recognize(&text) {
-        ovpn::parse(&text, Some(path)).map_err(|refusal| refusal.to_string())
-    } else if profile_file::is_json(&text) {
-        profile_file::parse(bytes).map(Into::into)
-    } else {
-        Err(profile_file::UNKNOWN.into())
     }
 }
 
