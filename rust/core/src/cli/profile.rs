@@ -63,7 +63,7 @@ pub fn run(out: &Out, cmd: ProfileCmd) -> Result<(), CliError> {
             if ovpn::recognize(&text) {
                 return import_ovpn(out, &store, &file, &text, name, username, trust_certs);
             }
-            let parsed = if text.trim_start().starts_with(['{', '[']) {
+            let parsed = if profile_file::is_json(&text) {
                 profile_file::parse(&bytes)
             } else {
                 Err("It is not a VPN Connect Profile file or an .ovpn file.".into())

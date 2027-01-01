@@ -109,6 +109,11 @@ pub fn read(source: impl Read) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// O texto é o JSON de um Arquivo de Profile, e não um Arquivo .ovpn.
+pub fn is_json(text: &str) -> bool {
+    text.trim_start().starts_with(['{', '['])
+}
+
 /// O Profile que o arquivo descreve, sem id, ou por que ele não serve. O arquivo vem de fora e pode ter sido mexido:
 /// tudo nele é conferido aqui, antes de chegar a uma tela, ao terminal ou ao `profiles.json`.
 pub fn parse(bytes: &[u8]) -> Result<VpnProfile, String> {
