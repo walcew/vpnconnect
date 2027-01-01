@@ -117,8 +117,9 @@ sealed class LoginDialog
                 foreach (var option in input.Options)
                     options.Items.Add(Option(option));
                 options.SelectedIndex = 0;
-                // O gateway pode oferecer muitas: a lista rola, e os botões seguem à vista.
-                content.Children.Add(new ScrollViewer { MaxHeight = 260, Content = options });
+                // O gateway pode oferecer muitas: a lista rola, e os botões seguem à vista. Nesta altura, a última
+                // aparece cortada e mostra que há mais.
+                content.Children.Add(new ScrollViewer { MaxHeight = 230, Content = options });
                 View.DefaultButton = ContentDialogButton.Primary;
                 View.PrimaryButtonClick += (_, _) => facade.ChooseLoginOption(this.request.Id, input.Options[options.SelectedIndex].Id);
                 break;
@@ -141,6 +142,8 @@ sealed class LoginDialog
             },
         };
         AutomationProperties.SetName(button, $"{option.Name}, {option.Id}");
+        // O `RadioButtons` troca o foco pelas setas sem rolar a lista.
+        button.GotFocus += (_, _) => button.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
         return button;
     }
 
