@@ -861,9 +861,12 @@ pub(super) fn slow_deletes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<Stri
     let (asks, asked) = mpsc::channel();
     let files = file_keychain(dir);
     let remove = files.delete;
-    let delete = move |id: &str| {
+    let delete = move |id: &str, item| {
+        if item != Item::Password {
+            return remove(id, item);
+        }
         let _ = asks.send(id.to_string());
-        if answers.recv() == Ok(false) { Err("Failed to delete password from Keychain: denied".into()) } else { remove(id) }
+        if answers.recv() == Ok(false) { Err("Failed to delete password from Keychain: denied".into()) } else { remove(id, item) }
     };
     (Keychain { delete: Box::new(delete), ..files }, answer, asked)
 }
@@ -1033,9 +1036,9 @@ fn cancel_before_the_keychain_is_reached_keeps_the_profile_and_its_password() {
     let (asks, asked) = mpsc::channel();
     let files = file_keychain(&dir);
     let remove = files.delete;
-    let delete = move |id: &str| {
+    let delete = move |id: &str, item| {
         let _ = asks.send(id.to_string());
-        remove(id)
+        remove(id, item)
     };
     let shell = Shell::open_with_keychain(dir, Keychain { get: Box::new(get), delete: Box::new(delete), ..files });
     shell.until_title("Connected");
@@ -1304,4 +1307,78 @@ fn the_owner_cannot_be_deleted_while_it_waits_for_a_push_or_a_code_or_disconnect
     refused("disconnecting");
     helper.emit(idle());
     assert_eq!((saved_names(&shell), shell.password("alpha").as_deref()), (vec!["alpha".into()], Some("old")));
+}
+
+/// Um Profile OpenVPN com a senha e as duas chaves no cofre, ao lado de outro.
+fn with_openvpn_keys() -> PathBuf {
+    let vpn = VpnProfile { engine: Engine::Openvpn, openvpn: Some(Default::default()), username: Some("j.doe".into()), ..profile("alpha") };
+    let dir = home(&[vpn, profile("mike")]);
+    for item in ["vpn-alpha", "vpn-alpha-key", "vpn-alpha-control-key", "vpn-mike"] {
+        std::fs::write(dir.join(item), item).unwrap();
+    }
+    dir
+}
+
+fn vault(shell: &Shell) -> Vec<String> {
+    let names = std::fs::read_dir(&shell.dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<String> = names.filter(|n| n.starts_with("vpn-")).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn deleting_an_openvpn_profile_takes_its_password_and_both_keys() {
+    let shell = Shell::open_in(with_openvpn_keys());
+    shell.next();
+    let editor = asking_to_delete(&shell, "alpha");
+    let warning = sheet(shell.shown.borrow().as_ref().unwrap()).delete_confirmation.clone().unwrap().message;
+    assert!(warning.starts_with("Its saved password and keys are removed from "), "{warning}");
+    shell.facade.delete_profile(editor.id);
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!((saved_names(&shell), vault(&shell)), (vec!["mike".to_string()], vec!["vpn-mike".to_string()]));
+}
+
+/// Desfazer a senha que acabou de entrar não leva as chaves junto.
+#[test]
+fn a_password_that_is_refused_leaves_the_keys_of_the_profile() {
+    let dir = with_openvpn_keys();
+    std::fs::remove_file(dir.join("vpn-alpha")).unwrap();
+    let (keychain, answer, _asked) = slow_writes(&dir);
+    let shell = Shell::open_with_keychain(dir, keychain);
+    shell.next();
+    let editor = shell.edit("alpha");
+    shell.facade.save_profile(editor.id, editor.draft, "new".into());
+    answer.send(false).unwrap();
+    shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| e.error.is_some()));
+    assert_eq!(vault(&shell), ["vpn-alpha-control-key", "vpn-alpha-key", "vpn-mike"]);
+}
+
+/// Importado pela CLI, o Profile aparece na janela, não conecta e sobrevive a um Save.
+#[test]
+fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save() {
+    let certificate = VpnProfile {
+        engine: Engine::Openvpn,
+        auth_type: AuthType::Certificate,
+        openvpn: Some(crate::models::OpenVpn { ca: vec!["AA==".into()], ..Default::default() }),
+        ..profile("alpha")
+    };
+    let password = VpnProfile { auth_type: AuthType::Password, username: Some("j.doe".into()), otp_required: true, ..certificate.clone() };
+    for profile in [certificate, password] {
+        let (shell, helper) = Shell::with_helper(&[profile.clone()], idle());
+        let s = shell.until("the Helper", |s| !header(s).buttons.is_empty() && header(s).buttons[0].enabled);
+        assert_eq!((s.profiles[0].engine, s.profiles[0].spoken_label.as_str()), (Engine::Openvpn, "alpha, OpenVPN, Not connected"));
+
+        shell.press("Connect");
+        let s = shell.until("the reason", |s| header(s).tone == Tone::Failed);
+        assert!(header(&s).subtitle.contains("OpenVPN Profiles cannot connect yet"), "{:?}", header(&s));
+        assert!(!helper.commands().contains(&"connect".to_string()));
+
+        let editor = shell.edit("alpha");
+        let form = profile_form(editor.draft.engine, editor.draft.auth_type.clone(), editor.saved_auth_type.clone());
+        // A forma de login é a do arquivo.
+        assert_eq!(form.sign_ins.iter().map(|o| &o.auth_type).collect::<Vec<_>>(), [&profile.auth_type]);
+        shell.facade.save_profile(editor.id, ProfileDraft { name: "Office".into(), ..editor.draft }, "".into());
+        shell.until("the sheet to close", |s| s.editor.is_none());
+        assert_eq!(shell.saved(), [VpnProfile { name: "Office".into(), ..profile }]);
+    }
 }

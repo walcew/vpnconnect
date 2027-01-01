@@ -13,9 +13,10 @@ use super::settings::HelperJob;
 use super::{Action, Keychain, Patience};
 use crate::helper_installer::{refuse_in_session, Installer};
 use crate::helper_client::{self, Cause, Credentials, Incoming, Question, SessionEnd, Watched};
+use crate::keychain::Item;
 use crate::models::{ConnectionState, VpnProfile};
 use crate::preconnect;
-use crate::profile_store::{has_session, DeleteProfileError};
+use crate::profile_store::{delete_secrets, has_session, DeleteProfileError};
 use crate::settings_store::SettingsStore;
 
 /// Entrega os estados do Helper à fachada, reabrindo o canal sempre que ele cai, e avisa se ele sumiu. Um
@@ -83,7 +84,7 @@ impl SavedPassword {
         // Se o Keychain recusar também isto, não há mais o que fazer.
         let _ = match self.previous {
             Ok(Some(password)) => (keychain.set)(&self.profile_id, &password),
-            Ok(None) => (keychain.delete)(&self.profile_id),
+            Ok(None) => (keychain.delete)(&self.profile_id, Item::Password),
             Err(_) => Ok(()),
         };
     }
@@ -204,9 +205,9 @@ impl Requests {
                             Err(DeleteProfileError::SessionActive.into())
                         } else {
                             let _ = done.send(Action::DeletionStarted(id));
-                            (keychain.delete)(&profile_id)
+                            delete_secrets(&profile_id, &keychain.delete)
                         };
-                        Action::PasswordDeleted { id, result }
+                        Action::SecretsDeleted { id, result }
                     }
                 };
                 let _ = done.send(action);
@@ -276,7 +277,7 @@ impl Requests {
         self.push(id, HelperRequest::HasSession(profile_id));
     }
 
-    pub fn delete_password(&self, id: u64, profile_id: String) {
+    pub fn delete_secrets(&self, id: u64, profile_id: String) {
         self.write(KeychainJob::Delete { id, profile_id });
     }
 

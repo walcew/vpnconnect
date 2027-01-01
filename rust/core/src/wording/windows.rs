@@ -84,9 +84,16 @@ macro_rules! password_example {
     };
 }
 
+/// No help de `profile import`: onde o OpenVPN Connect, que é outro app, guarda os arquivos dele.
+macro_rules! openvpn_connect_profiles {
+    () => {
+        "%APPDATA%\\OpenVPN Connect\\profiles"
+    };
+}
+
 pub(crate) use {
-    admin, admin_prompt, helper_admin_help, helper_install_check, helper_kind, password_example, share_skill, shares_skill, the_vault,
-    this_computer, tray, vault,
+    admin, admin_prompt, helper_admin_help, helper_install_check, helper_kind, openvpn_connect_profiles, password_example, share_skill, shares_skill,
+    the_vault, this_computer, tray, vault,
 };
 
 /// Quem o Helper atende, no help: a mesma regra do erro de quem é recusado.

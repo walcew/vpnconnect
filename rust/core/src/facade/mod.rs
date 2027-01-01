@@ -22,13 +22,13 @@ use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::helper_client::{Cause, Credentials, Question, Totals};
 use crate::helper_installer::{HelperStatus, Installer};
+use crate::keychain::Item;
 use crate::models::{encode_invalid, is_web_url, ConnectionState, VpnProfile};
 use crate::notices::{expiring_notice, SessionNotices, STILL_UP_NOTICE};
 use crate::paths::write_atomic;
 use crate::plain_text::plain;
-use crate::profile_store::{DeleteProfileError, ProfileStore};
+use crate::profile_store::{secrets_gone, DeleteProfileError, ProfileStore};
 use crate::settings_store::SettingsStore;
-use crate::wording::the_vault;
 use crate::{cli, helper_client, keychain, preconnect, profile_file};
 use editor::{Editor, Phase};
 pub use editor::*;
@@ -107,8 +107,8 @@ enum Action {
     SessionChecked { id: u64, held: bool },
     /// A senha da sheet `id` começou a ser apagada: o Cancel já não vale.
     DeletionStarted(u64),
-    /// O fim da exclusão da senha, na sheet `id`.
-    PasswordDeleted { id: u64, result: Result<(), String> },
+    /// O fim da exclusão da senha e das chaves, na sheet `id`.
+    SecretsDeleted { id: u64, result: Result<(), String> },
     /// O fim do envio do código do pedido `id`.
     CodeSent { id: u64, result: Result<(), String> },
     /// Um estado do canal de eventos do Helper, o que o login que falhou pergunta, se pergunta, e o
@@ -210,11 +210,11 @@ struct PushHint {
     due: bool,
 }
 
-/// O cofre de senhas, pelo id do Profile. Cada chamada pode esperar pelo usuário, num diálogo do sistema.
+/// O cofre de senhas, pelo id do Profile: a senha, e na exclusão também as chaves do OpenVPN. Cada chamada pode esperar pelo usuário, num diálogo do sistema.
 struct Keychain {
     get: Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>,
     set: Box<dyn Fn(&str, &str) -> Result<(), String> + Send>,
-    delete: Box<dyn Fn(&str) -> Result<(), String> + Send>,
+    delete: Box<dyn Fn(&str, Item) -> Result<(), String> + Send>,
 }
 
 /// As ações voltam na hora: quem as aplica é a thread da fachada, dona do estado. O que bloqueia roda
@@ -252,7 +252,7 @@ impl Facade {
             keychain: Keychain {
                 get: Box::new(keychain::get_password),
                 set: Box::new(keychain::set_password),
-                delete: Box::new(keychain::delete_password),
+                delete: Box::new(keychain::delete),
             },
             installer: Installer::current(),
             socket: helper_client::socket_path(),
@@ -668,7 +668,7 @@ impl State {
                     editor.phase = Phase::Deleting { erasing: true };
                 }
             }
-            Action::PasswordDeleted { id, result } => self.on_password_deleted(id, result),
+            Action::SecretsDeleted { id, result } => self.on_secrets_deleted(id, result),
             Action::SubmitCode(id, code) => {
                 if check_code(code.clone()).ready {
                     self.reload();
@@ -1043,8 +1043,8 @@ impl State {
         self.helper.check_session(id, editor.profile_id.clone());
     }
 
-    /// A senha sai primeiro: recusada, nada foi apagado. O Profile sai depois, e só se o arquivo aceita
-    /// escrita, para ele não ficar sem a senha.
+    /// A senha e as chaves saem primeiro: recusada a senha, nada foi apagado. O Profile sai depois, e só se o arquivo aceita
+    /// escrita, para ele não ficar sem elas.
     fn on_session_checked(&mut self, id: u64, held: bool) {
         let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting { .. })) else { return };
         let checked = if held || self.session.uses(&editor.profile_id) {
@@ -1053,14 +1053,14 @@ impl State {
             self.store.as_ref().map_err(Clone::clone).and_then(ProfileStore::probe_write)
         };
         match checked {
-            Ok(()) => self.helper.delete_password(id, editor.profile_id.clone()),
+            Ok(()) => self.helper.delete_secrets(id, editor.profile_id.clone()),
             Err(reason) => editor.refuse(reason),
         }
     }
 
-    fn on_password_deleted(&mut self, id: u64, result: Result<(), String>) {
+    fn on_secrets_deleted(&mut self, id: u64, result: Result<(), String>) {
         let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Deleting { .. })) else { return };
-        let gone = concat!("Its saved password was already removed from ", the_vault!(), ".");
+        let gone = secrets_gone(editor.engine());
         let profile_id = editor.profile_id.clone();
         let removed = result.and_then(|()| {
             if self.session.uses(&profile_id) {

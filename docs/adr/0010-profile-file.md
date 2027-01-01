@@ -1,6 +1,6 @@
 # Um Profile vai para outra pessoa num arquivo próprio, sem usuário nem senha
 
-**Status:** aceito em 2027-01-01.
+**Status:** aceito em 2027-01-01. O [ADR 0011](0011-openvpn-engine-and-ovpn-import.md) propõe importar também o Arquivo .ovpn, de outro cliente.
 
 Para passar uma VPN a um colega, era preciso ditar cada campo, e o digest do certificado e as redes saíam errados. Decidimos exportar e importar um Profile por vez num formato nosso, o **Arquivo de Profile**: um JSON com a extensão `.vpnconnect`, os nomes de campo do `--json` da CLI e um número de versão.
 

@@ -3,13 +3,14 @@
 //! | saída | quando | `code` no `--json` |
 //! |---|---|---|
 //! | 0 | sucesso | — |
-//! | 1 | recusa do Helper, do gateway ou da checagem antes de conectar; pedido de administrador recusado, sem quem o responda ou falho no `helper install`/`uninstall` | `HELPER_REFUSED`, `PROFILE_NOT_FOUND`, `PROFILE_AMBIGUOUS`, `PROFILE_NAME_TAKEN`, `INVALID_PROFILE_FILE`, `INVALID_DNS_DOMAIN`, `INVALID_ROUTE`, `INVALID_CERT_DIGEST`, `OTP_REQUIRED`, `CREDENTIALS_MISSING`, `SESSION_ACTIVE`, `CERT_UNTRUSTED`, `LOGIN_OPTION_REQUIRED`, `NO_OTP_PENDING`, `LOGIN_FAILED`, `CONNECT_FAILED`, `CONNECT_CANCELLED`, `TIMEOUT`, `HELPER_INSTALL_CANCELLED`, `ELEVATION_DENIED`, `HELPER_INSTALL_FAILED` |
+//! | 1 | recusa do Helper, do gateway ou da checagem antes de conectar; pedido de administrador recusado, sem quem o responda ou falho no `helper install`/`uninstall` | `HELPER_REFUSED`, `PROFILE_NOT_FOUND`, `PROFILE_AMBIGUOUS`, `PROFILE_NAME_TAKEN`, `INVALID_PROFILE_FILE`, `UNSUPPORTED_OPTION`, `INVALID_DNS_DOMAIN`, `INVALID_ROUTE`, `INVALID_CERT_DIGEST`, `OTP_REQUIRED`, `CREDENTIALS_MISSING`, `SESSION_ACTIVE`, `CERT_UNTRUSTED`, `LOGIN_OPTION_REQUIRED`, `NO_OTP_PENDING`, `LOGIN_FAILED`, `CONNECT_FAILED`, `CONNECT_CANCELLED`, `TIMEOUT`, `HELPER_INSTALL_CANCELLED`, `ELEVATION_DENIED`, `HELPER_INSTALL_FAILED` |
 //! | 255 | falha da CLI: argumento, falha interna (IO, saída fechada), Helper inacessível | `INVALID_ARGUMENT`, `CLI_ERROR`, `HELPER_UNAVAILABLE`, `HELPER_UNAUTHORIZED`, `HELPER_NOT_INSTALLED`, `HELPER_OUTDATED` |
 //! | 130 | Ctrl-C | — |
 //!
 //! Com `--json`, a stdout leva só o JSON do resultado, numa linha, e o erro sai na stderr como
 //! `{"error":{"code","message"}}`, mais `cert_digest` no `CERT_UNTRUSTED` e `login_options` no
-//! `LOGIN_OPTION_REQUIRED`. Sem ele, a stderr leva só a mensagem, com a lista das opções de login.
+//! `LOGIN_OPTION_REQUIRED`, e `option` e `line` no `UNSUPPORTED_OPTION`. Sem ele, a stderr leva só a mensagem, com a
+//! lista das opções de login.
 
 use serde_json::{json, Value};
 
@@ -28,11 +29,13 @@ pub struct CliError {
     pub message: String,
     /// O que a pessoa decide antes de conectar de novo, só no `CERT_UNTRUSTED` e no `LOGIN_OPTION_REQUIRED`.
     pub question: Option<Question>,
+    /// A diretiva e a linha do Arquivo .ovpn, só no `UNSUPPORTED_OPTION`.
+    pub option: Option<(String, usize)>,
 }
 
 impl CliError {
     pub fn failure(code: &'static str, message: impl Into<String>) -> Self {
-        Self { exit: EXIT_FAILURE, code, message: message.into(), question: None }
+        Self { exit: EXIT_FAILURE, code, message: message.into(), question: None, option: None }
     }
 
     /// Falha interna da CLI (IO, saída fechada), não de argumento nem do Helper.
@@ -41,7 +44,7 @@ impl CliError {
     }
 
     pub fn refused(code: &'static str, message: impl Into<String>) -> Self {
-        Self { exit: EXIT_REFUSED, code, message: message.into(), question: None }
+        Self { exit: EXIT_REFUSED, code, message: message.into(), question: None, option: None }
     }
 }
 
@@ -91,6 +94,9 @@ impl Out {
                 Some(Question::Certificate(digest)) => error["cert_digest"] = json!(digest),
                 Some(Question::LoginOption(options)) => error["login_options"] = json!(options),
                 None => {}
+            }
+            if let Some((option, line)) = e.option {
+                (error["option"], error["line"]) = (json!(option), json!(line));
             }
             eprintln!("{}", console::json(json!({ "error": error }).to_string()));
         } else {

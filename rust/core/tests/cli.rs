@@ -10,6 +10,10 @@ use serde_json::{json, Value};
 use vpnconnect_fake_helper::host::per_system;
 use vpnconnect_fake_helper::{change_to, current_state, event, hang_up, host, refusal, response, state, unauthorized, FakeHelper};
 
+/// O import do Arquivo .ovpn.
+#[path = "cli/ovpn.rs"]
+mod ovpn;
+
 const BIN: &str = env!("CARGO_BIN_EXE_vpnconnect");
 
 /// O diretório de teste de um caso, apagado no fim.

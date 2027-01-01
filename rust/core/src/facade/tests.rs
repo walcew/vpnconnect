@@ -280,8 +280,8 @@ fn file_keychain(dir: &Path) -> Keychain {
     Keychain {
         get: Box::new(move |id| Ok(std::fs::read_to_string(get(id)).ok())),
         set: Box::new(move |id, password| std::fs::write(set(id), password).map_err(|e| e.to_string())),
-        delete: Box::new(move |id| {
-            let _ = std::fs::remove_file(delete(id));
+        delete: Box::new(move |id, item| {
+            let _ = std::fs::remove_file(delete(id).with_file_name(item.account(id)));
             Ok(())
         }),
     }

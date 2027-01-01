@@ -430,9 +430,9 @@ fn the_window_opens_on_the_owner_and_without_one_keeps_the_selection() {
 }
 
 #[test]
-fn the_about_panel_disclaims_both_vendors() {
+fn the_about_panel_disclaims_every_vendor() {
     let disclaimer = app_menu_texts().credits.disclaimer;
-    assert!(disclaimer.contains("Fortinet") && disclaimer.contains("Check Point"), "{disclaimer}");
+    assert!(disclaimer.contains("Fortinet") && disclaimer.contains("Check Point") && disclaimer.contains("OpenVPN"), "{disclaimer}");
 }
 
 #[test]

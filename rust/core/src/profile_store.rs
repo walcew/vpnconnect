@@ -1,9 +1,34 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::keychain;
+use crate::keychain::{self, Item};
 use crate::models::{AuthType, Engine, VpnProfile};
 use crate::wording::the_vault;
+
+/// Apaga do cofre, por `delete`, a senha e as chaves do Profile. Recusada a senha, nada foi apagado; recusada uma chave,
+/// o erro diz o que já saiu.
+pub fn delete_secrets(profile_id: &str, delete: impl Fn(&str, Item) -> Result<(), String>) -> Result<(), String> {
+    for item in Item::ALL {
+        let gone = match item {
+            Item::Password => None,
+            Item::PrivateKey => Some("Any saved password was"),
+            Item::ControlKey => Some("Any saved password and private key were"),
+        };
+        delete(profile_id, item).map_err(|e| match gone {
+            Some(gone) => format!("{e}. {gone} already removed from {}. Delete the Profile again.", the_vault!()),
+            None => e,
+        })?;
+    }
+    Ok(())
+}
+
+/// O que dizer quando o Profile fica depois de os segredos dele saírem do cofre.
+pub fn secrets_gone(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Openvpn => concat!("Any saved password and keys were already removed from ", the_vault!(), ". Delete it again, or import its .ovpn file again."),
+        Engine::Fortinet | Engine::Checkpoint => concat!("Its saved password was already removed from ", the_vault!(), "."),
+    }
+}
 
 pub struct ProfileStore {
     profiles_path: PathBuf,
@@ -82,18 +107,32 @@ impl ProfileStore {
         Ok(saved)
     }
 
-    /// Recusa o Profile da Sessão, que ficaria viva sem Profile. A senha sai primeiro: recusada pelo
-    /// Keychain, o Profile fica, e ela não sobra guardada sem ninguém saber.
-    pub fn delete_profile(&self, profile_id: &str) -> Result<(), DeleteProfileError> {
-        let in_session = || has_session(&crate::helper_client::socket_path(), profile_id);
+    /// Grava um Profile novo, sem id, com os segredos dele no cofre. Eles entram antes: o Profile nunca fica sem as
+    /// chaves, e uma falha desfaz o que entrou.
+    pub fn create_with_secrets(&self, profile: VpnProfile, secrets: &[(Item, Vec<u8>)]) -> Result<VpnProfile, String> {
+        let profile = VpnProfile { id: uuid::Uuid::new_v4().to_string(), ..self.validated(profile)? };
+        let id = profile.id.clone();
+        let kept = secrets.iter().try_for_each(|(item, secret)| keychain::set(&id, *item, secret));
+        kept.and_then(|()| self.save_profile(profile, None)).inspect_err(|_| {
+            for (item, _) in secrets {
+                // Se o cofre recusar também isto, não há mais o que fazer.
+                let _ = keychain::delete(&id, *item);
+            }
+        })
+    }
+
+    /// Recusa o Profile da Sessão, que ficaria viva sem Profile. A senha e as chaves saem primeiro:
+    /// recusadas pelo cofre, o Profile fica, e elas não sobram guardadas sem ninguém saber.
+    pub fn delete_profile(&self, profile: &VpnProfile) -> Result<(), DeleteProfileError> {
+        let in_session = || has_session(&crate::helper_client::socket_path(), &profile.id);
         if in_session() {
             return Err(DeleteProfileError::SessionActive);
         }
         self.probe_write().map_err(DeleteProfileError::Failed)?;
-        keychain::delete_password(profile_id).map_err(DeleteProfileError::Failed)?;
+        delete_secrets(&profile.id, keychain::delete).map_err(DeleteProfileError::Failed)?;
         // O Keychain pode ter esperado a pessoa num diálogo, e outro cliente pode ter conectado.
-        let deleted = if in_session() { Err(DeleteProfileError::SessionActive.into()) } else { self.delete(profile_id).map_err(|e| format!("{e}.")) };
-        deleted.map_err(|e| DeleteProfileError::Failed(format!("{e} Its saved password was already removed from {}.", the_vault!())))
+        let deleted = if in_session() { Err(DeleteProfileError::SessionActive.into()) } else { self.delete(&profile.id).map_err(|e| format!("{e}.")) };
+        deleted.map_err(|e| DeleteProfileError::Failed(format!("{e} {}", secrets_gone(profile.engine))))
     }
 
     fn upsert(&self, mut profile: VpnProfile) -> Result<VpnProfile, String> {
@@ -380,7 +419,7 @@ mod tests {
         assert_eq!((saved.auth_type.clone(), saved.username.clone(), saved.otp_required), (AuthType::Saml, None, false));
         // Nunca chegou ao Keychain.
         assert_eq!(keychain::get_password(&saved.id).unwrap(), None);
-        let _ = keychain::delete_password(&saved.id);
+        let _ = keychain::delete(&saved.id, Item::Password);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

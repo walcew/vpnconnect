@@ -1,16 +1,24 @@
 # VPN Connect
 
-Cliente para macOS e Windows de VPNs FortiGate SSL-VPN e Check Point, com um Engine próprio para cada um rodando no Helper.
+Cliente para macOS e Windows de VPNs FortiGate SSL-VPN, Check Point e OpenVPN, com um Engine próprio para cada um rodando no Helper.
 
 ## Language
 
 **Profile**:
-A configuração salva de um gateway VPN: Engine, host, porta, método de autenticação, certificados confiáveis e domínios DNS. O Engine é fixo depois da criação; no Check Point o Profile entra pelo IdP (sem usuário nem senha) ou por senha, e nunca exige OTP antecipado: o gateway o pede no meio do login.
+A configuração salva de um gateway VPN: Engine, host, porta, método de autenticação, certificados confiáveis e domínios DNS. O Engine é fixo depois da criação; no Check Point o Profile entra pelo IdP (sem usuário nem senha) ou por senha, e nunca exige OTP antecipado: o gateway o pede no meio do login. O Profile OpenVPN só nasce de um Arquivo .ovpn, que decide se ele entra por senha ou só com o certificado do cliente.
 _Avoid_: Connection, account, server
 
 **Arquivo de Profile**:
-Um Profile num arquivo, para enviar a outra pessoa. Leva o que é do gateway e deixa de fora o que é de cada um: usuário, senha e Auto-trust. Exportar o escreve; importar cria sempre um Profile novo, e só depois de a pessoa conferir. A extensão é `.vpnconnect`.
+Um Profile num arquivo, para enviar a outra pessoa. Leva o que é do gateway e deixa de fora o que é de cada um: usuário, senha e Auto-trust. Exportar o escreve; importar cria sempre um Profile novo, e só depois de a pessoa conferir. A extensão é `.vpnconnect`. Um Profile OpenVPN não tem um: para passá-lo adiante, envia-se o Arquivo .ovpn.
 _Avoid_: Backup, arquivo de configuração, template
+
+**Arquivo .ovpn**:
+A configuração de cliente que o administrador de uma VPN OpenVPN entrega: os gateways, a autoridade certificadora, as chaves e as opções do túnel. É a única origem de um Profile OpenVPN: um arquivo novo vira um Profile novo.
+_Avoid_: Arquivo de Profile (é o nosso, `.vpnconnect`), perfil OpenVPN, config
+
+**OpenVPN Connect**:
+O cliente oficial da OpenVPN Inc., outro app instalado na mesma máquina. Não é o VPN Connect, apesar do nome parecido.
+_Avoid_: vpnconnect, VPN Connect, "o app de VPN"
 
 **Helper**:
 O processo privilegiado que o sistema mantém no ar: no macOS, um daemon que roda como root; no Windows, um serviço que roda como LocalSystem. É o dono da sessão: hospeda o Engine, cria o túnel, aplica rotas e DNS e desfaz tudo quando a sessão termina. A GUI e a CLI `vpnconnect` são clientes iguais do canal local dele.
@@ -25,7 +33,7 @@ A conexão viva de um Profile com o seu gateway, do login até o Disconnect, ou 
 _Avoid_: Conexão, connection, túnel (o túnel é só a parte de rede da sessão)
 
 **Engine**:
-A implementação de um protocolo de VPN dentro do Helper: faz o login e o túnel e entrega a configuração à camada de rede. Existem dois: o Fortinet SSL VPN e o Check Point (túnel SSL, com o login pelo IdP ou por senha). O Profile escolhe o seu na criação (`engine`).
+A implementação de um protocolo de VPN dentro do Helper: faz o login e o túnel e entrega a configuração à camada de rede. São três: o Fortinet SSL VPN, o Check Point (túnel SSL, com o login pelo IdP ou por senha) e o OpenVPN, que por enquanto só importa o Profile e ainda não conecta. O Profile escolhe o seu na criação (`engine`).
 _Avoid_: Motor externo, backend, driver
 
 **Login option**:
@@ -33,7 +41,7 @@ Uma das formas de login que o gateway Check Point oferece, com um id e um nome l
 _Avoid_: Realm (no Check Point), login method
 
 **Auto-trust**:
-Opção do Profile que aceita qualquer certificado do gateway, só do host daquele Profile, registrando no log as trocas de digest entre conexões. No código, `ignore_cert_errors`.
+Opção do Profile que aceita qualquer certificado do gateway, só do host daquele Profile, registrando no log as trocas de digest entre conexões. Não existe no OpenVPN, em que só vale a autoridade certificadora do Arquivo .ovpn. No código, `ignore_cert_errors`.
 _Avoid_: Ignorar certificado, insecure, skip verify
 
 **Full tunnel**:

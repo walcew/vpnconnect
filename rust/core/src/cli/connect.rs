@@ -18,6 +18,9 @@ const INSTALL_HINT: &str = "run `vpnconnect helper install`";
 
 pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser: bool, browser_command: Option<&BrowserCommand>) -> Result<(), CliError> {
     let profile = target::resolve(target)?;
+    if profile.engine == Engine::Openvpn {
+        return Err(CliError::refused("CONNECT_FAILED", preconnect::OPENVPN_NOT_YET));
+    }
     if otp.is_some() && profile.engine == Engine::Checkpoint {
         return Err(CliError::failure("INVALID_ARGUMENT", format!("--otp does not apply to a Check Point Profile: {CHECKPOINT_OTP}")));
     }
@@ -123,8 +126,8 @@ fn failure(profile: &VpnProfile, frame: &Value) -> CliError {
             ),
             Question::LoginOption(_) => {
                 let kind = match profile.auth_type {
-                    AuthType::Password => "password",
                     AuthType::Saml => "identity provider",
+                    AuthType::Password | AuthType::Certificate => "password",
                 };
                 // O nome só se o shell o lê inteiro, sem aspas.
                 let plain = profile.name.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c)) && !profile.name.starts_with('-');

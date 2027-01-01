@@ -9,6 +9,7 @@ pub mod helper_installer;
 mod keychain;
 mod models;
 mod notices;
+mod ovpn;
 mod paths;
 mod plain_text;
 mod preconnect;

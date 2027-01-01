@@ -6,7 +6,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use super::browser::BrowserCommand;
 use crate::wording::{
-    helper_access, helper_admin_help, helper_install_check, helper_kind, password_example, share_skill, shares_skill, the_vault, this_computer,
+    helper_access, helper_admin_help, helper_install_check, helper_kind, openvpn_connect_profiles, password_example, share_skill, shares_skill,
+    the_vault, this_computer,
 };
 
 #[derive(Parser)]
@@ -135,10 +136,14 @@ pub enum Cmd {
         --json prints a Profile as {\"id\", \"name\", \"engine\" (fortinet|checkpoint), \"host\", \"port\", \"auth\" (password|saml), \"username\", \
         \"realm\", \"otp_required\", \"auto_trust\", \"trusted_certs\", \"dns_domains\", \"routes\", \"has_password\"}; the \
         password itself is never printed. `ls` prints an array of them.\n\n\
+        An OpenVPN Profile (engine openvpn) comes only from an .ovpn file, with `import`. It also has \"remotes\" (the \
+        gateways in order, each with host, port and proto), \"ca\" (the certificate authorities, each with name and \
+        expires_at) and \"client_cert\" (whether it has a client certificate). Its auth is password, or certificate for a \
+        file that asks for no user name. No key is ever printed.\n\n\
         \"routes\" are the networks that go through the VPN (--route). Empty, the gateway decides, and it may send \
         everything through the VPN (full tunnel). Set, only those networks use the tunnel, whatever the gateway sends.\n\n\
-        Profile names are unique. Refusals (exit 1): PROFILE_NAME_TAKEN, INVALID_PROFILE_FILE, INVALID_DNS_DOMAIN, \
-        INVALID_ROUTE, INVALID_CERT_DIGEST. Bad usage (exit 255): INVALID_ARGUMENT.")]
+        Profile names are unique. Refusals (exit 1): PROFILE_NAME_TAKEN, INVALID_PROFILE_FILE, UNSUPPORTED_OPTION, \
+        INVALID_DNS_DOMAIN, INVALID_ROUTE, INVALID_CERT_DIGEST. Bad usage (exit 255): INVALID_ARGUMENT.")]
     Profile(ProfileCmd),
     /// Show or change the app settings
     #[command(subcommand, long_about = "Show or change the app settings, stored in the same file the app uses. \
@@ -260,28 +265,45 @@ pub enum ProfileCmd {
         profile: String,
     },
     /// Create a Profile from a file someone sent you, and print it
-    #[command(long_about = "Create a Profile from a Profile file (`profile export`, or Export Profile in the app), and \
-        print it. It always creates a new Profile: one that exists is never changed. A name already in use is \
-        refused with PROFILE_NAME_TAKEN; --name gives another. A file that is not a Profile file, or has an invalid \
-        value, is refused with INVALID_PROFILE_FILE.\n\n\
-        The file has no user name or password: set them with `profile edit --username` and `profile set-password`. \
-        Its trusted certificates stay out unless --trust-certs is passed, and \"skipped_certs\" lists the ones left \
-        out; `profile trust` adds one later. Only a human decides whether to trust a certificate.")]
+    #[command(long_about = concat!("Create a Profile from a Profile file (`profile export`, or Export Profile in the app) or \
+        from an OpenVPN client file (.ovpn), and print it. The content tells which one it is. It always creates a new \
+        Profile: one that exists is never changed. A name already in use is refused with PROFILE_NAME_TAKEN; --name \
+        gives another. A file of neither kind, or with an invalid value, is refused with INVALID_PROFILE_FILE.\n\n\
+        Profile file: it has no user name or password. Set them with --username (or `profile edit --username`) and \
+        `profile set-password`. Its trusted certificates stay out unless --trust-certs is passed, and \"skipped_certs\" \
+        lists the ones left out; `profile trust` adds one later. Only a human decides whether to trust a certificate.\n\n\
+        .ovpn file: makes an OpenVPN Profile, which cannot connect yet in this version. The private key, the control \
+        channel key and a password inside the file go to ", the_vault!(), ". Without --name, the Profile takes the \
+        FRIENDLY_NAME of the file, or the file name; from stdin with neither, --name is required. --username replaces \
+        the user name in the file, and then a password in it for someone else is left out; it is refused when the file \
+        signs in with a certificate only. --trust-certs is refused: only the certificate authority of the file is \
+        trusted. A certificate or key the file points to is read only from the same folder, by its name alone; the \
+        file named in auth-user-pass is never read. \"ignored_options\" lists the options with no effect here, \
+        and the ones that are not supported but that the file itself marks as optional (`setenv opt`, \
+        `ignore-unknown-option`). \"skipped_scripts\" lists the scripts the file asks for: VPN Connect never runs them. An option that is not \
+        supported refuses the whole file with UNSUPPORTED_OPTION, and the error has \"option\" and \"line\". The option is \
+        only an ellipsis when it is a word right after auth-user-pass, which may be the password.\n\n\
+        OpenVPN Connect is another app, not this one. It keeps its files in ", openvpn_connect_profiles!(), ", with \
+        numbers for names: pass --name when you import one."))]
     Import {
         /// Path of the file, or - to read it from stdin
         file: PathBuf,
         /// Name for the new Profile, instead of the one in the file
         #[arg(long)]
         name: Option<String>,
+        /// User name for the new Profile
+        #[arg(long)]
+        username: Option<String>,
         /// Trust the certificates the file lists
         #[arg(long)]
         trust_certs: bool,
     },
-    /// Delete a Profile and its saved password; asks nothing
-    #[command(long_about = concat!("Delete a Profile and its saved password; asks nothing. Refused with SESSION_ACTIVE \
+    /// Delete a Profile and its saved password and keys; asks nothing
+    #[command(long_about = concat!("Delete a Profile, its saved password and, in an OpenVPN one, its keys; asks nothing. Refused with SESSION_ACTIVE \
         while that Profile has the session, connected, signing in or reconnecting: run `vpnconnect disconnect` first. Other \
         Profiles can be deleted during a session. If the Helper does not answer or refuses this user, no session \
-        is known and the Profile is deleted. If ", the_vault!(), " refuses to delete the password, the Profile stays."))]
+        is known and the Profile is deleted. If ", the_vault!(), " refuses to delete the password, the Profile stays. The \
+        same goes for a key, and the error says what was already removed."))]
     Rm {
         /// Profile id or exact name
         profile: String,

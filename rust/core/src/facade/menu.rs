@@ -53,7 +53,7 @@ pub fn app_menu_texts() -> AppMenuTexts {
             author: author.into(),
             link: "View on GitHub".into(),
             url: "https://github.com/walcew/vpnconnect".into(),
-            disclaimer: "This project is not affiliated with Fortinet, FortiClient or Check Point. This is an independent \
+            disclaimer: "This project is not affiliated with Fortinet, FortiClient, Check Point or OpenVPN. This is an independent \
                          open-source project. All trademarks belong to their respective owners."
                 .into(),
             title: "About".into(),
@@ -150,6 +150,7 @@ pub(super) fn menu(profiles: Result<&[VpnProfile], &String>, session: &Session, 
                 label: format!("{} ({})", fitted(&p.name), match p.auth_type {
                     AuthType::Saml => "SAML",
                     AuthType::Password => "Pass",
+                    AuthType::Certificate => "Cert",
                 }),
                 checked: holder == Some(&p.id),
                 enabled: !settings.blocks_connect() && !editor.is_some_and(|e| e.deletes(&p.id)),
