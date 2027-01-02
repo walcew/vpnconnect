@@ -1866,6 +1866,8 @@ async fn challenge_that_cannot_be_answered_ends_the_login_without_showing_it() {
         ("AUTH_FAILED:CRV1:R,E:St4te:YW5h:Code", Value::Null, malformed),
         ("AUTH_FAILED,crv1:R,E:St4te:YW5h:Code", Value::Null, malformed),
         ("AUTH_FAILED,CR\u{7}V1:R,E:St4te:YW5h:Code", Value::Null, malformed),
+        // Quem só cita o nome do mecanismo está recusando.
+        ("AUTH_FAILED,Invalid CRV1 response", json!("login-failed"), "The gateway refused the login: Invalid CRV1 response"),
         // Sem o `R` não há o que responder: é um aviso.
         ("AUTH_FAILED,CRV1:E:St4te:YW5h:Your password expires today", json!("login-failed"), "The gateway refused the login: Your password expires today"),
     ] {

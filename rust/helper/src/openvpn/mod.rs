@@ -511,7 +511,7 @@ fn check_refusal(message: &[u8]) -> Result<(), Failure> {
         return Err(match reason.strip_prefix("CRV1:") {
             Some(challenge) => Failure::Challenge(Challenge::parse(challenge)?),
             // Num formato que não é o do protocolo, o motivo ainda mostraria o `state_id`.
-            None if clean(reason).to_ascii_uppercase().contains("CRV1") => Challenge::malformed().into(),
+            None if clean(reason).to_ascii_uppercase().contains("CRV1:") => Challenge::malformed().into(),
             None => refused(reason).into(),
         });
     }
