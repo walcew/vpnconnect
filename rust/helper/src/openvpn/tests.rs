@@ -1386,6 +1386,22 @@ async fn gateway_that_never_uses_the_new_key_may_have_refused_the_login() {
     }
 }
 
+/// O 2.4 segue com a chave anterior e só fecha a conexão ao começar outra renovação: a senha da primeira é suspeita.
+#[tokio::test]
+async fn another_renewal_does_not_clear_the_doubt_about_the_last_login() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    let (mut c, _iface, _os) = up_with(resumable(connect_cmd(gw.profile(), PASSWORD, "")), Tuning::default()).await;
+    gw.renew_keys();
+    while gw.logins().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    gw.renew_keys();
+    gw.hang_up();
+    let reason = "Tunnel dropped: Connection closed by the gateway: it may have refused the login when the keys were renewed; connect again";
+    assert_gives_up(&mut c, "expired", reason).await;
+    assert!(gw.logins().len() <= 3, "the password went again");
+}
+
 /// Por TCP, a recusa da renovação também pode ser só a conexão fechada, antes ou depois da mensagem de chaves do gateway:
 /// até ele usar a chave nova, não há como saber, e a senha não vai de novo.
 #[tokio::test]
@@ -2472,6 +2488,26 @@ async fn tunnel_that_comes_back_without_the_password_and_drops_waits_longer_each
             assert!(dropped.elapsed() >= ms(wait), "{:?} of {} ms", dropped.elapsed(), wait);
         }
     }
+}
+
+/// A espera é do túnel que voltou sem a senha: o que volta com ela já tem o teto de logins, e a queda seguinte é atendida na hora.
+#[tokio::test]
+async fn tunnel_that_comes_back_with_the_password_does_not_wait() {
+    let ms = Duration::from_millis;
+    let push = format!("{},auth-token t0ken", PUSH);
+    let answers = vec![Answer::Accept, Answer::Accept, Answer::Say("AUTH_FAILED,SESSION: token expired")];
+    let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![push], answers, ..Default::default() }).await;
+    let reconnect = Reconnect { first_wait: ms(1500), max_wait: ms(1500), ..quick_reconnect() };
+    let (path, _session) = start_session(allow_all(), Session::new(Arc::new(FakeOs::default())).with_reconnect(reconnect)).await;
+    let mut c = client(&path).await;
+    connect(&mut c, resumable(connect_cmd(gw.profile(), PASSWORD, ""))).await;
+    for waits in [false, true, false] {
+        let dropped = Instant::now();
+        gw.hang_up();
+        assert_back(&mut c).await;
+        assert_eq!(dropped.elapsed() >= ms(1500), waits, "{:?}", dropped.elapsed());
+    }
+    assert_eq!(credentials(&gw).into_iter().map(|(_, password)| password).collect::<Vec<_>>(), [PASSWORD, "t0ken", "t0ken", PASSWORD, "t0ken"]);
 }
 
 /// Token recusado não é senha recusada: o login em silêncio a leva uma vez. Se o login pediu um código, a Sessão termina.

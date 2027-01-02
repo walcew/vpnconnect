@@ -143,7 +143,7 @@ impl Link {
                     }
                     Ok(_) => {}
                     Err(e) => {
-                        self.hung_up = was_closed(&e);
+                        self.hung_up = was_closed(stream, &e);
                         return Err(format!("Read failed: {}", e));
                     }
                 }
@@ -167,7 +167,7 @@ impl Link {
                 if broken.is_none() {
                     let written = stream.write_all(&[&len.to_be_bytes()[..], packet].concat()).await;
                     if let Err(e) = written {
-                        self.hung_up = was_closed(&e);
+                        self.hung_up = was_closed(stream, &e);
                         *broken = Some((format!("Write failed: {}", e), Instant::now() + LAST_WORDS));
                     }
                 }
@@ -181,9 +181,11 @@ impl Link {
     }
 }
 
-/// O erro é de uma conexão que o outro lado fechou. O Windows pode dizer que ela foi abortada.
-fn was_closed(e: &io::Error) -> bool {
-    matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe)
+/// O erro é de uma conexão que o outro lado fechou. O Windows pode dizer que ela foi abortada, e dá os mesmos erros quando a
+/// placa perde o endereço dela: aí foi a rede.
+fn was_closed(stream: &TcpStream, e: &io::Error) -> bool {
+    let has_address = stream.local_addr().is_ok_and(|local| std::net::UdpSocket::bind((local.ip(), 0)).is_ok());
+    has_address && matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe)
 }
 
 #[cfg(test)]

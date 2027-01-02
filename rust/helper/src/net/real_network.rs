@@ -688,6 +688,8 @@ async fn lost_network_ends_the_session_or_brings_it_back() {
         c.send(json!({"v": 2, "cmd": "connect", "profile": profile, "password": PASSWORD, "otp": null, "auto_reconnect": auto_reconnect})).await;
         until_connected(&mut c).await;
 
+        // Tempo de o gateway do `openvpn-tcp` começar uma renovação das chaves.
+        tokio::time::sleep(Duration::from_secs(1)).await;
         // Sem o Disable-NetAdapter: na vez em que foi usado, o Windows da VM caiu (AGENTS.md).
         ipconfig("/release");
         let dropped = state_after(&session, "connected").await;

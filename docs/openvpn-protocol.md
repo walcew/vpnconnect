@@ -398,7 +398,7 @@ Sem token, ou com ele recusado, o login é refeito em silêncio com a senha, só
 | gateway fora do ar ou falha da rede antes das credenciais | tenta de novo | tenta de novo, até o fim da janela |
 | `RESTART`, falha da rede, silêncio ou configuração que não serve, depois das credenciais | tenta de novo | tenta de novo, até 3 logins na janela, com os que deram certo |
 
-A conexão fechada pode ser a recusa da senha, e por isso não se repete; a que se perde por erro da rede, não (**inf**).
+A conexão fechada pode ser a recusa da senha, e por isso não se repete; a que se perde por erro da rede, não (**inf**). O Windows dá o mesmo erro nos dois casos: se o endereço local da conexão já não existe, foi a rede.
 
 **Espera.** A volta com o token ou só com o certificado é um login no gateway e não conta no teto dos três. Para um túnel que volta assim e logo cai não girar no ritmo da rede, a primeira tentativa de cada queda seguinte espera 1 s, dobrando até 15 s, ou uma troca de rede, até o túnel ficar 1 minuto de pé. A espera nunca passa da metade do que resta da janela: toda queda nela tem ao menos uma tentativa. Com a senha, e nos outros Engines, a primeira sai sempre na hora.
 

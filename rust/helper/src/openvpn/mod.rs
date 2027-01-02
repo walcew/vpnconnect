@@ -1001,7 +1001,8 @@ impl Established {
     /// nova mostra. Depois dela, o token não conta: ele pode ir de novo na volta, que um servidor que recomeçou aceita.
     fn awaits_verdict(&self) -> bool {
         let unanswered = self.channel.new.as_ref().is_some_and(|new| new.source.is_some());
-        unanswered || (self.renewal.switch_at.is_some() && !self.renewal.login.is_token)
+        // O `switch_at` não serve: outra renovação o apaga, e a dúvida continua.
+        unanswered || (self.renewal.late_at.is_some() && !self.renewal.login.is_token)
     }
 
     /// Os pacotes da chave com que se manda agora.

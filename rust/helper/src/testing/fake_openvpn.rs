@@ -1480,14 +1480,31 @@ fn aes_cbc(cipher: &str, key: &[u8], iv: &[u8], text: &[u8], encrypt: bool) -> V
 #[tokio::test]
 #[ignore = "started by windows/network-drop.sh"]
 async fn gateway_for_the_vm() {
+    serve_the_vm(true).await;
+}
+
+/// O do `windows/network-drop.sh openvpn-tcp`. Renova as chaves sem parar e nunca usa as novas: se a queda da rede passasse por
+/// conexão fechada pelo gateway, contaria como senha recusada, e a Sessão não voltaria.
+#[tokio::test]
+#[ignore = "started by windows/network-drop.sh"]
+async fn tcp_gateway_for_the_vm() {
+    serve_the_vm(false).await;
+}
+
+async fn serve_the_vm(udp: bool) {
     let Some(file) = std::env::var_os(super::fake_gateway::VM_PROFILE_ENV) else { return };
     // Com o `ping` curto, as duas quedas cabem no prazo do script.
     let push = vec![PUSH.replace("ping 10,", "ping 3,")];
-    let gw = FakeOpenVpn::start(OpenVpnOptions { udp: true, floats: true, push, ..Default::default() }).await;
+    let gw = FakeOpenVpn::start(OpenVpnOptions { udp, floats: udp, push, ..Default::default() }).await;
     let mut profile = gw.profile();
     // O loopback do Mac, visto da VM.
     profile["host"] = json!("10.0.2.2");
     profile["openvpn"]["remotes"][0]["host"] = json!("10.0.2.2");
     std::fs::write(file, profile.to_string()).unwrap();
-    tokio::time::sleep(Duration::from_secs(600)).await;
+    for _ in 0..3000 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if !udp {
+            gw.renew_keys();
+        }
+    }
 }

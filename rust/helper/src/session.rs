@@ -607,9 +607,7 @@ impl Session {
                 Ok(opened) => opened,
                 Err(end) => return end,
             };
-            if opened.2.pauses() {
-                window.pause = Some(self.longer(window.pause));
-            }
+            window.pause = opened.2.pauses().then(|| self.longer(window.pause));
         }
     }
 
