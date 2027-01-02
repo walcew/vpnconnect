@@ -102,9 +102,7 @@ async fn password_login_connects_by_udp_and_packets_flow_both_ways() {
 async fn announced_ciphers(file: Value) -> (String, bool) {
     let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
     let (path, _session, _os) = start_with_os(FakeOs::default()).await;
-    let mut profile = gw.profile();
-    profile["openvpn"].as_object_mut().unwrap().extend(file.as_object().unwrap().clone());
-    connect(&mut client(&path).await, connect_cmd(profile, PASSWORD, "")).await;
+    connect(&mut client(&path).await, connect_cmd(gw.profile_with_all(&file), PASSWORD, "")).await;
     let info = gw.logins().remove(0).peer_info;
     let ciphers = info.lines().find_map(|l| l.strip_prefix("IV_CIPHERS=")).expect("no list of ciphers");
     (ciphers.into(), info.contains("IV_NCP=2\n"))
@@ -1132,6 +1130,22 @@ async fn disconnect_by_udp_from_a_gateway_that_is_gone_ends_at_the_deadline() {
     assert!(os.applied().is_empty(), "{:?}", os.applied());
 }
 
+/// O mesmo quando quem desiste é o Engine, que tem o prazo dele.
+#[tokio::test]
+async fn session_ended_by_the_engine_does_not_wait_for_a_gateway_that_is_gone() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions { udp: true, push: vec![format!("{},protocol-flags cc-exit", PUSH)], ..Default::default() }).await;
+    let (path, _session, os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await;
+    gw.send_unframed(vec![0x66, 0x45, 1, 2, 3, 4, 5]);
+    // Por UDP, o gateway falso só passa a não responder.
+    gw.hang_up();
+    let asked = Instant::now();
+    assert_eq!(next_state(&mut c).await["reason"], "Tunnel dropped: The gateway compresses packets, which is not supported");
+    assert!((Duration::from_millis(800)..Duration::from_secs(2)).contains(&asked.elapsed()), "{:?}", asked.elapsed());
+    assert!(os.applied().is_empty(), "{:?}", os.applied());
+}
+
 #[tokio::test]
 async fn mute_gateway_ends_the_login_at_the_deadline() {
     for mute in [Mute::Reset, Mute::Push] {
@@ -1488,11 +1502,7 @@ async fn cipher_of_a_gateway_that_does_not_negotiate_is_checked_before_the_tunne
         ("AES-256-CBC", json!({"cipher": "AES-256-GCM"}), "The gateway picked the cipher AES-256-CBC, which is not one of the Profile's"),
     ] {
         let options = OpenVpnOptions { push: vec![PUSH_NO_CIPHER.into()], line_cipher, ..Default::default() };
-        let state = failed_login(options, |gw| {
-            let mut profile = gw.profile();
-            profile["openvpn"].as_object_mut().unwrap().extend(file.as_object().unwrap().clone());
-            connect_cmd(profile, PASSWORD, "")
-        }).await;
+        let state = failed_login(options, |gw| connect_cmd(gw.profile_with_all(&file), PASSWORD, "")).await;
         assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)), "{}", file);
     }
 }
@@ -1516,12 +1526,15 @@ async fn packets_go_with_the_cipher_the_gateway_uses() {
         (silent(), "AES-256-GCM", "AES-256-CBC", json!({"data_ciphers": ["AES-256-GCM", "AES-256-CBC"]})),
         // Ela não tem a AES-256-CBC, a primeira deste arquivo, e ele fica com a dele.
         (silent(), "AES-128-CBC", "AES-128-CBC", json!({"data_ciphers": ["AES-256-CBC", "AES-128-CBC"]})),
+        // O mesmo com uma de reserva, que é a da nossa linha: o administrador trocou a do gateway e o arquivo lista a nova.
+        (silent(), "AES-256-GCM", "AES-256-GCM", json!({"data_ciphers": ["AES-256-GCM"], "cipher": "AES-256-CBC"})),
+        (silent(), "AES-128-GCM", "AES-128-GCM", json!({"data_ciphers": ["AES-128-GCM"], "cipher": "AES-128-CBC"})),
+        // E a de reserva que está na lista padrão do 2.4: ele passa a ela.
+        (silent(), "AES-128-GCM", "AES-256-CBC", json!({"data_ciphers": ["AES-256-CBC"], "cipher": "AES-128-GCM"})),
     ] {
         let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![push], cipher, line_cipher, ..Default::default() }).await;
         let (path, _session, os) = start_with_os(FakeOs::default()).await;
-        let mut profile = gw.profile();
-        profile["openvpn"].as_object_mut().unwrap().extend(file.as_object().unwrap().clone());
-        let (state, _) = connect(&mut client(&path).await, connect_cmd(profile, PASSWORD, "")).await;
+        let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile_with_all(&file), PASSWORD, "")).await;
         assert_eq!(state["state"], "connected", "{}: {}", file, state);
         os.take_packets().tx.send(ip_packet(b"on")).await.unwrap();
         assert_eq!(gw.recv().await, ip_packet(b"on"));
@@ -1536,6 +1549,8 @@ async fn only_the_second_drop_in_a_row_without_an_answer_blames_the_cipher() {
     let fallback = ("AES-192-GCM", "AES-256-CBC", json!({"data_ciphers": ["AES-192-GCM"], "cipher": "AES-192-GCM"}));
     // Sem reserva, a outra é a da nossa linha.
     let no_fallback = ("AES-128-CBC", "AES-128-CBC", json!({"data_ciphers": ["AES-256-CBC", "AES-128-CBC"]}));
+    // Com as duas AES-GCM, a cifra da linha do gateway é certa.
+    let sure = ("AES-128-CBC", "AES-128-CBC", json!({"data_ciphers": ["AES-256-GCM", "AES-128-GCM", "AES-128-CBC"]}));
     // Em cada conexão, se o cliente manda e se o gateway responde.
     for (push, (cipher, line_cipher, file), drops, blamed) in [
         (PUSH_NO_CIPHER, &fallback, &[(true, false), (true, false)][..], true),
@@ -1543,8 +1558,9 @@ async fn only_the_second_drop_in_a_row_without_an_answer_blames_the_cipher() {
         (PUSH_NO_CIPHER, &fallback, &[(true, false), (true, true), (true, false)], false),
         // Sem nada mandado, a cifra não tem como ter derrubado a conexão.
         (PUSH_NO_CIPHER, &fallback, &[(false, false), (false, false)], false),
-        // Este disse a cifra que usa.
+        // Estes disseram a cifra que usam.
         (&pushed, &fallback, &[(true, false), (true, false)], false),
+        (PUSH_NO_CIPHER, &sure, &[(true, false), (true, false)], false),
     ] {
         let doubt = format!(": it may use the cipher AES-256-CBC instead of {}", cipher);
         let options = OpenVpnOptions { push: vec![push.into()], cipher, line_cipher, ..Default::default() };
@@ -1552,9 +1568,7 @@ async fn only_the_second_drop_in_a_row_without_an_answer_blames_the_cipher() {
         let os = Arc::new(FakeOs::default());
         let (path, _session) = start_session(allow_all(), Session::new(os.clone()).with_reconnect(quick_reconnect())).await;
         let mut c = client(&path).await;
-        let mut profile = gw.profile();
-        profile["openvpn"].as_object_mut().unwrap().extend(file.as_object().unwrap().clone());
-        let mut cmd = connect_cmd(profile, PASSWORD, "");
+        let mut cmd = connect_cmd(gw.profile_with_all(file), PASSWORD, "");
         cmd["auto_reconnect"] = json!(true);
         let (mut state, _) = connect(&mut c, cmd).await;
         for (i, (sends, answers)) in drops.iter().enumerate() {
@@ -1582,10 +1596,48 @@ async fn only_the_second_drop_in_a_row_without_an_answer_blames_the_cipher() {
                     break reason.to_string();
                 }
             };
-            assert_eq!(reason.ends_with(&doubt), push == PUSH_NO_CIPHER && *sends && !*answers, "{}", reason);
+            let unsure = push == PUSH_NO_CIPHER && file != &sure.2;
+            assert_eq!(reason.contains("it may use the cipher"), unsure && *sends && !*answers, "{}", reason);
+            assert!(!unsure || !*sends || *answers || reason.ends_with(&doubt), "{}", reason);
             state = next_state(&mut c).await;
         }
         assert_eq!(gw.logins().len(), drops.len() + usize::from(!blamed));
+    }
+}
+
+/// Só com o certificado não há login em silêncio, e a primeira queda já é a última: o motivo diz a cifra.
+#[tokio::test]
+async fn first_drop_of_a_certificate_session_already_blames_the_cipher() {
+    for (answers, cause, reason) in [
+        (false, "tunnel-dropped", "Tunnel dropped: Connection closed by the gateway: it may use the cipher AES-256-CBC instead of AES-192-GCM"),
+        (true, "expired", "The session ended at the gateway; connect again to log in"),
+    ] {
+        let options = OpenVpnOptions { push: vec![PUSH_NO_CIPHER.into()], cipher: "AES-192-GCM", line_cipher: "AES-256-CBC", client_cert: true, ..Default::default() };
+        let gw = FakeOpenVpn::start(options).await;
+        let (path, _session, os) = start_with_os(FakeOs::default()).await;
+        let mut c = client(&path).await;
+        let mut profile = certificate_profile(&gw);
+        profile["openvpn"]["data_ciphers"] = json!(["AES-192-GCM"]);
+        profile["openvpn"]["cipher"] = json!("AES-192-GCM");
+        let mut cmd = connect_cmd(profile, "", &gw.client_key);
+        cmd["auto_reconnect"] = json!(true);
+        let (state, _) = connect(&mut c, cmd).await;
+        assert_eq!(state["state"], "connected", "{}", state);
+        let mut iface = os.take_packets();
+        iface.tx.send(ip_packet(b"on")).await.unwrap();
+        assert_eq!(gw.recv().await, ip_packet(b"on"));
+        if answers {
+            gw.send_ip(ip_packet(b"back"));
+            assert_eq!(inbound(&mut iface).await, ip_packet(b"back"));
+        }
+        gw.hang_up();
+        // Sem resposta, o fim é direto; com ela, a Reconexão automática ainda passa por `connecting`.
+        let mut state = next_state(&mut c).await;
+        if state["state"] == "connecting" {
+            assert!(answers, "{}", state);
+            state = next_state(&mut c).await;
+        }
+        assert_eq!((&state["state"], &state["cause"], &state["reason"]), (&json!("disconnected"), &json!(cause), &json!(reason)));
     }
 }
 

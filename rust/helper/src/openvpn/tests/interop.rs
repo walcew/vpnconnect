@@ -134,22 +134,7 @@ const SCENARIOS: &[Scenario] = &[
         client: |cmd| cmd["profile"]["openvpn"]["cipher"] = json!("AES-128-GCM"),
         ..PLAIN
     },
-];
-
-/// Muda um campo do bloco do OpenVPN no corpo do `connect`.
-fn set(cmd: &mut Value, field: &str, value: Value) {
-    cmd["profile"]["openvpn"][field] = value;
-}
-
-/// O cliente só com esta cifra, também para o 2.4, que não lê a lista dele e usa a da linha de opções.
-fn set_cipher(cmd: &mut Value, cipher: &str, digest: &str) {
-    set(cmd, "data_ciphers", json!([cipher]));
-    set(cmd, "cipher", json!(cipher));
-    set(cmd, "auth", json!(digest));
-}
-
-/// Os cenários das outras cifras: cada uma, e cada digest do CBC.
-const CIPHER_SCENARIOS: &[Scenario] = &[
+    // As outras cifras: cada uma, e cada digest do CBC.
     Scenario { name: "CHACHA20-POLY1305", cipher: Some("CHACHA20-POLY1305"), versions: ONLY_STABLE, server: "data-ciphers CHACHA20-POLY1305", ..PLAIN },
     Scenario { name: "AES-192-GCM", cipher: Some("AES-192-GCM"), server: "ncp-ciphers AES-192-GCM", client: |cmd| set_cipher(cmd, "AES-192-GCM", "SHA1"), ..PLAIN },
     Scenario {
@@ -227,7 +212,42 @@ const CIPHER_SCENARIOS: &[Scenario] = &[
         client: |cmd| set(cmd, "data_ciphers", json!(["CHACHA20-POLY1305", "AES-192-GCM"])),
         ..PLAIN
     },
+    // A de reserva do arquivo ficou para trás: o 2.4 usa a dele, que o arquivo também lista.
+    Scenario {
+        name: "AES-256-GCM of the server instead of the fallback",
+        cipher: Some("AES-256-GCM"),
+        versions: ONLY_OLD,
+        server: "cipher AES-256-GCM",
+        client: |cmd| {
+            set(cmd, "data_ciphers", json!(["AES-256-GCM"]));
+            set(cmd, "cipher", json!("AES-256-CBC"));
+        },
+        ..PLAIN
+    },
+    Scenario {
+        name: "AES-128-GCM of the server instead of the fallback",
+        cipher: Some("AES-128-GCM"),
+        versions: ONLY_OLD,
+        server: "cipher AES-128-GCM",
+        client: |cmd| {
+            set(cmd, "data_ciphers", json!(["AES-128-GCM"]));
+            set(cmd, "cipher", json!("AES-128-CBC"));
+        },
+        ..PLAIN
+    },
 ];
+
+/// Muda um campo do bloco do OpenVPN no corpo do `connect`.
+fn set(cmd: &mut Value, field: &str, value: Value) {
+    cmd["profile"]["openvpn"][field] = value;
+}
+
+/// O cliente só com esta cifra, também para o 2.4, que não lê a lista dele e usa a da linha de opções.
+fn set_cipher(cmd: &mut Value, cipher: &str, digest: &str) {
+    set(cmd, "data_ciphers", json!([cipher]));
+    set(cmd, "cipher", json!(cipher));
+    set(cmd, "auth", json!(digest));
+}
 
 /// Os do enquadramento de compressão, mandado pelo servidor ou só escrito dos dois lados, em GCM e em CBC.
 fn framing_scenarios() -> Vec<Scenario> {
@@ -535,7 +555,7 @@ fn icmp(kind: u8, from: Ipv4Addr, to: Ipv4Addr, content: &[u8]) -> Vec<u8> {
 #[tokio::test]
 #[ignore = "runs the openvpn server in docker"]
 async fn every_scenario_connects_and_exchanges_packets_both_ways() {
-    for scenario in SCENARIOS.iter().chain(CIPHER_SCENARIOS).copied().chain(control_key_scenarios()).chain(framing_scenarios()) {
+    for scenario in SCENARIOS.iter().copied().chain(control_key_scenarios()).chain(framing_scenarios()) {
         for (version, udp) in scenario.runs() {
             let mut tunnel = Tunnel::open(&scenario, version, udp).await;
             tunnel.echo(b"first").await;
@@ -761,5 +781,14 @@ async fn cipher_the_server_did_not_take_from_the_client_is_named_when_the_tunnel
         let state = next_state(&mut tunnel.client).await;
         let reason = state["reason"].as_str().unwrap();
         assert!(reason.starts_with("Tunnel dropped: ") && reason.ends_with(": it may use the cipher AES-256-CBC instead of AES-192-GCM"), "{}", reason);
+    }
+    // Só com o certificado, a primeira queda já encerra a Sessão.
+    let scenario = Scenario { login: Login::Certificate, ..scenario };
+    for (version, udp) in scenario.runs() {
+        let mut tunnel = Tunnel::open(&scenario, version, udp).await;
+        tunnel.iface.tx.send(icmp(8, tunnel.ip, SERVER_IP, b"lost")).await.unwrap();
+        let state = next_state(&mut tunnel.client).await;
+        assert_eq!((&state["state"], &state["cause"]), (&json!("disconnected"), &json!("tunnel-dropped")), "{}", state);
+        assert!(state["reason"].as_str().unwrap().ends_with(": it may use the cipher AES-256-CBC instead of AES-192-GCM"), "{}", state);
     }
 }

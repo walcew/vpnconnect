@@ -321,15 +321,15 @@ impl OpenVpn {
                 let problem = if data::cipher(name).is_some() { "not one of the Profile's" } else { "weak or not supported" };
                 Failure::end(format!("The gateway picked the cipher {}, which is {}", clean(name), problem))
             })?,
-            None => match fallback(&self.file) {
-                Some(name) => reserve.ok_or_else(|| Failure::end(format!("The cipher {} is not supported", clean(name))))?,
-                // Sem reserva no arquivo, a da nossa linha, salvo se a dele também foi oferecida e um 2.4 com a lista padrão
-                // não trocaria de uma para a outra.
-                None => {
-                    let own = self.ciphers.iter().copied().find(|c| gateway_cipher.as_ref().is_some_and(|name| c.is_called(name)));
-                    own.filter(|_| !NCP_CIPHERS.contains(&announced.name)).unwrap_or(announced)
+            None => {
+                if let (Some(name), None) = (fallback(&self.file), reserve) {
+                    return Err(Failure::end(format!("The cipher {} is not supported", clean(name))));
                 }
-            },
+                // A da nossa linha, que é a de reserva se houver uma, salvo se a dele também foi oferecida e um 2.4 com a
+                // lista padrão não trocaria de uma para a outra.
+                let own = self.ciphers.iter().copied().find(|c| gateway_cipher.as_ref().is_some_and(|name| c.is_called(name)));
+                own.filter(|_| !NCP_CIPHERS.contains(&announced.name)).unwrap_or(announced)
+            }
         };
         // Quem não disse a cifra está com a da linha dele ou com a da nossa: falta dizer a que não escolhemos.
         let unsure = settings.cipher.is_none() && !self.offers_both_gcm();
@@ -697,6 +697,8 @@ impl engine::Engine for OpenVpn {
         let stop = Arc::new(Notify::new());
         let says_goodbye = established.says_goodbye();
         let hopeless = Arc::new(AtomicBool::new(false));
+        // Só com o certificado a Sessão acaba em qualquer queda: não há uma segunda para esperar.
+        let last_chance = self.auth == Auth::Certificate;
         let (probing, stopping, over, doubted, log) = (probe.clone(), stop.clone(), hopeless.clone(), self.doubted.clone(), self.log.clone());
         let task = tokio::spawn(async move {
             let reason = run(&mut established, &over, probing, stopping, to_iface, from_iface, log).await;
@@ -707,7 +709,7 @@ impl engine::Engine for OpenVpn {
             match &established.other_cipher {
                 Some(doubt) if established.data.is_unanswered() => {
                     // Uma queda assim também pode ser só da rede. Na segunda seguida, a cifra é a suspeita.
-                    if doubted.swap(true, Ordering::Relaxed) {
+                    if doubted.swap(true, Ordering::Relaxed) || last_chance {
                         over.store(true, Ordering::Relaxed);
                     }
                     format!("{}: {}", reason, doubt)

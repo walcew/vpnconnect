@@ -380,6 +380,13 @@ impl FakeOpenVpn {
         profile
     }
 
+    /// O `profile` com todos estes campos no bloco do OpenVPN.
+    pub fn profile_with_all(&self, fields: &Value) -> Value {
+        let mut profile = self.profile();
+        profile["openvpn"].as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        profile
+    }
+
     /// As credenciais de cada login, na ordem.
     pub fn logins(&self) -> Vec<ClientLogin> {
         self.shared.logins.lock().unwrap().clone()
