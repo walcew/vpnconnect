@@ -2456,7 +2456,7 @@ fn a_reconnection_never_opens_the_browser() {
 fn an_address_that_arrives_after_cancel_is_not_opened() {
     let dir = home(&[browser("alpha")]);
     // O disconnect não responde: o endereço do login chega com o Cancel ainda em curso.
-    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), |r| match r["cmd"].as_str() {
+    let helper = FakeHelper::start_prompt(&dir.join("helper.sock"), idle(), |r| match r["cmd"].as_str() {
         Some("connect") => vec![change_to(connecting("alpha")), response(json!({}))],
         Some("disconnect") => vec![],
         _ => vec![current_state()],
@@ -2814,7 +2814,7 @@ const PROMPT: &str = "Enter the code sent to j***@example.com";
 /// `answer`.
 fn asked_for_a_code(answer: Vec<Value>) -> (Shell, FakeHelper) {
     let dir = home(&[browser("alpha"), browser("mike")]);
-    let helper = FakeHelper::start(&dir.join("helper.sock"), idle(), move |r| match r["cmd"].as_str() {
+    let helper = FakeHelper::start_prompt(&dir.join("helper.sock"), idle(), move |r| match r["cmd"].as_str() {
         Some("connect") => vec![change_to(connecting("alpha")), response(json!({}))],
         Some("otp") => answer.clone(),
         _ => vec![current_state()],
