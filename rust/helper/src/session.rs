@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::JoinSet;
 
 use crate::checkpoint::CheckPoint;
-use crate::engine::{Credentials, Engine, LoginError, LoginOption, Tuning, Tunnel, TunnelError, Waiting};
+use crate::engine::{Credentials, Engine, Hopeless, LoginError, LoginOption, Tuning, Tunnel, TunnelError, Waiting};
 use crate::fortinet::Fortinet;
 use crate::net::{self, Os, Packets, TunnelConfig};
 use crate::openvpn::OpenVpn;
@@ -82,7 +82,7 @@ enum End {
     /// Já conectada, caiu ou expirou.
     Lost(String, Cause),
     /// Já conectada, caiu por um motivo que outra conexão não resolve: sem Reconexão automática.
-    Hopeless(String),
+    Hopeless(String, Cause),
 }
 
 /// O túnel aberto pelo Engine: a configuração do gateway, os pacotes e a task.
@@ -414,8 +414,7 @@ impl Session {
                     login_options = options;
                     (Some(reason), None)
                 }
-                Ok(End::Lost(reason, cause)) => (Some(reason), Some(cause)),
-                Ok(End::Hopeless(reason)) => (Some(reason), Some(Cause::TunnelDropped)),
+                Ok(End::Lost(reason, cause) | End::Hopeless(reason, cause)) => (Some(reason), Some(cause)),
                 Err(e) => {
                     session.teardown();
                     (Some(format!("Session task failed: {}", e)), None)
@@ -702,7 +701,11 @@ impl Session {
         tokio::pin!(expiry);
         let end = loop {
             tokio::select! {
-                r = tunnel.closed() => break if tunnel.is_hopeless() { End::Hopeless(r) } else { End::Lost(r, Cause::TunnelDropped) },
+                r = tunnel.closed() => break match tunnel.hopeless() {
+                    Some(Hopeless::Tunnel) => End::Hopeless(r, Cause::TunnelDropped),
+                    Some(Hopeless::Login) => End::Hopeless(r, Cause::Expired),
+                    None => End::Lost(r, Cause::TunnelDropped),
+                },
                 _ = &mut expiry => break End::Lost("Session expired".into(), Cause::Expired),
                 _ = cancel.notified() => break End::Stopped,
                 _ = self.network_settled() => {

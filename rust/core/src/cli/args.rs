@@ -48,7 +48,8 @@ pub enum Cmd {
         the Helper cannot do alone (browser, code, phone approval, or a refused password), \"tunnel-dropped\" that the \
         gateway could not be reached for 5 minutes or the tunnel kept dropping. An OpenVPN session that another connection \
         would not fix ends at once with \"tunnel-dropped\", and the reason says what to fix: the gateway compresses packets, its \
-        compression setting does not match the .ovpn file, or it may use another cipher.\n\n\
+        compression setting does not match the .ovpn file, or it may use another cipher. \
+        One whose gateway refuses the login when the keys are renewed ends at once with \"expired\".\n\n\
         With --json, prints the Helper's state as-is (state, profile_id, resuming, ip, since, expires_at, \
         dns_servers, dns_suffixes, full_tunnel, url, prompt, hidden, reason, cause, cert_digest, login_options; only the fields of the \
         current state) plus \"profile\": {\"id\", \"name\"}, or null when no session is active. \"name\" is \
@@ -81,7 +82,9 @@ pub enum Cmd {
         takes up to 15 s, or 60 s more if it goes silent after the credentials, so raise --timeout for a file with many. When \
         a gateway says that it refuses the password or the certificate, or drops the connection after the password, the login \
         ends without trying the next one. If the error says that the key in the file may be wrong, the gateway may also be \
-        down: try again later, then check with the administrator whether the gateway is up and the file is current. A Profile \
+        down: try again later, then check with the administrator whether the gateway is up and the file is current. The keys \
+        are renewed while the session is up, and the gateway checks the login again each time, with the token it gave or the \
+        password, never with a used code. If it refuses, the session ends with cause \"expired\" and the reason. A Profile \
         with only a certificate does not come back by itself after a drop yet: with auto-reconnect on, its session ends with \
         cause \"expired\", and you connect again.\n\n\
         If the session comes up in full tunnel (all of this machine's traffic through the VPN), a warning \

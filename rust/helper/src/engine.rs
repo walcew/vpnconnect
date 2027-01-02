@@ -2,8 +2,7 @@
 //! O que o login produz (cookie, chave de sessão) fica dentro do Engine.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -105,8 +104,20 @@ pub struct Tuning {
     /// Porta do listener do login pelo IdP do Check Point (7779 na produção).
     pub login_port: Option<u16>,
     /// Espera pelo usuário no login do Check Point: navegador (120 s na produção) ou OTP (300 s). No
-    /// OpenVPN, o prazo de cada etapa do login e o da espera pelo OTP.
+    /// OpenVPN, o prazo de cada etapa do login e o da espera pelo OTP; na renovação das chaves, o de cada tentativa e
+    /// o da espera pelo gateway usar a chave nova.
     pub login_timeout: Option<Duration>,
+    /// OpenVPN: depois de quantos pacotes com a mesma chave o Engine a renova antes do prazo.
+    pub max_packets: Option<u32>,
+}
+
+/// Por que outra conexão não traria o túnel de volta, e a Reconexão automática não insiste.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Hopeless {
+    /// Ela cairia do mesmo jeito.
+    Tunnel,
+    /// O gateway recusou, com o túnel no ar, a senha ou o token: repetir pode bloquear a conta.
+    Login,
 }
 
 /// Um protocolo de VPN, conduzido pela sessão numa ordem fixa: `login`, `open_tunnel` e,
@@ -132,8 +143,7 @@ pub struct Tunnel {
     probe: Arc<Notify>,
     /// Pede à task que se despeça do gateway pelo túnel e termine.
     stop: Option<Arc<Notify>>,
-    /// Depois da queda: outra conexão cairia do mesmo jeito.
-    hopeless: Arc<AtomicBool>,
+    hopeless: Arc<OnceLock<Hopeless>>,
 }
 
 impl Tunnel {
@@ -149,15 +159,15 @@ impl Tunnel {
         self
     }
 
-    /// Para o Engine que descobre, com o túnel no ar, que ele nunca vai servir: a task liga `hopeless` antes de terminar,
-    /// e a Reconexão automática não insiste.
-    pub fn with_hopeless(mut self, hopeless: Arc<AtomicBool>) -> Self {
+    /// Para o Engine que descobre, com o túnel no ar, que ele nunca vai servir: a task preenche `hopeless` antes de
+    /// terminar, e a Reconexão automática não insiste.
+    pub fn with_hopeless(mut self, hopeless: Arc<OnceLock<Hopeless>>) -> Self {
         self.hopeless = hopeless;
         self
     }
 
-    pub fn is_hopeless(&self) -> bool {
-        self.hopeless.load(Ordering::Relaxed)
+    pub fn hopeless(&self) -> Option<Hopeless> {
+        self.hopeless.get().copied()
     }
 
     /// Fecha o túnel. Com `stop`, a task tem até `deadline` para se despedir do gateway; depois

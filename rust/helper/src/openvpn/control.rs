@@ -1,4 +1,4 @@
-//! O canal de controle: pacotes com o id da sessão, número e confirmação, que levam o TLS aos pedaços,
+//! O canal de controle de uma chave: pacotes com o id da sessão, número e confirmação, que levam o TLS aos pedaços,
 //! com a proteção de `wrap`. Não toca a rede: recebe pacotes prontos e devolve os que saem.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -9,7 +9,8 @@ use tokio::time::Instant;
 use super::wrap::Wrap;
 use crate::profile::Proto;
 
-const SOFT_RESET_V1: u8 = 3;
+/// Começa uma chave nova na mesma sessão.
+pub const SOFT_RESET_V1: u8 = 3;
 const CONTROL_V1: u8 = 4;
 const ACK_V1: u8 = 5;
 pub const DATA_V1: u8 = 6;
@@ -53,6 +54,11 @@ pub fn opcode(packet: &[u8]) -> u8 {
     packet.first().map_or(0, |b| b >> 3)
 }
 
+/// Os 3 bits baixos do primeiro byte.
+pub fn key_id(packet: &[u8]) -> u8 {
+    packet.first().map_or(0, |b| b & 7)
+}
+
 pub fn is_data(packet: &[u8]) -> bool {
     matches!(opcode(packet), DATA_V1 | DATA_V2)
 }
@@ -62,11 +68,14 @@ struct Unacked {
     id: u32,
     op: u8,
     payload: Vec<u8>,
-    resend_at: Instant,
+    /// None por TCP, que não perde nada.
+    resend_at: Option<Instant>,
     wait: Duration,
 }
 
 pub struct Control {
+    /// 0 só na primeira chave; depois, de 1 a 7 e de volta ao 1.
+    pub key_id: u8,
     pub session: SessionId,
     /// A sessão do gateway, que o primeiro pacote dele traz.
     pub peer: Option<SessionId>,
@@ -84,16 +93,37 @@ pub struct Control {
     new_acks: usize,
     unacked: Vec<Unacked>,
     queue: VecDeque<(u8, Vec<u8>)>,
-    wrap: Wrap,
+    /// O gateway pode pedir a chave embrulhada de novo na resposta ao primeiro pacote.
+    sends_wrapped_key: bool,
 }
 
 impl Control {
     /// Já com o pedido de sessão nova na fila.
-    pub fn new(session: SessionId, wrap: Wrap, proto: Proto) -> Self {
-        let reset = if wrap.sends_wrapped_key() { HARD_RESET_CLIENT_V3 } else { HARD_RESET_CLIENT_V2 };
+    pub fn new(session: SessionId, sends_wrapped_key: bool, proto: Proto) -> Self {
+        let reset = if sends_wrapped_key { HARD_RESET_CLIENT_V3 } else { HARD_RESET_CLIENT_V2 };
         let queue = VecDeque::from([(reset, Vec::new())]);
         let (early, acks, unacked) = (BTreeMap::new(), VecDeque::new(), Vec::new());
-        Self { session, peer: None, proto, next_id: 0, expected: 0, early, acks, new_acks: 0, unacked, queue, wrap }
+        Self { key_id: 0, session, peer: None, proto, next_id: 0, expected: 0, early, acks, new_acks: 0, unacked, queue, sends_wrapped_key }
+    }
+
+    /// O da chave seguinte, na mesma sessão, já com o pedido dela na fila. Os números recomeçam.
+    pub fn renew(&self) -> Self {
+        let queue = VecDeque::from([(SOFT_RESET_V1, Vec::new())]);
+        Self { key_id: self.next_key_id(), peer: self.peer, queue, ..Self::new(self.session, false, self.proto) }
+    }
+
+    pub fn next_key_id(&self) -> u8 {
+        self.key_id % 7 + 1
+    }
+
+    /// O gateway já mandou o reset desta chave, e o TLS pode começar.
+    pub fn is_open(&self) -> bool {
+        self.expected > 0
+    }
+
+    /// Este pacote é da mesma conversa: a sessão do gateway e a nossa.
+    pub fn is_from_peer(&self, packet: &[u8]) -> bool {
+        header(packet).is_some_and(|(session, _, peer, _)| self.peer == Some(session) && peer.is_none_or(|p| p == self.session))
     }
 
     /// Põe na fila estes bytes do TLS.
@@ -101,16 +131,15 @@ impl Control {
         self.queue.extend(tls.chunks(MAX_PAYLOAD).map(|c| (CONTROL_V1, c.to_vec())));
     }
 
-    /// Lê um pacote do gateway e devolve os bytes do TLS que ele trouxe ou destravou, vazio se nenhum é novo. None
-    /// se ele não conta como vindo do gateway: a proteção o recusa ou, por UDP, ele não é do protocolo.
+    /// Lê um pacote do gateway, já sem a proteção, e devolve os bytes do TLS que ele trouxe ou destravou, vazio se
+    /// nenhum é novo. None se ele não conta como vindo do gateway: por UDP, ele não é do protocolo.
     pub fn receive(&mut self, packet: &[u8]) -> Result<Option<Vec<u8>>, String> {
-        let Some(packet) = self.wrap.open(packet) else { return Ok(None) };
-        let op = opcode(&packet);
+        let op = opcode(packet);
         if !matches!(op, SOFT_RESET_V1 | CONTROL_V1 | ACK_V1 | HARD_RESET_SERVER_V2) {
             // Por UDP qualquer um pode mandar um datagrama com o endereço do gateway.
             return if self.proto == Proto::Udp { Ok(None) } else { Err(format!("Unexpected packet type {} from the gateway", op)) };
         }
-        match self.read(op, &packet) {
+        match self.read(op, packet) {
             None if self.proto == Proto::Udp => Ok(None),
             None => Err("Invalid control packet from the gateway".into()),
             Some(read) => read.map(Some),
@@ -124,9 +153,6 @@ impl Control {
         // Outra sessão, ou resposta a uma que não é esta: o pacote não é desta conversa, que o reset abre.
         if peer.is_some_and(|p| p != self.session) || self.peer.map_or(op != HARD_RESET_SERVER_V2, |p| p != session) {
             return Some(Ok(tls));
-        }
-        if op == SOFT_RESET_V1 {
-            return Some(Err("The gateway asked to renew the keys, which is not supported yet".into()));
         }
         self.unacked.retain(|sent| !acks.contains(&sent.id));
         if op == ACK_V1 {
@@ -151,7 +177,10 @@ impl Control {
             self.expected += 1;
             if op == CONTROL_V1 {
                 tls.extend(payload);
-            } else if self.wrap.sends_wrapped_key() && asks_for_the_key(&payload) {
+            } else if op == SOFT_RESET_V1 {
+                // O 2.7 joga fora o pedido que chega antes de ele aceitar outra chave, também por TCP. Agora ele a aceita.
+                self.unacked.iter_mut().for_each(|sent| sent.resend_at = Some(Instant::now()));
+            } else if self.sends_wrapped_key && asks_for_the_key(&payload) {
                 // Sai antes do TLS, vazio, com a confirmação deste pacote. O resto do conteúdo não serve para nada aqui.
                 self.queue.push_back((CONTROL_WKC_V1, Vec::new()));
             }
@@ -161,7 +190,7 @@ impl Control {
 
     /// Quando reenviar o que o gateway não confirmou; None se não há o que reenviar.
     pub fn resend_at(&self) -> Option<Instant> {
-        self.unacked.iter().map(|sent| sent.resend_at).min().filter(|_| self.proto == Proto::Udp)
+        self.unacked.iter().filter_map(|sent| sent.resend_at).min()
     }
 
     /// O gateway ainda não confirmou tudo.
@@ -170,43 +199,41 @@ impl Control {
     }
 
     /// Os pacotes que podem sair agora: os que já esperaram demais pela confirmação e os da fila que cabem na
-    /// janela, com as confirmações.
-    pub fn outgoing(&mut self) -> Vec<Vec<u8>> {
+    /// janela, com as confirmações e a proteção.
+    pub fn outgoing(&mut self, wrap: &mut Wrap) -> Vec<Vec<u8>> {
         let now = Instant::now();
         let mut out = Vec::new();
         let mut unacked = std::mem::take(&mut self.unacked);
         let udp = self.proto == Proto::Udp;
-        for sent in unacked.iter_mut().filter(|sent| udp && sent.resend_at <= now) {
+        for sent in unacked.iter_mut().filter(|sent| sent.resend_at.is_some_and(|at| at <= now)) {
             sent.wait = (sent.wait * 2).min(MAX_RESEND);
-            sent.resend_at = now + sent.wait;
-            out.push(self.packet(sent.op, sent.id, &sent.payload));
+            sent.resend_at = udp.then(|| now + sent.wait);
+            out.push(wrap.seal(self.packet(sent.op, sent.id, &sent.payload)));
         }
         while unacked.first().is_none_or(|oldest: &Unacked| self.next_id < oldest.id + WINDOW) {
             let Some((op, payload)) = self.queue.pop_front() else { break };
             let id = self.next_id;
             self.next_id += 1;
-            out.push(self.packet(op, id, &payload));
-            unacked.push(Unacked { id, op, payload, resend_at: now + FIRST_RESEND, wait: FIRST_RESEND });
+            out.push(wrap.seal(self.packet(op, id, &payload)));
+            unacked.push(Unacked { id, op, payload, resend_at: udp.then(|| now + FIRST_RESEND), wait: FIRST_RESEND });
         }
         self.unacked = unacked;
         if self.new_acks > 0 {
-            let packet = self.header(ACK_V1, MAX_ACKS);
-            out.push(self.wrap.seal(packet));
+            out.push(wrap.seal(self.header(ACK_V1, MAX_ACKS)));
         }
         out
     }
 
-    /// Um pacote numerado, com a proteção.
+    /// Um pacote numerado.
     fn packet(&mut self, op: u8, id: u32, payload: &[u8]) -> Vec<u8> {
-        let packet = [&self.header(op, ACKS_WITH_TLS)[..], &id.to_be_bytes(), payload].concat();
-        self.wrap.seal(packet)
+        [&self.header(op, ACKS_WITH_TLS)[..], &id.to_be_bytes(), payload].concat()
     }
 
     /// Tipo, sessão e até `max` confirmações. Só há confirmação depois do primeiro pacote do gateway.
     fn header(&mut self, op: u8, max: usize) -> Vec<u8> {
         let acks: Vec<u32> = self.acks.iter().take(max).copied().collect();
         self.new_acks = self.new_acks.saturating_sub(max);
-        let mut packet = [&[op << 3][..], &self.session, &[acks.len() as u8]].concat();
+        let mut packet = [&[op << 3 | self.key_id][..], &self.session, &[acks.len() as u8]].concat();
         packet.extend(acks.iter().flat_map(|id| id.to_be_bytes()));
         if let (false, Some(peer)) = (acks.is_empty(), self.peer) {
             packet.extend(peer);

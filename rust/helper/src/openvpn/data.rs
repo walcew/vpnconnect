@@ -188,10 +188,10 @@ pub struct DataChannel {
 }
 
 impl DataChannel {
-    pub fn new(cipher: &Cipher, digest: hmac::Algorithm, framing: Option<Framing>, keys: &KeyMaterial, peer_id: Option<u32>) -> Self {
+    pub fn new(cipher: &Cipher, digest: hmac::Algorithm, framing: Option<Framing>, keys: &KeyMaterial, peer_id: Option<u32>, key_id: u8) -> Self {
         let header = match peer_id {
-            Some(id) => vec![DATA_V2 << 3, (id >> 16) as u8, (id >> 8) as u8, id as u8],
-            None => vec![DATA_V1 << 3],
+            Some(id) => vec![DATA_V2 << 3 | key_id, (id >> 16) as u8, (id >> 8) as u8, id as u8],
+            None => vec![DATA_V1 << 3 | key_id],
         };
         let (out, back) = keys.split_at(keys.len() / 2);
         let direction = |material| Direction::new(cipher, digest, material);
@@ -258,6 +258,11 @@ impl DataChannel {
             }
         };
         self.replay.accept(u32::from_be_bytes(id)).then_some(content)
+    }
+
+    /// Quantos pacotes já saíram com esta chave.
+    pub fn sent(&self) -> u32 {
+        self.sent
     }
 
     /// Já mandou pacotes e nunca recebeu um autêntico: a cifra do gateway pode ser outra.
