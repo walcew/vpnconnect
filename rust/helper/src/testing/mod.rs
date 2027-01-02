@@ -1,10 +1,12 @@
 //! Apoio aos testes no seam da sessão: cliente do socket, fake da camada de SO, apoio comum
-//! dos gateways falsos (TLS e HTTP) e gateways Fortinet e Check Point falsos.
+//! dos gateways falsos (TLS e HTTP) e gateways Fortinet, Check Point e OpenVPN falsos.
 
 pub mod fake_checkpoint;
 pub mod fake_gateway;
+pub mod fake_openvpn;
 pub mod fake_os;
 pub mod fake_server;
+pub mod weak_certs;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};

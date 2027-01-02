@@ -495,15 +495,81 @@ fn profile_rm_says_the_keys_are_gone_when_the_session_starts_meanwhile() {
     assert!(why.contains("Any saved password and keys were already removed from ") && why.ends_with("import its .ovpn file again."), "{why}");
 }
 
-#[test]
-fn connecting_an_openvpn_profile_says_it_cannot_yet_and_never_reaches_the_helper() {
+/// Importa o arquivo e conecta com um Helper que aceita; devolve o `connect` que chegou a ele.
+fn connect_with(content: &str) -> Value {
     let home = Home::new();
-    assert_eq!(home.import(&with_password(), &["--name", "Office"]).status.code(), Some(0));
-    let helper = FakeHelper::with_state(&home.socket(), json!({"state": "disconnected"}));
+    let id = json_out(&home.import(content, &["--name", "Office"]))["id"].as_str().unwrap().to_string();
+    let mut connected = connected_event();
+    connected["profile_id"] = json!(id);
+    let helper = FakeHelper::idle(&home.socket(), vec![connected]);
     let out = home.run(&["connect", "Office", "--json"]);
-    assert_refused(&out, 1, "CONNECT_FAILED");
-    assert!(refusal_of(&out).contains("OpenVPN Profiles cannot connect yet"), "{}", refusal_of(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let request = connect_request(&helper);
+    // Os segredos só viajam no corpo do pedido.
+    for secret in [" hunter 2#", &BASE64.encode(&key(2375)), "Dx4tPEtaaXg"] {
+        assert!(!text(&out.stdout).contains(secret) && !text(&out.stderr).contains(secret), "{secret} leaked");
+    }
+    request
+}
+
+#[test]
+fn connecting_an_openvpn_profile_sends_the_file_block_and_the_keys_in_the_connect_body() {
+    let request = connect_with(&with_password());
+
+    let certificate = |pem: &str| pem.lines().filter(|l| !l.starts_with("-----")).collect::<String>();
+    let profile = &request["profile"];
+    assert_eq!((&request["v"], &profile["engine"], &profile["auth"]), (&json!(2), &json!("openvpn"), &json!("password")));
+    assert_eq!((&profile["host"], &profile["port"], &profile["username"]), (&json!("vpn.example.com"), &json!(443), &json!("john.doe")));
+    assert_eq!(profile["openvpn"], json!({
+        "remotes": [{"host": "vpn.example.com", "port": 443, "proto": "tcp"}, {"host": "backup.example.com", "port": 1194, "proto": "udp"}],
+        "remote_random": false,
+        "ca": [certificate(CA)], "cert": [certificate(CLIENT)], "control_key": {"kind": "tls-crypt", "direction": null},
+        "cipher": "AES-256-GCM", "data_ciphers": [], "data_ciphers_fallback": null, "auth": "SHA256",
+        "static_challenge": null, "remote_cert_tls": true, "verify_x509_name": null, "tls_version_min": null,
+        "reneg_sec": null, "ping": null, "ping_restart": null, "explicit_exit_notify": null, "tun_mtu": null,
+        "routes": [], "route_nopull": false, "redirect_gateway": false, "dns_servers": [], "dns_domains": [], "compress": null,
+    }));
+    assert_eq!(request["password"], " hunter 2#");
+    assert_eq!(request["private_key"], BASE64.encode(&key(2375)));
+    let control_key = [0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2, 0xe1, 0xf0].repeat(16);
+    assert_eq!(request["control_key"], BASE64.encode(&control_key));
+}
+
+#[test]
+fn an_openvpn_profile_with_a_certificate_only_connects_without_user_or_password() {
+    let request = connect_with(&office().replace("auth-user-pass\n", ""));
+    assert_eq!(request["profile"]["auth"], "certificate");
+    assert!(request["profile"].get("username").is_none() && request.get("password").is_none(), "{request}");
+    assert_eq!(request["private_key"], BASE64.encode(&key(2375)));
+}
+
+/// O Helper recusaria o código: pedi-lo gastaria um à toa.
+#[test]
+fn a_profile_that_needs_a_code_with_the_password_is_refused_before_the_code_is_asked() {
+    let home = Home::new();
+    let out = home.import(&office().replace("auth-user-pass\n", "auth-user-pass\nstatic-challenge \"Enter the code\" 1\n"), &["--name", "Office", "--username", "john.doe"]);
+    assert_eq!((out.status.code(), &json_out(&out)["otp_required"]), (Some(0), &json!(true)), "{}", text(&out.stderr));
+    let helper = FakeHelper::idle(&home.socket(), vec![]);
+    for flags in [&[][..], &["--otp", "123456"]] {
+        let out = home.run(&[&["connect", "Office", "--json"], flags].concat());
+        assert_refused(&out, 1, "CONNECT_FAILED");
+        assert_eq!(refusal_of(&out), "This gateway asks for a code along with the password, which is not supported yet");
+    }
     assert_eq!(helper.commands(), [""; 0]);
+}
+
+#[test]
+fn a_key_missing_from_the_vault_stops_the_connect_before_the_helper() {
+    for (item, name) in [("key", "private key"), ("control-key", "control channel key")] {
+        let home = Home::new();
+        let id = json_out(&home.import(&with_password(), &["--name", "Office"]))["id"].as_str().unwrap().to_string();
+        std::fs::remove_file(home.0.join(format!("keychain/vpn-{id}-{item}"))).unwrap();
+        let helper = FakeHelper::idle(&home.socket(), vec![]);
+        let out = home.run(&["connect", "Office", "--json"]);
+        assert_refused(&out, 1, "CREDENTIALS_MISSING");
+        assert_eq!(refusal_of(&out), format!("No {name} stored for profile 'Office'. Import its .ovpn file again."));
+        assert_eq!(helper.commands(), [""; 0]);
+    }
 }
 
 /// O Profile sem o bloco do arquivo não teria gateway nem autoridade que o Engine aceitasse.

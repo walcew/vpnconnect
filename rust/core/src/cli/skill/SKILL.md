@@ -1,9 +1,9 @@
 ---
 name: vpnconnect
 <!-- macos -->
-description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on macOS) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, import an `.ovpn` or a shared Profile, export, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile. Not for OpenVPN Connect, which is another app."
+description: "Operate the VPN Connect VPN (FortiGate SSL VPN, Check Point and OpenVPN on macOS; OpenVPN only over TCP for now) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, import an `.ovpn` or a shared Profile, export, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile. Not for OpenVPN Connect, which is another app."
 <!-- windows -->
-description: "Operate the VPN Connect VPN (FortiGate SSL VPN and Check Point on Windows) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, import an `.ovpn` or a shared Profile, export, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile. Not for OpenVPN Connect, which is another app."
+description: "Operate the VPN Connect VPN (FortiGate SSL VPN, Check Point and OpenVPN on Windows; OpenVPN only over TCP for now) with the vpnconnect CLI: connect and disconnect a VPN, read the VPN status, follow the session live, manage Profiles (add, edit, remove, import an `.ovpn` or a shared Profile, export, saved password, trusted certificates), change the app settings and check or install the Helper. Use when the user asks to connect or disconnect the VPN, whether the VPN is up, why the internal network, a cluster or an internal host is unreachable, or to create or change a VPN Profile. Not for OpenVPN Connect, which is another app."
 <!-- end -->
 ---
 
@@ -177,7 +177,7 @@ When an internal host is unreachable, read `status` before anything else:
 
 ## Reconnecting by itself
 
-With the `auto-reconnect` setting on (the default), a session that was up and then lost its tunnel (network change, wake) or its authentication does not end: the Helper goes to `connecting` with `resuming: true` and tries for up to 5 minutes awake. Each success is a new `connected` (new `since`, counters from zero, and the IP, routes and DNS may change). It reopens the tunnel with the authentication it has and, for a Profile with a saved password and no OTP, logs in again silently, at most three times in a row. It never opens the browser or waits for a code or a phone approval: a Profile that needs one of those ends `disconnected` with `cause: expired` and the reason, and takes a new `connect` (see Agent login for when it is yours to run).
+With the `auto-reconnect` setting on (the default), a session that was up and then lost its tunnel (network change, wake) or its authentication does not end: the Helper goes to `connecting` with `resuming: true` and tries for up to 5 minutes awake. Each success is a new `connected` (new `since`, counters from zero, and the IP, routes and DNS may change). It reopens the tunnel with the authentication it has and, for a Profile with a saved password and no OTP, logs in again silently, at most three times in a row. It never opens the browser or waits for a code or a phone approval: a Profile that needs one of those ends `disconnected` with `cause: expired` and the reason, and takes a new `connect` (see Agent login for when it is yours to run). For now an OpenVPN Profile with `auth` `certificate` also ends this way after any drop.
 
 - A `disconnect` during it ends the session without a `cause`.
 - The setting applies from the next connection, not to a session already up.
@@ -248,7 +248,7 @@ vpnconnect profile import <file.ovpn> --name <name> --username <user> --json
 
 ### OpenVPN files
 
-`profile import` also takes the `.ovpn` file that the administrator of an OpenVPN server hands out; it tells the two formats apart by the content. **This version only imports them: `connect` on an `openvpn` Profile fails with `CONNECT_FAILED`.** Say so to the human before you import.
+`profile import` also takes the `.ovpn` file that the administrator of an OpenVPN server hands out; it tells the two formats apart by the content. **This version connects an `openvpn` Profile only over TCP, with TLS 1.2 or newer and AES-GCM.** A gateway that needs UDP, a control channel key (`tls-auth`, `tls-crypt`), another cipher, compression or a code along with the password is not supported yet: `connect` fails with a message that says which one. Report it; no flag gets past it.
 
 OpenVPN Connect is another app, the official client of OpenVPN Inc., and this skill does not operate it. When the human says "OpenVPN Connect", do not assume VPN Connect.
 <!-- macos -->
@@ -312,13 +312,13 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `INVALID_ROUTE` | 1 | A `--route` that is not an IPv4 network in CIDR (`10.0.0.0/8`), is `0.0.0.0/0` or one of too many; fix the value |
 | `INVALID_CERT_DIGEST` | 1 | Not a sha256 (64 hex characters); copy it again |
 | `OTP_REQUIRED` | 1 | The Profile needs an OTP; get a fresh code, pass `--otp` |
-| `CREDENTIALS_MISSING` | 1 | No saved password; ask the human, then `profile set-password` |
+| `CREDENTIALS_MISSING` | 1 | No saved password; ask the human, then `profile set-password`. If the message names a key of an OpenVPN Profile, import its `.ovpn` file again |
 | `SESSION_ACTIVE` | 1 | A session is up or signing in; keep it. `connect` does not replace it (see Connect), `profile rm` does not delete its Profile (see Profiles) and `helper install`/`uninstall` do not change the Helper under it (see Helper) |
 | `CERT_UNTRUSTED` | 1 | The gateway certificate is unknown; show `cert_digest` to the human |
 | `LOGIN_OPTION_REQUIRED` | 1 | The Check Point gateway offers several logins; the human picks one of `login_options`, then `profile edit --realm <id>` |
 | `NO_OTP_PENDING` | 1 | `otp` found no login waiting for an OTP; check `status`, do not loop |
 | `LOGIN_FAILED` | 1 | The gateway rejected the login (password, OTP, push or the browser login, SAML/IdP); ask the human, do not loop |
-| `CONNECT_FAILED` | 1 | The connection failed for another reason, such as the network, a login that timed out or an OpenVPN Profile, which cannot connect yet; report the message (a timed-out Agent login may be tried once more) |
+| `CONNECT_FAILED` | 1 | The connection failed for another reason, such as the network or a login that timed out; report the message (a timed-out Agent login may be tried once more) |
 | `CONNECT_CANCELLED` | 1 | The login ended before the session came up; ask whether to retry |
 | `TIMEOUT` | 1 | No session within `--timeout`; the login was cancelled. Retry once: by yourself in an Agent login, else after asking the human |
 | `HELPER_INSTALL_CANCELLED` | 1 | The human closed the administrator dialog; do not retry |

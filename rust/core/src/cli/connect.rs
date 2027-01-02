@@ -18,19 +18,17 @@ const INSTALL_HINT: &str = "run `vpnconnect helper install`";
 
 pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser: bool, browser_command: Option<&BrowserCommand>) -> Result<(), CliError> {
     let profile = target::resolve(target)?;
-    if profile.engine == Engine::Openvpn {
-        return Err(CliError::refused("CONNECT_FAILED", preconnect::OPENVPN_NOT_YET));
-    }
     if otp.is_some() && profile.engine == Engine::Checkpoint {
         return Err(CliError::failure("INVALID_ARGUMENT", format!("--otp does not apply to a Check Point Profile: {CHECKPOINT_OTP}")));
     }
+    preconnect::check_supported(&profile).map_err(|m| CliError::refused("CONNECT_FAILED", m))?;
     preconnect::check_otp_provided(&profile, otp)
         .map_err(|m| CliError::refused("OTP_REQUIRED", format!("{m}: pass the code with --otp")))?;
     if let Some(notice) = preconnect::extra_args_notice(&profile) {
         // O aviso leva o nome do Profile, e é a primeira linha da stderr, onde a marca vale.
         eprintln!("{}warning: {notice}", console::stderr_mark(&notice));
     }
-    let creds = preconnect::resolve_credentials(&profile, keychain::get_password).map_err(|m| CliError::refused("CREDENTIALS_MISSING", m))?;
+    let creds = preconnect::resolve_credentials(&profile, keychain::get_password, keychain::get).map_err(|m| CliError::refused("CREDENTIALS_MISSING", m))?;
     let socket = helper_client::socket_path();
     check_helper(&socket)?;
     let settings = SettingsStore::new().and_then(|s| s.get()).unwrap_or_default();

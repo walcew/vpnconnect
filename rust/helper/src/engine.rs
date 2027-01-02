@@ -12,11 +12,22 @@ use tokio::task::JoinHandle;
 
 use crate::net::{Packets, TunnelConfig};
 
+/// Teto de um texto do gateway que chega ao usuário.
+const MAX_GATEWAY_TEXT: usize = 200;
+
+/// Texto do gateway que chega ao usuário: sem caracteres de controle e cortado em `MAX_GATEWAY_TEXT`.
+pub fn clean(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(MAX_GATEWAY_TEXT).collect::<String>().trim().to_string()
+}
+
 /// Credenciais do `connect`, repassadas ao Engine sem a sessão olhar dentro.
+#[derive(Default)]
 pub struct Credentials {
-    /// Vazia no login pelo navegador.
+    /// Vazia no login pelo navegador e no que é só por certificado.
     pub password: String,
     pub otp: Option<String>,
+    /// OpenVPN: a chave privada do certificado do Profile, em DER, em base64.
+    pub private_key: Option<String>,
 }
 
 /// Espera do login por uma ação do usuário, que a sessão anuncia como estado.
@@ -41,7 +52,7 @@ pub struct LoginOption {
 pub enum LoginError {
     /// O gateway recusou o login; a sessão marca o `disconnected` com `cause: login-failed`. No
     /// Fortinet: usuário ou senha, OTP, push negado ou expirado, desafio de token incompleto e
-    /// SAML sem cookie de sessão.
+    /// SAML sem cookie de sessão. No OpenVPN: `AUTH_FAILED`.
     Refused(String),
     /// Qualquer outra falha. No Fortinet: rede, TLS e o resto do SAML (porta local ocupada, prazo
     /// do navegador).
@@ -58,7 +69,7 @@ pub enum LoginError {
 pub enum TunnelError {
     /// O gateway recusou a autenticação do login, que precisa ser refeito. No Fortinet: a
     /// configuração do túnel respondida com redirect, 401 ou 403. No Check Point: `disconnect` em
-    /// resposta ao `client_hello`.
+    /// resposta ao `client_hello`. No OpenVPN, a conexão é o login: caiu, o login se refaz.
     Refused(String),
     /// Qualquer outra falha: rede, TLS, prazo, PPP ou resposta inesperada.
     Failed(String),
@@ -73,7 +84,8 @@ pub struct Tuning {
     pub push_timeout: Option<Duration>,
     /// Porta do listener do login pelo IdP do Check Point (7779 na produção).
     pub login_port: Option<u16>,
-    /// Espera pelo usuário no login do Check Point: navegador (120 s na produção) ou OTP (300 s).
+    /// Espera pelo usuário no login do Check Point: navegador (120 s na produção) ou OTP (300 s). No
+    /// OpenVPN, o prazo de cada etapa do login.
     pub login_timeout: Option<Duration>,
 }
 

@@ -177,7 +177,7 @@ impl Requests {
                 let action = match job {
                     // As mesmas checagens da CLI. O OTP a fachada pede depois.
                     KeychainJob::Prepare(id, profile) => {
-                        Action::Prepared { id, result: preconnect::resolve_credentials(&profile, &keychain.get) }
+                        Action::Prepared { id, result: preconnect::resolve_credentials(&profile, &keychain.get, &keychain.get_key) }
                     }
                     KeychainJob::Save { id, profile_id, secrets, is_new } => {
                         if wanted.load(SeqCst) != id {

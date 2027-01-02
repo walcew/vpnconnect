@@ -1362,25 +1362,22 @@ fn a_password_that_is_refused_leaves_the_keys_of_the_profile() {
     assert_eq!(vault(&shell), ["vpn-alpha-control-key", "vpn-alpha-key", "vpn-mike"]);
 }
 
-/// Importado pela CLI, o Profile aparece na janela, não conecta e sobrevive a um Save.
+/// Importado pela CLI, o Profile aparece na janela, sobrevive a um Save e conecta com as chaves do cofre.
 #[test]
-fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save() {
+fn an_openvpn_profile_shows_in_the_window_survives_a_save_and_connects_with_its_keys() {
     let certificate = VpnProfile {
         engine: Engine::Openvpn,
         auth_type: AuthType::Certificate,
-        openvpn: Some(crate::models::OpenVpn { ca: vec!["AA==".into()], ..Default::default() }),
+        openvpn: Some(crate::models::OpenVpn { ca: vec!["AA==".into()], cert: vec!["AQ==".into()], ..Default::default() }),
         ..profile("alpha")
     };
-    let password = VpnProfile { auth_type: AuthType::Password, username: Some("j.doe".into()), otp_required: true, ..certificate.clone() };
-    for profile in [certificate, password] {
+    let password = VpnProfile { auth_type: AuthType::Password, username: Some("j.doe".into()), ..certificate.clone() };
+    for (profile, auth, secret) in [(certificate, "certificate", Value::Null), (password, "password", json!("pw"))] {
         let (shell, helper) = Shell::with_helper(&[profile.clone()], idle());
+        std::fs::write(shell.dir.join("vpn-alpha"), "pw").unwrap();
+        std::fs::write(shell.dir.join("vpn-alpha-key"), [0x30, 0xff]).unwrap();
         let s = shell.until("the Helper", |s| !header(s).buttons.is_empty() && header(s).buttons[0].enabled);
         assert_eq!((s.profiles[0].engine, s.profiles[0].spoken_label.as_str()), (Engine::Openvpn, "alpha, OpenVPN, Not connected"));
-
-        shell.press("Connect");
-        let s = shell.until("the reason", |s| header(s).tone == Tone::Failed);
-        assert!(header(&s).subtitle.contains("OpenVPN Profiles cannot connect yet"), "{:?}", header(&s));
-        assert!(!helper.commands().contains(&"connect".to_string()));
 
         let editor = shell.edit("alpha");
         let form = profile_form(editor.clone(), editor.draft.clone());
@@ -1392,7 +1389,39 @@ fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save
         assert_eq!(field(profile.clone(), "Certificate"), "Authority from the .ovpn file");
         shell.facade.save_profile(editor.id, ProfileDraft { name: "Office".into(), ..editor.draft }, "".into());
         shell.until("the sheet to close", |s| s.editor.is_none());
-        assert_eq!(shell.saved(), [VpnProfile { name: "Office".into(), ..profile }]);
+        assert_eq!(shell.saved(), [VpnProfile { name: "Office".into(), ..profile.clone() }]);
+
+        shell.press("Connect");
+        helper.wait_for("connect");
+        let request = helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap();
+        assert_eq!((&request["profile"]["engine"], &request["profile"]["auth"]), (&json!("openvpn"), &json!(auth)));
+        assert_eq!(request["profile"]["openvpn"], json!(profile.openvpn));
+        assert_eq!((&request["password"], &request["private_key"], &request["control_key"]), (&secret, &json!("MP8="), &Value::Null));
+        helper.emit(connected("alpha"));
+        shell.until_title("Connected");
+    }
+}
+
+/// Sem a chave no cofre não há o que mandar ao gateway, e o código junto da senha ainda não é atendido: nenhum dos dois
+/// chega ao Helper, e o código nem é pedido.
+#[test]
+fn an_openvpn_profile_that_cannot_connect_says_why_before_asking_for_a_code() {
+    use crate::models::{OpenVpn, StaticChallenge};
+    let no_key = OpenVpn { cert: vec!["AQ==".into()], ..Default::default() };
+    let with_code = OpenVpn { static_challenge: Some(StaticChallenge { text: "Code".into(), echo: true }), ..Default::default() };
+    for (openvpn, auth_type, reason) in [
+        (no_key, AuthType::Certificate, "No private key stored for profile 'alpha'. Import its .ovpn file again."),
+        (with_code, AuthType::Password, "This gateway asks for a code along with the password, which is not supported yet"),
+    ] {
+        let otp_required = openvpn.static_challenge.is_some();
+        let profile = VpnProfile { engine: Engine::Openvpn, auth_type, username: Some("j.doe".into()), otp_required, openvpn: Some(openvpn), ..profile("alpha") };
+        let (shell, helper) = Shell::with_helper(&[profile], idle());
+        std::fs::write(shell.dir.join("vpn-alpha"), "pw").unwrap();
+        shell.until("the Helper", |s| !header(s).buttons.is_empty() && header(s).buttons[0].enabled);
+        shell.press("Connect");
+        let s = shell.until("the reason", |s| s.request.is_some() || header(s).tone == Tone::Failed);
+        assert!(s.request.is_none() && header(&s).subtitle.contains(reason), "{:?}", header(&s));
+        assert!(!helper.commands().contains(&"connect".to_string()));
     }
 }
 

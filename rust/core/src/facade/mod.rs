@@ -215,6 +215,7 @@ struct PushHint {
 /// O cofre de senhas, pelo id do Profile: a senha e as chaves do OpenVPN. Cada chamada pode esperar pelo usuário, num diálogo do sistema.
 struct Keychain {
     get: Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>,
+    get_key: Box<dyn Fn(&str, Item) -> Result<Option<Vec<u8>>, String> + Send>,
     set: Box<dyn Fn(&str, Item, &[u8]) -> Result<(), String> + Send>,
     delete: Box<dyn Fn(&str, Item) -> Result<(), String> + Send>,
 }
@@ -253,6 +254,7 @@ impl Facade {
             settings: SettingsStore::new(),
             keychain: Keychain {
                 get: Box::new(keychain::get_password),
+                get_key: Box::new(keychain::get),
                 set: Box::new(keychain::set),
                 delete: Box::new(keychain::delete),
             },

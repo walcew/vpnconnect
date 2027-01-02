@@ -31,6 +31,9 @@ pub enum Request {
         /// Código OTP; ausente e com o gateway oferecendo push, o Engine pede o push.
         #[serde(default)]
         otp: Option<String>,
+        /// OpenVPN: a chave privada do certificado, em base64; só no corpo, como a senha.
+        #[serde(default)]
+        private_key: Option<String>,
         /// Reconexão automática desta Sessão (ADR 0007); ausente vale desligada.
         #[serde(default)]
         auto_reconnect: bool,

@@ -96,6 +96,9 @@ pub struct Fortinet {
 
 impl Fortinet {
     pub fn new(profile: &Profile, tls: Arc<GatewayTls>, log: LogFn, tuning: Tuning) -> Result<Self, String> {
+        if profile.auth == Auth::Certificate {
+            return Err("The Fortinet Engine has no certificate login".into());
+        }
         let realm = profile.realm.clone().unwrap_or_default();
         if realm.len() > MAX_REALM_LEN || realm.chars().any(char::is_control) {
             return Err("Invalid realm".into());
@@ -270,7 +273,7 @@ impl engine::Engine for Fortinet {
     async fn login(&mut self, credentials: &Credentials, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<(), LoginError> {
         let cookie = match self.auth {
             Auth::Saml => self.saml_login(waiting).await?,
-            Auth::Password => self.password_login(credentials, waiting).await?,
+            Auth::Password | Auth::Certificate => self.password_login(credentials, waiting).await?,
         };
         self.cookie = Some(cookie);
         Ok(())
@@ -351,7 +354,7 @@ mod tests {
     }
 
     async fn login(engine: &mut Fortinet) -> Result<(), String> {
-        let credentials = Credentials { password: PASSWORD.into(), otp: None };
+        let credentials = Credentials { password: PASSWORD.into(), ..Default::default() };
         engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::NeedsOption(e, _))| e)
     }
 
@@ -417,7 +420,7 @@ mod tests {
         assert_eq!(login(&mut engine).await, Err("Gateway requires an OTP code but none was provided".to_string()));
         gw.offer_push(Push::Deny);
         let pushed = std::sync::atomic::AtomicBool::new(false);
-        let credentials = Credentials { password: PASSWORD.into(), otp: None };
+        let credentials = Credentials { password: PASSWORD.into(), ..Default::default() };
         let r = engine.login(&credentials, &|w| pushed.store(matches!(w, Waiting::Push), std::sync::atomic::Ordering::SeqCst)).await;
         assert!(pushed.into_inner() && matches!(r, Err(LoginError::Refused(_))));
         gw.refuse_password();

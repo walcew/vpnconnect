@@ -19,7 +19,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, Notify};
 
 use crate::browser_login;
-use crate::engine::{self, Credentials, LoginError, LoginOption, Tuning, Tunnel, TunnelError, Waiting};
+use crate::engine::{self, clean, Credentials, LoginError, LoginOption, Tuning, Tunnel, TunnelError, Waiting};
 use crate::http;
 use crate::net::{Packets, Route, TunnelConfig};
 use crate::profile::{Auth, Profile};
@@ -44,8 +44,6 @@ const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(20);
 /// Tetos dos `timeouts` do `hello_reply`, para um valor absurdo do gateway não estourar a conta do prazo.
 const MAX_KEEPALIVE_SECS: u64 = 3600;
 const MAX_AUTH_TIMEOUT_SECS: u64 = 30 * 24 * 3600;
-/// Teto da mensagem de erro e do pedido de OTP do gateway que chegam ao usuário.
-const MAX_ERROR_MESSAGE: usize = 200;
 /// Família de cliente que o canal de controle espera (o Endpoint Security VPN); não é o sistema.
 const CLIENT_TYPE: &str = "TRAC";
 /// Retorno de sucesso no cabeçalho das respostas do canal de controle.
@@ -102,6 +100,9 @@ impl CheckPoint {
     pub fn new(profile: &Profile, tls: Arc<GatewayTls>, log: LogFn, tuning: Tuning) -> Result<Self, String> {
         if profile.auth == Auth::Password && profile.username.trim().is_empty() {
             return Err("A Check Point password Profile needs a user name".into());
+        }
+        if profile.auth == Auth::Certificate {
+            return Err("The Check Point Engine has no certificate login".into());
         }
         let login_option = profile.realm.clone().unwrap_or_default();
         if !login_option.is_empty() && !valid_login_option(&login_option) {
@@ -182,7 +183,7 @@ impl CheckPoint {
         // O fator que a opção precisa ter para o método do Profile, e como as mensagens o chamam.
         let (factor, kind, article) = match self.auth {
             Auth::Saml => ("identity_provider", "identity provider", "an"),
-            Auth::Password => ("password", "password", "a"),
+            Auth::Password | Auth::Certificate => ("password", "password", "a"),
         };
         let fits = |o: &Sexp| o.get("factors").is_some_and(|f| f.children().iter().any(|f| f.text("factor_type") == Some(factor)));
         let ids = |list: &[&Sexp]| list.iter().filter_map(|o| o.text("id")).collect::<Vec<_>>().join(", ");
@@ -296,11 +297,6 @@ fn valid_login_option(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_LOGIN_OPTION_LEN && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
 }
 
-/// Texto do gateway que chega ao usuário: sem caracteres de controle e cortado em `MAX_ERROR_MESSAGE`.
-fn clean(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(MAX_ERROR_MESSAGE).collect::<String>().trim().to_string()
-}
-
 /// O código de uma linha `GET /<código> HTTP/1.x`, só com caracteres de URL sem escape especial.
 fn extract_code(request_line: &str) -> Option<String> {
     let code = request_line.strip_prefix("GET /")?.split(' ').next()?;
@@ -396,8 +392,8 @@ impl engine::Engine for CheckPoint {
                     Some(url) if url.starts_with("https://") => self.idp_code(url, waiting).await?,
                     _ => return Err(Failed("The gateway asked for a login step other than the identity provider".into())),
                 },
-                Auth::Password if challenge > MAX_CHALLENGES => return Err(Failed("The gateway kept asking for more login steps".into())),
-                Auth::Password => self.otp(prompt.as_deref().unwrap_or_default(), waiting).await?,
+                Auth::Password | Auth::Certificate if challenge > MAX_CHALLENGES => return Err(Failed("The gateway kept asking for more login steps".into())),
+                Auth::Password | Auth::Certificate => self.otp(prompt.as_deref().unwrap_or_default(), waiting).await?,
             };
             let answer = Sexp::obj(
                 "",

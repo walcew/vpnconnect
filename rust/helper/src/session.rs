@@ -12,6 +12,7 @@ use crate::checkpoint::CheckPoint;
 use crate::engine::{Credentials, Engine, LoginError, LoginOption, Tuning, Tunnel, TunnelError, Waiting};
 use crate::fortinet::Fortinet;
 use crate::net::{self, Os, Packets, TunnelConfig};
+use crate::openvpn::OpenVpn;
 use crate::profile::{Auth, EngineKind, Profile};
 use crate::tls::{CertTrust, GatewayTls};
 use crate::LogFn;
@@ -371,6 +372,10 @@ impl Session {
             }
             EngineKind::Checkpoint => {
                 let engine = CheckPoint::new(&profile, tls.clone(), log, self.tuning)?;
+                self.start(profile, engine, credentials, auto_reconnect, tls)
+            }
+            EngineKind::Openvpn => {
+                let engine = OpenVpn::new(&profile, credentials.private_key.as_deref(), log, self.tuning)?;
                 self.start(profile, engine, credentials, auto_reconnect, tls)
             }
         }

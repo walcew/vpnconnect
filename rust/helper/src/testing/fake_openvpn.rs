@@ -1,0 +1,594 @@
+//! Gateway OpenVPN falso em loopback, por TCP. Fala o canal de controle sem proteção própria, o TLS do
+//! rustls dentro dele, a troca de chaves, o `PUSH_REPLY` e o canal de dados em AES-GCM. Os pacotes são
+//! montados à mão a partir de `docs/openvpn-protocol.md`; só as chaves pela PRF usam o código do Engine,
+//! que tem testes de unidade com valores de fora. Modos novos entram como campos em `OpenVpnOptions`.
+
+use std::io::{Read, Write};
+use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use data_encoding::BASE64;
+use rcgen::{BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM, AES_256_GCM};
+use rustls::crypto::ring as provider;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::server::{ClientHello, ResolvesServerCert, WebPkiClientVerifier};
+use rustls::sign::CertifiedKey;
+use rustls::{RootCertStore, ServerConfig, ServerConnection, SupportedProtocolVersion};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, watch};
+
+use super::fake_gateway::PROFILE_ID;
+use crate::openvpn::keys::{self, KeySource};
+
+pub const USERNAME: &str = "ana.souza";
+pub const PASSWORD: &str = "T0ken do t\u{fa}nel!";
+/// O CN do certificado do gateway.
+pub const GATEWAY_NAME: &str = "vpn.example";
+pub const ASSIGNED_IP: Ipv4Addr = Ipv4Addr::new(10, 8, 0, 6);
+/// A configuração padrão: topologia `subnet`, uma rota, DNS e sufixo.
+pub const PUSH: &str = "PUSH_REPLY,route 10.1.0.0 255.255.0.0,dhcp-option DNS 10.1.0.53,dhcp-option DOMAIN corp.example,\
+                        route-gateway 10.8.0.1,topology subnet,ping 10,ping-restart 120,ifconfig 10.8.0.6 255.255.255.0,peer-id 7,cipher AES-256-GCM";
+/// O conteúdo de um pacote de sondagem.
+pub const PING: [u8; 16] = [0x2a, 0x18, 0x7b, 0xf3, 0x64, 0x1e, 0xb4, 0xcb, 0x07, 0xed, 0x2d, 0x0a, 0x98, 0x1f, 0xc7, 0x48];
+
+const SESSION: [u8; 8] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8];
+
+/// O certificado que o gateway apresenta.
+#[derive(Clone, Copy)]
+pub enum GatewayCert {
+    Server,
+    /// De servidor, mas de outra autoridade com o mesmo nome.
+    OtherAuthority,
+    /// Da mesma autoridade, só de cliente.
+    Client,
+    /// Da mesma autoridade, sem dizer o uso.
+    NoUsage,
+    /// De servidor, com o que o teste muda nele.
+    Changed(fn(&mut CertificateParams)),
+    /// Um certificado pronto, em base64. A chave do TLS não é a dele: o cliente tem de recusar antes de chegar nela.
+    Ready(&'static str),
+}
+
+/// Onde o gateway para de responder, com a conexão aberta.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mute {
+    Reset,
+    Tls,
+    Keys,
+    Push,
+}
+
+#[derive(Clone)]
+pub struct OpenVpnOptions {
+    /// As mensagens que respondem ao `PUSH_REQUEST`, na ordem, como saem no canal de controle.
+    pub push: Vec<String>,
+    /// Confere usuário e senha; com outros, a resposta é `AUTH_FAILED`.
+    pub password: bool,
+    /// Exige o certificado do cliente.
+    pub client_cert: bool,
+    pub certificate: GatewayCert,
+    pub mute: Option<Mute>,
+    /// Responde ao começo do TLS com estes bytes, e mais nada.
+    pub raw_tls: Option<&'static [u8]>,
+    pub tls: Vec<&'static SupportedProtocolVersion>,
+    /// Fecha a conexão ao receber as credenciais.
+    pub hang_up: bool,
+}
+
+impl Default for OpenVpnOptions {
+    fn default() -> Self {
+        Self {
+            push: vec![PUSH.into()],
+            password: false,
+            client_cert: false,
+            certificate: GatewayCert::Server,
+            mute: None,
+            raw_tls: None,
+            tls: rustls::ALL_VERSIONS.to_vec(),
+            hang_up: false,
+        }
+    }
+}
+
+/// O que o cliente mandou na mensagem de chaves.
+#[derive(Clone, Debug)]
+pub struct ClientLogin {
+    pub options: String,
+    pub username: String,
+    pub password: String,
+    pub peer_info: String,
+    /// Ele apresentou um certificado no TLS.
+    pub certificate: bool,
+}
+
+/// O que o teste manda o gateway fazer com o túnel aberto.
+enum Order {
+    Ip(Vec<u8>),
+    /// O mesmo pacote cifrado, duas vezes.
+    Twice(Vec<u8>),
+    /// Uma mensagem no canal de controle.
+    Say(&'static str),
+    /// Um pacote cru, sem o canal de controle.
+    Raw(Vec<u8>),
+    HangUp,
+}
+
+struct Shared {
+    options: OpenVpnOptions,
+    tls: Arc<ServerConfig>,
+    logins: Mutex<Vec<ClientLogin>>,
+    /// Conteúdos decifrados dos pacotes do cliente, as sondagens inclusive.
+    from_client: mpsc::UnboundedSender<Vec<u8>>,
+    orders: tokio::sync::Mutex<mpsc::UnboundedReceiver<Order>>,
+    /// Conexões abertas até agora e as que já terminaram.
+    opened: watch::Sender<usize>,
+    closed: watch::Sender<usize>,
+}
+
+pub struct FakeOpenVpn {
+    pub port: u16,
+    authority: Authority,
+    /// O certificado do cliente, em DER, e a chave dele, os dois em base64.
+    pub client_cert: String,
+    pub client_key: String,
+    shared: Arc<Shared>,
+    from_client: tokio::sync::Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
+    orders: mpsc::UnboundedSender<Order>,
+}
+
+/// Uma autoridade de certificados de teste.
+struct Authority {
+    cert: Certificate,
+    key: KeyPair,
+}
+
+impl Authority {
+    fn new() -> Self {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::new()).unwrap();
+        params.distinguished_name.push(DnType::CommonName, "Example VPN CA");
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        Self { cert: params.self_signed(&key).unwrap(), key }
+    }
+
+    fn issue(&self, name: &str, usage: Option<ExtendedKeyUsagePurpose>) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+        self.issue_with(name, usage, |_| {})
+    }
+
+    fn issue_with(&self, name: &str, usage: Option<ExtendedKeyUsagePurpose>, change: fn(&mut CertificateParams)) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::new()).unwrap();
+        params.distinguished_name = DistinguishedName::new();
+        params.distinguished_name.push(DnType::CountryName, "BR");
+        params.distinguished_name.push(DnType::OrganizationName, "Example");
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.extended_key_usages = usage.into_iter().collect();
+        change(&mut params);
+        let cert = params.signed_by(&key, &self.cert, &self.key).unwrap();
+        (cert.der().clone(), PrivatePkcs8KeyDer::from(key.serialize_der()).into())
+    }
+}
+
+/// Apresenta o certificado sem conferir se a chave é a dele, ao contrário do `with_single_cert`.
+#[derive(Debug)]
+struct FixedCert(Arc<CertifiedKey>);
+
+impl ResolvesServerCert for FixedCert {
+    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.clone())
+    }
+}
+
+impl FakeOpenVpn {
+    pub async fn start(options: OpenVpnOptions) -> Self {
+        let authority = Authority::new();
+        let server = Some(ExtendedKeyUsagePurpose::ServerAuth);
+        let (cert, key) = match options.certificate {
+            GatewayCert::OtherAuthority => Authority::new().issue(GATEWAY_NAME, server),
+            GatewayCert::Client => authority.issue(GATEWAY_NAME, Some(ExtendedKeyUsagePurpose::ClientAuth)),
+            GatewayCert::NoUsage => authority.issue(GATEWAY_NAME, None),
+            GatewayCert::Changed(change) => authority.issue_with(GATEWAY_NAME, server, change),
+            _ => authority.issue(GATEWAY_NAME, server),
+        };
+        let cert = if let GatewayCert::Ready(der) = options.certificate { BASE64.decode(der.as_bytes()).unwrap().into() } else { cert };
+        let signer = provider::sign::any_supported_type(&key).unwrap();
+        let provider = Arc::new(provider::default_provider());
+        let builder = ServerConfig::builder_with_provider(provider.clone()).with_protocol_versions(&options.tls).unwrap();
+        let builder = if options.client_cert {
+            let mut roots = RootCertStore::empty();
+            roots.add(authority.cert.der().clone()).unwrap();
+            builder.with_client_cert_verifier(WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider).build().unwrap())
+        } else {
+            builder.with_no_client_auth()
+        };
+        let tls = Arc::new(builder.with_cert_resolver(Arc::new(FixedCert(Arc::new(CertifiedKey::new(vec![cert], signer))))));
+        let (client_cert, client_key) = authority.issue("ana.souza", Some(ExtendedKeyUsagePurpose::ClientAuth));
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (from_tx, from_rx) = mpsc::unbounded_channel();
+        let (orders, orders_rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(Shared {
+            options,
+            tls,
+            logins: Mutex::default(),
+            from_client: from_tx,
+            orders: tokio::sync::Mutex::new(orders_rx),
+            opened: watch::channel(0).0,
+            closed: watch::channel(0).0,
+        });
+        let accepting = shared.clone();
+        tokio::spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let shared = accepting.clone();
+                shared.opened.send_modify(|n| *n += 1);
+                tokio::spawn(async move {
+                    // Em outra task, para um assert que falhe aqui também contar como conexão encerrada.
+                    let serving = tokio::spawn(serve(tcp, shared.clone()));
+                    let _ = serving.await;
+                    shared.closed.send_modify(|n| *n += 1);
+                });
+            }
+        });
+        Self {
+            port,
+            authority,
+            client_cert: BASE64.encode(&client_cert),
+            client_key: BASE64.encode(client_key.secret_der()),
+            shared,
+            from_client: tokio::sync::Mutex::new(from_rx),
+            orders,
+        }
+    }
+
+    /// A autoridade que o Arquivo .ovpn traz, em DER, em base64.
+    pub fn ca(&self) -> String {
+        BASE64.encode(self.authority.cert.der())
+    }
+
+    /// Profile de login por senha, sem certificado.
+    pub fn profile(&self) -> Value {
+        json!({
+            "id": PROFILE_ID, "engine": "openvpn", "host": "127.0.0.1", "port": self.port, "auth": "password", "username": USERNAME,
+            "openvpn": {
+                "remotes": [{"host": "127.0.0.1", "port": self.port, "proto": "tcp"}],
+                "ca": [self.ca()],
+                "remote_cert_tls": true,
+            }
+        })
+    }
+
+    /// O mesmo Profile com um campo do bloco do OpenVPN trocado.
+    pub fn profile_with(&self, field: &str, value: Value) -> Value {
+        let mut profile = self.profile();
+        profile["openvpn"][field] = value;
+        profile
+    }
+
+    /// As credenciais de cada login, na ordem.
+    pub fn logins(&self) -> Vec<ClientLogin> {
+        self.shared.logins.lock().unwrap().clone()
+    }
+
+    /// Próximo conteúdo que o cliente mandou pelo túnel, sondagem inclusive.
+    pub async fn recv(&self) -> Vec<u8> {
+        tokio::time::timeout(Duration::from_secs(5), async { self.from_client.lock().await.recv().await })
+            .await
+            .expect("timeout waiting for a packet from the client")
+            .unwrap()
+    }
+
+    pub fn send_ip(&self, packet: Vec<u8>) {
+        let _ = self.orders.send(Order::Ip(packet));
+    }
+
+    pub fn send_twice(&self, packet: Vec<u8>) {
+        let _ = self.orders.send(Order::Twice(packet));
+    }
+
+    pub fn say(&self, message: &'static str) {
+        let _ = self.orders.send(Order::Say(message));
+    }
+
+    /// O pedido de chaves novas do gateway.
+    pub fn renew_keys(&self) {
+        let _ = self.orders.send(Order::Raw([&[3 << 3 | 1][..], &SESSION, &[0], &[0; 4]].concat()));
+    }
+
+    /// Fecha o túnel aberto.
+    pub fn hang_up(&self) {
+        let _ = self.orders.send(Order::HangUp);
+    }
+
+    /// Espera o cliente abrir a primeira conexão.
+    pub async fn opened(&self) {
+        wait_for_one(&self.shared.opened).await;
+    }
+
+    /// Espera o cliente encerrar a primeira conexão.
+    pub async fn closed(&self) {
+        wait_for_one(&self.shared.closed).await;
+    }
+}
+
+async fn wait_for_one(count: &watch::Sender<usize>) {
+    tokio::time::timeout(Duration::from_secs(5), count.subscribe().wait_for(|n| *n > 0)).await.expect("timeout waiting for the connection").unwrap();
+}
+
+/// O lado do gateway numa conexão.
+struct Peer {
+    tcp: TcpStream,
+    buf: Vec<u8>,
+    tls: ServerConnection,
+    client: [u8; 8],
+    next_id: u32,
+    /// O próximo número que o cliente deve mandar.
+    expected: u32,
+}
+
+impl Peer {
+    /// O próximo pacote; None quando o cliente fecha. Pode ser cancelado.
+    async fn recv(&mut self) -> Option<Vec<u8>> {
+        loop {
+            if self.buf.len() >= 2 {
+                let end = 2 + usize::from(u16::from_be_bytes([self.buf[0], self.buf[1]]));
+                if self.buf.len() >= end {
+                    return Some(self.buf.drain(..end).skip(2).collect());
+                }
+            }
+            if self.tcp.read_buf(&mut self.buf).await.ok()? == 0 {
+                return None;
+            }
+        }
+    }
+
+    async fn send(&mut self, packet: &[u8]) {
+        let _ = self.tcp.write_all(&[&(packet.len() as u16).to_be_bytes()[..], packet].concat()).await;
+    }
+
+    /// Manda bytes do TLS em pacotes de controle.
+    async fn control(&mut self, tls: &[u8]) {
+        for payload in tls.chunks(1000) {
+            let packet = [&[4 << 3][..], &SESSION, &[0], &self.next_id.to_be_bytes(), payload].concat();
+            self.next_id += 1;
+            self.send(&packet).await;
+        }
+    }
+
+    async fn flush(&mut self) {
+        let mut out = Vec::new();
+        while self.tls.wants_write() {
+            self.tls.write_tls(&mut out).unwrap();
+        }
+        self.control(&out).await;
+    }
+
+    async fn say(&mut self, message: &[u8]) {
+        self.tls.writer().write_all(message).unwrap();
+        self.flush().await;
+    }
+
+    /// Lê um pacote de controle do cliente, confirma e devolve os bytes do TLS; vazio se é só confirmação.
+    async fn accept(&mut self, packet: &[u8]) -> Vec<u8> {
+        assert_eq!(packet[1..9], self.client, "packet from another session");
+        let acks = usize::from(packet[9]);
+        assert!(acks <= 8, "{} acks in a packet", acks);
+        let mut at = 10 + 4 * acks;
+        if acks > 0 {
+            assert_eq!(packet[at..at + 8], SESSION, "acks for another session");
+            at += 8;
+        }
+        match packet[0] {
+            // ACK_V1
+            40 => {
+                assert!(acks > 0 && packet.len() == at, "malformed ack");
+                Vec::new()
+            }
+            // CONTROL_V1
+            32 => {
+                assert!(packet.len() <= 1250, "control packet of {} bytes", packet.len());
+                let id: [u8; 4] = packet[at..at + 4].try_into().unwrap();
+                assert_eq!(u32::from_be_bytes(id), self.expected, "packet out of order");
+                self.expected += 1;
+                let client = self.client;
+                self.send(&[&[5 << 3][..], &SESSION, &[1], &id, &client].concat()).await;
+                packet[at + 4..].to_vec()
+            }
+            other => panic!("unexpected packet type {}", other >> 3),
+        }
+    }
+
+    /// Espera a próxima mensagem do cliente no canal de controle.
+    async fn message(&mut self) -> Option<Vec<u8>> {
+        loop {
+            let packet = self.recv().await?;
+            let bytes = self.accept(&packet).await;
+            let mut unread = &bytes[..];
+            let mut message = Vec::new();
+            while !unread.is_empty() {
+                self.tls.read_tls(&mut unread).unwrap();
+                let processed = self.tls.process_new_packets();
+                self.flush().await;
+                processed.ok()?;
+                let _ = self.tls.reader().read_to_end(&mut message);
+            }
+            if !message.is_empty() {
+                return Some(message);
+            }
+        }
+    }
+
+    /// Lê sem responder até o cliente fechar.
+    async fn stay_mute(&mut self) -> Option<()> {
+        while self.recv().await.is_some() {}
+        None
+    }
+}
+
+/// Um texto da mensagem de chaves: o tamanho, que conta o NUL do fim, e os bytes.
+fn take_text(rest: &mut &[u8]) -> String {
+    let len = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
+    let text = &rest[2..2 + len];
+    *rest = &rest[2 + len..];
+    assert!(text.is_empty() || text.last() == Some(&0), "text without the final NUL");
+    String::from_utf8(text.strip_suffix(b"\0").unwrap_or_default().to_vec()).unwrap()
+}
+
+async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
+    let options = &shared.options;
+    let mut peer =
+        Peer { tcp, buf: Vec::new(), tls: ServerConnection::new(shared.tls.clone()).unwrap(), client: [0; 8], next_id: 1, expected: 1 };
+    // Pedido de sessão nova: tipo 7, sem confirmação, número 0.
+    let reset = peer.recv().await?;
+    assert_eq!((reset.len(), reset[0], &reset[9..]), (14, 7 << 3, &[0; 5][..]), "malformed reset");
+    peer.client.copy_from_slice(&reset[1..9]);
+    if options.mute == Some(Mute::Reset) {
+        return peer.stay_mute().await;
+    }
+    let client = peer.client;
+    // A resposta, tipo 8, confirma o pedido e é a de número 0.
+    peer.send(&[&[8 << 3][..], &SESSION, &[1], &[0; 4], &client, &[0; 4]].concat()).await;
+    if options.mute == Some(Mute::Tls) {
+        return peer.stay_mute().await;
+    }
+    if let Some(answer) = options.raw_tls {
+        loop {
+            let packet = peer.recv().await?;
+            if !peer.accept(&packet).await.is_empty() {
+                peer.control(answer).await;
+            }
+        }
+    }
+
+    let keys_message = peer.message().await?;
+    assert_eq!(keys_message[..5], [0, 0, 0, 0, 2], "unknown key method");
+    let source = KeySource {
+        pre_master: keys_message[5..53].try_into().unwrap(),
+        random1: keys_message[53..85].try_into().unwrap(),
+        random2: keys_message[85..117].try_into().unwrap(),
+    };
+    let mut rest = &keys_message[117..];
+    let login = ClientLogin {
+        options: take_text(&mut rest),
+        username: take_text(&mut rest),
+        password: take_text(&mut rest),
+        peer_info: take_text(&mut rest),
+        certificate: peer.tls.peer_certificates().is_some(),
+    };
+    assert!(rest.is_empty(), "bytes after the key message");
+    let accepted = !options.password || (login.username == USERNAME && login.password == PASSWORD);
+    shared.logins.lock().unwrap().push(login);
+    if options.hang_up {
+        // Fecha só o lado que escreve: fechar com bytes por ler viraria um reset, e não um fim.
+        let _ = peer.tcp.shutdown().await;
+        return peer.stay_mute().await;
+    }
+    if options.mute == Some(Mute::Keys) {
+        return peer.stay_mute().await;
+    }
+    let ours = KeySource { pre_master: [0; 48], random1: [0x51; 32], random2: [0x52; 32] };
+    let occ = b"V4,dev-type tun\0";
+    peer.say(&[&[0, 0, 0, 0, 2][..], &ours.random1, &ours.random2, &[0, occ.len() as u8], occ].concat()).await;
+
+    while peer.message().await? != b"PUSH_REQUEST\0" {}
+    if options.mute == Some(Mute::Push) {
+        return peer.stay_mute().await;
+    }
+    if !accepted {
+        peer.say(b"AUTH_FAILED\0").await;
+        return peer.stay_mute().await;
+    }
+    for part in &options.push {
+        peer.say(&[part.as_bytes(), b"\0"].concat()).await;
+    }
+
+    let push = options.push.join(",");
+    let material = if push.contains("tls-ekm") {
+        peer.tls.export_keying_material([0; 256], b"EXPORTER-OpenVPN-datakeys", None).unwrap()
+    } else {
+        keys::from_sources(&source, &ours, &client, &SESSION)
+    };
+    let mut data = Data::new(&push, &material);
+    let mut orders = shared.orders.lock().await;
+    loop {
+        tokio::select! {
+            packet = peer.recv() => {
+                let packet = packet?;
+                if matches!(packet[0] >> 3, 6 | 9) {
+                    let _ = shared.from_client.send(data.open(packet));
+                } else {
+                    let _ = peer.accept(&packet).await;
+                }
+            }
+            Some(order) = orders.recv() => match order {
+                Order::Ip(ip) => peer.send(&data.seal(&ip)).await,
+                Order::Twice(ip) => {
+                    let packet = data.seal(&ip);
+                    peer.send(&packet).await;
+                    peer.send(&packet).await;
+                }
+                Order::Say(message) => peer.say(&[message.as_bytes(), b"\0"].concat()).await,
+                Order::Raw(packet) => peer.send(&packet).await,
+                Order::HangUp => {
+                    let _ = peer.tcp.shutdown().await;
+                    return peer.stay_mute().await;
+                }
+            }
+        }
+    }
+}
+
+/// O canal de dados do lado do gateway.
+struct Data {
+    from_client: (LessSafeKey, [u8; 8]),
+    to_client: (LessSafeKey, [u8; 8]),
+    /// Tipo 9 com o id que o gateway deu ao cliente, ou o tipo 6, sem ele.
+    header: Vec<u8>,
+    received: u32,
+    sent: u32,
+}
+
+impl Data {
+    fn new(push: &str, material: &[u8; 256]) -> Self {
+        let algorithm = if push.contains("cipher AES-128-GCM") { &AES_128_GCM } else { &AES_256_GCM };
+        let direction = |half: &[u8]| {
+            (LessSafeKey::new(UnboundKey::new(algorithm, &half[..algorithm.key_len()]).unwrap()), half[64..72].try_into().unwrap())
+        };
+        let header = if push.contains("peer-id 7") { vec![9 << 3, 0, 0, 7] } else { vec![6 << 3] };
+        Self { from_client: direction(&material[..128]), to_client: direction(&material[128..]), header, received: 0, sent: 0 }
+    }
+
+    fn nonce(id: [u8; 4], iv: &[u8; 8]) -> Nonce {
+        Nonce::try_assume_unique_for_key(&[&id[..], iv].concat()).unwrap()
+    }
+
+    /// Com o id do par, o cabeçalho também é autenticado.
+    fn aad(&self, id: [u8; 4]) -> Aad<Vec<u8>> {
+        Aad::from(if self.header.len() == 4 { [&self.header[..], &id].concat() } else { id.to_vec() })
+    }
+
+    /// Cabeçalho, número, autenticação e o conteúdo cifrado, nesta ordem.
+    fn open(&mut self, packet: Vec<u8>) -> Vec<u8> {
+        let rest = packet.strip_prefix(&self.header[..]).expect("unexpected data header");
+        let id: [u8; 4] = rest[..4].try_into().unwrap();
+        self.received += 1;
+        assert_eq!(u32::from_be_bytes(id), self.received, "packet number out of order");
+        // O ring espera a autenticação no fim.
+        let mut sealed = [&rest[20..], &rest[4..20]].concat();
+        self.from_client.0.open_in_place(Self::nonce(id, &self.from_client.1), self.aad(id), &mut sealed).expect("forged packet").to_vec()
+    }
+
+    fn seal(&mut self, content: &[u8]) -> Vec<u8> {
+        self.sent += 1;
+        let id = self.sent.to_be_bytes();
+        let mut sealed = content.to_vec();
+        let tag = self.to_client.0.seal_in_place_separate_tag(Self::nonce(id, &self.to_client.1), self.aad(id), &mut sealed).unwrap();
+        [&self.header[..], &id, tag.as_ref(), &sealed].concat()
+    }
+}

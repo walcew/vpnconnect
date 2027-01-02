@@ -1,6 +1,6 @@
 # Engine OpenVPN próprio, com o Profile criado só a partir de um Arquivo .ovpn
 
-**Status:** proposto em 2027-01-01. Passa a aceito com o PR que traz o Engine. Amplia o [ADR 0010](0010-profile-file.md), que deixava a importação dos arquivos de outros clientes para quando alguém precisasse; o resto do 0010 continua valendo.
+**Status:** aceito em 2027-01-01. Amplia o [ADR 0010](0010-profile-file.md), que deixava a importação dos arquivos de outros clientes para quando alguém precisasse; o resto do 0010 continua valendo.
 
 Quem usa uma VPN OpenVPN recebe do administrador um `.ovpn` e precisa de outro cliente para ele. Decidimos hospedar no Helper um terceiro **Engine**, o OpenVPN, e criar o Profile dele importando o **Arquivo .ovpn**.
 

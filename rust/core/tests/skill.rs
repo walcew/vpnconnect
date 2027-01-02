@@ -58,8 +58,8 @@ fn skill_prints_the_skill_of_this_system() {
     // As marcas que separam o que é de cada sistema não saem.
     assert!(!skill.contains("<!--"));
     let own = per_system(
-        ["Check Point on macOS", "a root daemon", "## Console user only", "from the Keychain", "types the password in the macOS dialog", "agent on this Mac"],
-        ["Check Point on Windows", "`%APPDATA%\\VPN Connect`", "## Present user only", "from Windows Credential Manager", "administrator permission", "no symbolic link"],
+        ["OpenVPN on macOS", "a root daemon", "## Console user only", "from the Keychain", "types the password in the macOS dialog", "agent on this Mac"],
+        ["OpenVPN on Windows", "`%APPDATA%\\VPN Connect`", "## Present user only", "from Windows Credential Manager", "administrator permission", "no symbolic link"],
     );
     for phrase in own {
         assert!(skill.contains(phrase), "{phrase} is not in the skill");

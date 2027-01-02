@@ -60,7 +60,13 @@ pub fn set(profile_id: &str, item: Item, secret: &[u8]) -> Result<(), String> {
 }
 
 pub fn get_password(profile_id: &str) -> Result<Option<String>, String> {
-    let account = Item::Password.account(profile_id);
+    get(profile_id, Item::Password)?
+        .map(|bytes| String::from_utf8(bytes).map_err(|e| format!("Password is not valid UTF-8: {}", e)))
+        .transpose()
+}
+
+pub fn get(profile_id: &str, item: Item) -> Result<Option<Vec<u8>>, String> {
+    let account = item.account(profile_id);
     let found = match test_file(&account) {
         Some(file) => match std::fs::read(&file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -68,10 +74,7 @@ pub fn get_password(profile_id: &str) -> Result<Option<String>, String> {
         },
         None => system::get(&account),
     };
-    found
-        .map_err(|e| format!("Failed to retrieve password from {}: {}", vault!(), e))?
-        .map(|bytes| String::from_utf8(bytes).map_err(|e| format!("Password is not valid UTF-8: {}", e)))
-        .transpose()
+    found.map_err(|e| format!("Failed to retrieve {} from {}: {}", item.name(), vault!(), e))
 }
 
 /// Apagar o que não existe não é erro.

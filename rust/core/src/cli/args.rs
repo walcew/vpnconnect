@@ -67,6 +67,12 @@ pub enum Cmd {
         Check Point password Profile: after the password the gateway may ask for an OTP (often a code it \
         sends by e-mail). Then stderr shows the gateway's prompt and `connect` keeps waiting: send the \
         code from another command with `vpnconnect otp <code>`; raise --timeout if the e-mail is slow.\n\n\
+        OpenVPN Profile: signs in with the client certificate of its .ovpn file, with the password, or with both. A key \
+        missing from ", the_vault!(), " fails with CREDENTIALS_MISSING: import the file again. This version connects over TCP, \
+        with TLS 1.2 or newer and AES-GCM. A gateway that needs UDP, a control channel key (tls-auth, tls-crypt), another \
+        cipher, compression or a code along with the password is not supported yet, and the error says which. A Profile \
+        with only a certificate does not come back by itself after a drop yet: with auto-reconnect on, its session ends with \
+        cause \"expired\", and you connect again.\n\n\
         If the session comes up in full tunnel (all of this machine's traffic through the VPN), a warning \
         goes to stderr; the exit code is still 0.\n\n\
         SAML (Fortinet or Check Point): opens the login URL in the default browser and prints it on stderr. \
@@ -282,7 +288,7 @@ pub enum ProfileCmd {
         Profile file: it has no user name or password. Set them with --username (or `profile edit --username`) and \
         `profile set-password`. Its trusted certificates stay out unless --trust-certs is passed, and \"skipped_certs\" \
         lists the ones left out; `profile trust` adds one later. Only a human decides whether to trust a certificate.\n\n\
-        .ovpn file: makes an OpenVPN Profile, which cannot connect yet in this version. The private key, the control \
+        .ovpn file: makes an OpenVPN Profile (`connect --help` says which gateways it reaches). The private key, the control \
         channel key and a password inside the file go to ", the_vault!(), ". Without --name, the Profile takes the \
         FRIENDLY_NAME of the file, or the file name; from stdin with neither, --name is required. --username replaces \
         the user name in the file, and then a password in it for someone else is left out; it is refused when the file \

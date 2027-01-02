@@ -1,7 +1,8 @@
 //! O que a CLI e a GUI conferem e leem antes de pedir o `connect` ao Helper.
 
 use crate::helper_client::Credentials;
-use crate::models::{AuthType, Engine, VpnProfile};
+use crate::keychain::Item;
+use crate::models::{AuthType, VpnProfile};
 
 /// Busca o usuário e a senha (em `get_password`) de um Profile com senha. Os dois são
 /// obrigatórios: sem eles o login não começa.
@@ -32,17 +33,38 @@ fn resolve_password_creds(profile: &VpnProfile, get_password: impl Fn(&str) -> R
     Ok((username.to_string(), password))
 }
 
-/// Por que um Profile OpenVPN ainda não conecta: o Helper não tem o Engine dele.
-pub const OPENVPN_NOT_YET: &str = "OpenVPN Profiles cannot connect yet: this version of VPN Connect only imports them";
-
-/// As credenciais do `connect`: o usuário e a senha, ou nenhuma no SAML. `get_password` é o
-/// `keychain::get_password` fora dos testes.
-pub fn resolve_credentials(profile: &VpnProfile, get_password: impl Fn(&str) -> Result<Option<String>, String>) -> Result<Credentials, String> {
-    match (profile.engine, &profile.auth_type) {
-        (Engine::Openvpn, _) | (_, AuthType::Certificate) => Err(OPENVPN_NOT_YET.into()),
-        (_, AuthType::Password) => resolve_password_creds(profile, get_password).map(|(username, password)| Credentials::Password { username, password }),
-        (_, AuthType::Saml) => Ok(Credentials::Saml),
+/// Recusa o Profile que o Helper ainda não conecta, antes de a pessoa buscar e digitar um código à toa.
+pub fn check_supported(profile: &VpnProfile) -> Result<(), String> {
+    if profile.openvpn.as_ref().is_some_and(|o| o.static_challenge.is_some()) {
+        return Err("This gateway asks for a code along with the password, which is not supported yet".into());
     }
+    Ok(())
+}
+
+/// As credenciais do `connect`: o usuário e a senha, as chaves do OpenVPN, ou nenhuma no SAML. Fora dos
+/// testes, `get_password` é o `keychain::get_password` e `get_key`, o `keychain::get`.
+pub fn resolve_credentials(
+    profile: &VpnProfile,
+    get_password: impl Fn(&str) -> Result<Option<String>, String>,
+    get_key: impl Fn(&str, Item) -> Result<Option<Vec<u8>>, String>,
+) -> Result<Credentials, String> {
+    check_supported(profile)?;
+    let login = match profile.auth_type {
+        AuthType::Password => Some(resolve_password_creds(profile, get_password)?),
+        AuthType::Saml | AuthType::Certificate => None,
+    };
+    if let Some(openvpn) = &profile.openvpn {
+        let key = |item: Item, needed: bool| match needed.then(|| get_key(&profile.id, item)).transpose()?.flatten() {
+            None if needed => Err(format!("No {} stored for profile '{}'. Import its .ovpn file again.", item.name(), profile.name)),
+            key => Ok(key),
+        };
+        return Ok(Credentials::OpenVpn {
+            login,
+            private_key: key(Item::PrivateKey, !openvpn.cert.is_empty())?,
+            control_key: key(Item::ControlKey, openvpn.control_key.is_some())?,
+        });
+    }
+    Ok(login.map_or(Credentials::Saml, |(username, password)| Credentials::Password { username, password }))
 }
 
 /// O DNS do sistema para o fallback, lido antes de a VPN mexer na rede; vazio com ele desligado.
@@ -67,6 +89,7 @@ pub fn check_otp_provided(profile: &VpnProfile, otp: Option<&str>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::Engine;
 
     fn password_profile(username: Option<&str>) -> VpnProfile {
         VpnProfile {
@@ -78,6 +101,10 @@ mod tests {
     }
 
     fn no_password(_: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn no_key(_: &str, _: Item) -> Result<Option<Vec<u8>>, String> {
         Ok(None)
     }
 
@@ -108,10 +135,10 @@ mod tests {
     #[test]
     fn test_checkpoint_profile_follows_its_auth_type() {
         let saml = VpnProfile { engine: Engine::Checkpoint, auth_type: AuthType::Saml, ..password_profile(None) };
-        assert!(matches!(resolve_credentials(&saml, no_password), Ok(Credentials::Saml)));
+        assert!(matches!(resolve_credentials(&saml, no_password, no_key), Ok(Credentials::Saml)));
         // Por senha, o usuário é obrigatório como no Fortinet.
         let password = VpnProfile { engine: Engine::Checkpoint, ..password_profile(None) };
-        assert!(resolve_credentials(&password, no_password).err().unwrap().contains("no username"));
+        assert!(resolve_credentials(&password, no_password, no_key).err().unwrap().contains("no username"));
     }
 
     #[test]

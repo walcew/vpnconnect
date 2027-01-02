@@ -1125,7 +1125,7 @@ fn engine(gw: &FakeCheckpoint) -> super::CheckPoint {
 
 async fn engine_login(engine: &mut super::CheckPoint) -> Result<(), String> {
     use crate::engine::{Credentials, Engine, LoginError};
-    let credentials = Credentials { password: CP_PASSWORD.into(), otp: None };
+    let credentials = Credentials { password: CP_PASSWORD.into(), ..Default::default() };
     engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::NeedsOption(e, _))| e)
 }
 
@@ -1191,7 +1191,7 @@ async fn new_login_is_refused_or_needs_an_otp_once_the_gateway_changes() {
     let (gw, mut engine) = dropped().await;
     gw.require_otp();
     let asked = std::sync::atomic::AtomicBool::new(false);
-    let credentials = Credentials { password: CP_PASSWORD.into(), otp: None };
+    let credentials = Credentials { password: CP_PASSWORD.into(), ..Default::default() };
     // Soltar o `answer` encerra a espera do OTP na hora.
     let r = engine.login(&credentials, &|w| asked.store(matches!(w, Waiting::Otp { .. }), std::sync::atomic::Ordering::SeqCst)).await;
     assert!(asked.into_inner() && matches!(r, Err(LoginError::Failed(_))));
