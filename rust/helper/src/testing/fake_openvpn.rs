@@ -147,6 +147,8 @@ pub struct OpenVpnOptions {
     pub lossy: bool,
     /// A cifra do gateway que não manda nenhuma no `PUSH_REPLY`.
     pub cipher: &'static str,
+    /// A cifra que a linha de opções do gateway diz; vazia, a linha não traz nenhuma.
+    pub line_cipher: &'static str,
     /// O HMAC dos pacotes em AES-CBC.
     pub digest: &'static str,
     /// O enquadramento de compressão do gateway, como no Profile: `lzo`, `stub`, `stub-v2` ou nenhum.
@@ -171,6 +173,7 @@ impl Default for OpenVpnOptions {
             udp: false,
             lossy: false,
             cipher: "AES-256-GCM",
+            line_cipher: "",
             digest: "SHA1",
             framing: "",
         }
@@ -1012,8 +1015,9 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
         return peer.stay_mute().await;
     }
     let ours = KeySource { pre_master: [0; 48], random1: [0x51; 32], random2: [0x52; 32] };
-    let occ = b"V4,dev-type tun\0";
-    peer.say(&[&[0, 0, 0, 0, 2][..], &ours.random1, &ours.random2, &[0, occ.len() as u8], occ].concat()).await;
+    let cipher = if options.line_cipher.is_empty() { String::new() } else { format!(",cipher {}", options.line_cipher) };
+    let line = format!("V4,dev-type tun{},keysize 128\0", cipher);
+    peer.say(&[&[0, 0, 0, 0, 2][..], &ours.random1, &ours.random2, &[0, line.len() as u8], line.as_bytes()].concat()).await;
 
     let refused_at_once = !accepted && options.refuse_at_once;
     while !refused_at_once && peer.message().await? != b"PUSH_REQUEST\0" {}
@@ -1119,6 +1123,7 @@ impl Data {
             "SHA512" => hmac::HMAC_SHA512,
             other => panic!("unknown digest {}", other),
         };
+        assert!(["", "lzo", "stub", "stub-v2"].contains(&options.framing), "unknown framing {}", options.framing);
         let header = if push.contains("peer-id 7") { vec![9 << 3, 0, 0, 7] } else { vec![6 << 3] };
         let (from_client, to_client) = (material[..128].to_vec(), material[128..].to_vec());
         Self { cipher, digest, framing: options.framing, from_client, to_client, header, received: 0, sent: 0, last_iv: Vec::new() }
@@ -1239,6 +1244,9 @@ impl Data {
     fn bad_cbc(&mut self) -> Vec<Vec<u8>> {
         let good = aes_cbc(&self.cipher, &self.to_client, b"0123 a content that is long enough");
         let sealed = self.seal_cbc(&good);
+        // O corpo intacto: só a conferência do HMAC o pega, e não o preenchimento.
+        let mut other_mac = sealed.clone();
+        other_mac[self.header.len()] ^= 1;
         vec![
             // Autênticos: cortado no meio de um bloco, sem nenhum bloco, sem o IV, e sem o último bloco, o do preenchimento.
             self.seal_cbc(&good[..good.len() - 1]),
@@ -1249,6 +1257,7 @@ impl Data {
             self.seal_cbc(&aes_cbc(&self.cipher, &self.to_client, b"abc")),
             // Com a autenticação errada, e cortados antes do fim dela.
             forged(&sealed),
+            other_mac,
             sealed[..self.header.len() + 5].to_vec(),
             self.header.clone(),
         ]

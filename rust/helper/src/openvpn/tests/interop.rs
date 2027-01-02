@@ -102,6 +102,12 @@ struct Scenario {
     server: &'static str,
     /// Muda o corpo do `connect`.
     client: fn(&mut Value),
+    /// A cifra que o servidor tem de registrar.
+    cipher: Option<&'static str>,
+    /// Textos de uma mesma linha que o log dele tem de ter.
+    logs: &'static [&'static str],
+    /// Um que não pode ter.
+    never_logs: Option<&'static str>,
 }
 
 impl Scenario {
@@ -111,7 +117,7 @@ impl Scenario {
     }
 }
 
-const PLAIN: Scenario = Scenario { name: "certificate", versions: &[&STABLE, &OLD], login: Login::Certificate, server: "", client: |_| {} };
+const PLAIN: Scenario = Scenario { name: "certificate", versions: &[&STABLE, &OLD], login: Login::Certificate, server: "", client: |_| {}, cipher: None, logs: &[], never_logs: None };
 
 /// Os cenários em que só importa conectar, trocar pacotes e desconectar. Os que conferem mais têm um teste próprio.
 const SCENARIOS: &[Scenario] = &[
@@ -119,9 +125,10 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "password", login: Login::Password, ..PLAIN },
     Scenario { name: "certificate and password", login: Login::Both, ..PLAIN },
     Scenario { name: "TLS 1.2", server: "tls-version-max 1.2", ..PLAIN },
-    Scenario { name: "AES-128-GCM", server: "ncp-ciphers AES-128-GCM", ..PLAIN },
+    Scenario { name: "AES-128-GCM", cipher: Some("AES-128-GCM"), server: "ncp-ciphers AES-128-GCM", ..PLAIN },
     Scenario {
         name: "no cipher negotiation",
+        cipher: Some("AES-128-GCM"),
         versions: ONLY_OLD,
         server: "ncp-disable\ncipher AES-128-GCM\ntopology subnet",
         client: |cmd| cmd["profile"]["openvpn"]["cipher"] = json!("AES-128-GCM"),
@@ -143,28 +150,32 @@ fn set_cipher(cmd: &mut Value, cipher: &str, digest: &str) {
 
 /// Os cenários das outras cifras: cada uma, e cada digest do CBC.
 const CIPHER_SCENARIOS: &[Scenario] = &[
-    Scenario { name: "CHACHA20-POLY1305", versions: ONLY_STABLE, server: "data-ciphers CHACHA20-POLY1305", ..PLAIN },
-    Scenario { name: "AES-192-GCM", server: "ncp-ciphers AES-192-GCM", client: |cmd| set_cipher(cmd, "AES-192-GCM", "SHA1"), ..PLAIN },
+    Scenario { name: "CHACHA20-POLY1305", cipher: Some("CHACHA20-POLY1305"), versions: ONLY_STABLE, server: "data-ciphers CHACHA20-POLY1305", ..PLAIN },
+    Scenario { name: "AES-192-GCM", cipher: Some("AES-192-GCM"), server: "ncp-ciphers AES-192-GCM", client: |cmd| set_cipher(cmd, "AES-192-GCM", "SHA1"), ..PLAIN },
     Scenario {
         name: "AES-128-CBC with SHA-1",
+        cipher: Some("AES-128-CBC"),
         server: "ncp-ciphers AES-128-CBC\ncipher AES-128-CBC",
         client: |cmd| set_cipher(cmd, "AES-128-CBC", "SHA1"),
         ..PLAIN
     },
     Scenario {
         name: "AES-192-CBC with SHA-256",
+        cipher: Some("AES-192-CBC"),
         server: "ncp-ciphers AES-192-CBC\ncipher AES-192-CBC\nauth SHA256",
         client: |cmd| set_cipher(cmd, "AES-192-CBC", "SHA256"),
         ..PLAIN
     },
     Scenario {
         name: "AES-256-CBC with SHA-384",
+        cipher: Some("AES-256-CBC"),
         server: "ncp-ciphers AES-256-CBC\ncipher AES-256-CBC\nauth SHA384",
         client: |cmd| set_cipher(cmd, "AES-256-CBC", "SHA384"),
         ..PLAIN
     },
     Scenario {
         name: "AES-256-CBC with SHA-512",
+        cipher: Some("AES-256-CBC"),
         server: "ncp-ciphers AES-256-CBC\ncipher AES-256-CBC\nauth SHA512",
         client: |cmd| set_cipher(cmd, "AES-256-CBC", "SHA512"),
         ..PLAIN
@@ -172,12 +183,14 @@ const CIPHER_SCENARIOS: &[Scenario] = &[
     // O servidor escolhe o CBC de um cliente que também oferece as AES-GCM.
     Scenario {
         name: "AES-256-CBC picked by the server",
+        cipher: Some("AES-256-CBC"),
         server: "ncp-ciphers AES-256-CBC\ncipher AES-256-CBC",
         client: |cmd| set(cmd, "cipher", json!("AES-256-CBC")),
         ..PLAIN
     },
     Scenario {
         name: "AES-256-CBC, no cipher negotiation",
+        cipher: Some("AES-256-CBC"),
         versions: ONLY_OLD,
         server: "ncp-disable\ncipher AES-256-CBC\nauth SHA256",
         client: |cmd| {
@@ -201,14 +214,16 @@ fn framing_scenarios() -> Vec<Scenario> {
     for (framing, _) in framings {
         for (cipher, client) in ciphers {
             let server = format!("{0}\npush \"{0}\"\nncp-ciphers {1}\ncipher {1}", framing, cipher);
-            scenarios.push(Scenario { name: format!("{}, pushed, {}", framing, cipher).leak(), server: server.leak(), client, ..PLAIN });
+            scenarios.push(Scenario { name: format!("{}, pushed, {}", framing, cipher).leak(), server: server.leak(), client, cipher: Some(cipher), ..PLAIN });
         }
     }
     for (framing, client) in framings {
-        scenarios.push(Scenario { name: format!("{}, in both files", framing).leak(), server: framing, client, ..PLAIN });
+        // O que está também no cliente tem de aparecer na linha de opções dele.
+        let never_logs = Some("'comp-lzo' is present in local config");
+        scenarios.push(Scenario { name: format!("{}, in both files", framing).leak(), server: framing, client, never_logs, ..PLAIN });
     }
     // Pela linha de opções o servidor sabe que o cliente tem enquadramento, e manda o formato 2.
-    scenarios.push(Scenario { name: "compress migrate", versions: ONLY_STABLE, server: "compress migrate", client: framings[0].1, ..PLAIN });
+    scenarios.push(Scenario { name: "compress migrate", versions: ONLY_STABLE, server: "compress migrate", client: framings[0].1, logs: &["PUSH_REPLY", ",compress stub-v2"], ..PLAIN });
     scenarios
 }
 
@@ -503,24 +518,20 @@ async fn every_scenario_connects_and_exchanges_packets_both_ways() {
             let log = tunnel.close().await;
             let largest = largest.load(Ordering::Relaxed);
             // Em CBC sobra espaço no fim quando mais um bloco não cabe; o MTU de cada caso está nos testes do gateway falso.
-            let cbc = scenario.name.contains("CBC");
+            let cbc = scenario.cipher.is_some_and(|c| c.ends_with("-CBC"));
             assert!(if cbc && udp { largest <= MAX_DATAGRAM && largest > MAX_DATAGRAM - 16 } else { largest == if udp { MAX_DATAGRAM } else { 0 } });
             // Por UDP, o 2.7 pede a chave embrulhada de novo mesmo sem o `force-cookie`.
             assert_eq!(log.contains("P_CONTROL_WKC_V1"), udp && scenario.name.starts_with("tls-crypt-v2"));
             assert_eq!(log.contains("tls-ekm"), version.exporter);
             let tls = if scenario.server.contains("tls-version-max 1.2") { "TLSv1.2" } else { "TLSv1.3" };
             assert!(log.lines().any(|l| l.contains(&format!("Control Channel: {}", tls))), "not {}", tls);
-            // A cifra do nome do cenário é a que o servidor usou.
-            let cipher = scenario.name.split(&[' ', ','][..]).find(|w| w.starts_with("AES-") || w.starts_with("CHACHA20-"));
-            assert!(cipher.is_none_or(|cipher| log.contains(&format!("Cipher '{}' initialized", cipher))));
-            // Com a mesma cifra na configuração dos dois lados, a linha de opções não pode ter diferença; e um
-            // enquadramento também no cliente tem de aparecer nela.
+            assert!(scenario.cipher.is_none_or(|cipher| log.contains(&format!("Cipher '{}' initialized", cipher))));
+            // Com a mesma cifra na configuração dos dois lados, a linha de opções não pode ter diferença.
             if cbc || scenario.server.contains("ncp-disable") {
                 assert!(!["cipher", "auth", "keysize"].iter().any(|o| log.contains(&format!("'{}' is used inconsistently", o))));
             }
-            assert!(!scenario.name.ends_with("in both files") || !log.contains("'comp-lzo' is present in local config"));
-            let migrated = log.lines().any(|l| l.contains("PUSH_REPLY") && l.contains(",compress stub-v2"));
-            assert!(scenario.name != "compress migrate" || migrated, "{}", log);
+            assert!(log.lines().any(|l| scenario.logs.iter().all(|t| l.contains(t))), "{}", log);
+            assert!(scenario.never_logs.is_none_or(|t| !log.contains(t)), "{}", log);
             for direction in ["READ", "WRITE"] {
                 let data: Vec<_> = log.lines().filter(|l| l.contains(direction) && l.contains(" P_DATA_")).collect();
                 assert!(!data.is_empty() && data.iter().all(|l| l.contains(" P_DATA_V2 ")), "{} {:?}", direction, data);
@@ -648,7 +659,7 @@ async fn real_compression_pushed_by_the_server_ends_the_login() {
 /// O 2.4 comprime o que é grande e se repete sem avisar o cliente, que tem só o enquadramento. O 2.7 nunca comprime.
 #[tokio::test]
 #[ignore = "runs the openvpn server in docker"]
-async fn packets_the_server_compresses_are_dropped_and_the_session_goes_on() {
+async fn packets_the_server_compresses_end_the_session() {
     for (server, client) in [
         ("comp-lzo yes", (|cmd| set(cmd, "compress", json!("lzo"))) as fn(&mut Value)),
         ("compress lz4", |cmd| set(cmd, "compress", json!("stub"))),
@@ -658,11 +669,48 @@ async fn packets_the_server_compresses_are_dropped_and_the_session_goes_on() {
             let mut tunnel = Tunnel::open(&scenario, version, udp).await;
             tunnel.echo(b"small").await;
             tunnel.iface.tx.send(icmp(8, tunnel.ip, SERVER_IP, &[7; 1000])).await.unwrap();
-            while tunnel.client.recv().await.expect("server closed the connection")["line"]
-                != "dropping packets from the gateway that are compressed or have another compression framing"
-            {}
-            tunnel.echo(b"small again").await;
-            tunnel.close().await;
+            let state = next_state(&mut tunnel.client).await;
+            assert_eq!(state["reason"], "Tunnel dropped: The gateway compresses packets, which is not supported");
         }
+    }
+}
+
+/// O servidor só fala uma cifra que o arquivo não tem: o 2.7 recusa as do cliente, e o 2.4 manda a dele ou, sem
+/// negociar, só a diz na linha de opções.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn cipher_outside_the_file_ends_the_login_with_its_name() {
+    let gcm: fn(&mut Value) = |cmd| set(cmd, "data_ciphers", json!(["AES-256-GCM", "AES-128-GCM"]));
+    let gcm_fallback: fn(&mut Value) = |cmd| set(cmd, "cipher", json!("AES-256-GCM"));
+    for (versions, server, client, reason) in [
+        (ONLY_STABLE, "data-ciphers AES-256-CBC\ncipher AES-256-CBC", gcm, "The gateway accepts none of the Profile's ciphers (AES-256-GCM, AES-128-GCM); the gateway's own is AES-256-CBC"),
+        // Sem `cipher`, o 2.7 não diz nenhuma.
+        (ONLY_STABLE, "data-ciphers AES-256-CBC", gcm, "The gateway accepts none of the Profile's ciphers (AES-256-GCM, AES-128-GCM)"),
+        (ONLY_OLD, "ncp-ciphers AES-256-CBC", gcm, "The gateway picked the cipher AES-256-CBC, which is not one of the Profile's"),
+        (ONLY_OLD, "ncp-disable", PLAIN.client, "The gateway picked the cipher BF-CBC, which is weak or not supported"),
+        (ONLY_OLD, "ncp-disable\ncipher AES-256-CBC", gcm_fallback, "The gateway picked the cipher AES-256-CBC, which is not one of the Profile's"),
+    ] {
+        let scenario = Scenario { name: "cipher outside the file", versions, server, client, ..PLAIN };
+        for (version, udp) in scenario.runs() {
+            let server = Server::start(&scenario, version, udp).await;
+            let (state, _, os) = connect_soon(server.cmd.clone()).await;
+            assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
+            assert!(os.calls().is_empty(), "{:?}", os.calls());
+        }
+    }
+}
+
+/// Um cliente sem as duas AES-GCM não sabe se o 2.4 passou à cifra da linha dele ou se não negocia: aqui, não negocia.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn cipher_the_server_did_not_take_from_the_client_is_named_when_the_tunnel_drops() {
+    let server = "ncp-disable\ncipher AES-256-CBC\nkeepalive 1 4";
+    let scenario = Scenario { name: "cipher not taken", versions: ONLY_OLD, server, client: |cmd| set_cipher(cmd, "AES-192-GCM", "SHA1"), ..PLAIN };
+    for (version, udp) in scenario.runs() {
+        let mut tunnel = Tunnel::open(&scenario, version, udp).await;
+        tunnel.iface.tx.send(icmp(8, tunnel.ip, SERVER_IP, b"lost")).await.unwrap();
+        let state = next_state(&mut tunnel.client).await;
+        let reason = state["reason"].as_str().unwrap();
+        assert!(reason.starts_with("Tunnel dropped: ") && reason.ends_with("it may use the cipher AES-256-CBC, which is not the fallback one in the .ovpn file"), "{}", reason);
     }
 }

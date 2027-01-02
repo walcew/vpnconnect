@@ -211,27 +211,76 @@ async fn compression_framing_comes_from_the_gateway_or_else_from_the_file() {
     }
 }
 
+/// Conecta com este enquadramento dos dois lados e com a Reconexão automática.
+async fn connect_framed(framing: &'static str) -> (FakeOpenVpn, Client, Arc<FakeOs>) {
+    let gw = FakeOpenVpn::start(OpenVpnOptions { framing, ..Default::default() }).await;
+    let (path, _session, os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    let mut cmd = connect_cmd(gw.profile_with("compress", if framing.is_empty() { Value::Null } else { json!(framing) }), PASSWORD, "");
+    cmd["auto_reconnect"] = json!(true);
+    let (state, _) = connect(&mut c, cmd).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+    (gw, c, os)
+}
+
+/// Conectar de novo daria no mesmo: a Sessão termina, mesmo com a Reconexão automática.
 #[tokio::test]
-async fn compressed_packets_are_dropped_with_one_log_line() {
+async fn compressed_packets_end_the_session() {
     for (framing, compressed) in [
-        // O LZO e o LZ4 do `comp-lzo`, o LZ4 do `compress`, o do formato 2 e, sem enquadramento, um pacote com ele.
+        // O LZO, o LZ4 e o formato 2, com cada enquadramento.
         ("lzo", &[0x66, 0x45, 1, 2][..]),
         ("lzo", &[0x69, 0x45, 1, 2]),
         ("stub", &[0x69, 0x45, 1, 2]),
-        ("stub", &[0xfb]),
+        ("stub", &[0x50, 1, 0x45, 1]),
         ("stub-v2", &[0x50, 1, 0x45, 1]),
+        ("stub-v2", &[0x66, 0x45, 1, 2]),
+        ("", &[0x66, 0x45, 1, 2, 3, 4, 5]),
+        ("", &[0x69, 0x45, 1, 2, 3, 4, 5]),
+        ("", &[0x50, 2, 0x45, 1]),
+    ] {
+        let (gw, mut c, os) = connect_framed(framing).await;
+        gw.send_unframed(compressed.to_vec());
+        let state = next_state(&mut c).await;
+        assert_eq!((&state["state"], &state["cause"]), (&json!("disconnected"), &json!("tunnel-dropped")), "{} {:?}: {}", framing, compressed, state);
+        assert_eq!(state["reason"], "Tunnel dropped: The gateway compresses packets, which is not supported");
+        assert!(os.applied().is_empty(), "{:?}", os.applied());
+    }
+}
+
+/// Um IPv6 pode começar com o byte do LZO, e o formato 2 pode trazer a marca dele num pacote sem compressão.
+#[tokio::test]
+async fn packets_that_only_look_compressed_do_not_end_the_session() {
+    let ipv6 = [&[0x66, 0, 0, 0, 0, 2, 59, 64][..], &[0; 34]].concat();
+    for (framing, content, reaches) in [("", ipv6.clone(), false), ("stub-v2", ipv6, false), ("stub-v2", [&[0x50, 0][..], &ip_packet(b"marked")].concat(), true)] {
+        let (gw, _c, os) = connect_framed(framing).await;
+        let mut iface = os.take_packets();
+        gw.send_unframed(content);
+        gw.send_ip(ip_packet(b"plain"));
+        if reaches {
+            assert_eq!(inbound(&mut iface).await, ip_packet(b"marked"));
+        }
+        assert_eq!(inbound(&mut iface).await, ip_packet(b"plain"));
+    }
+}
+
+#[tokio::test]
+async fn packets_with_another_framing_are_dropped_with_one_log_line() {
+    for (framing, other) in [
+        ("lzo", &[0xfb, 1, 2, 0x45][..]),
+        ("lzo", &[0x45, 1, 2, 3]),
+        ("stub", &[0xfa, 0x45, 1, 2]),
+        ("stub", &[0xfb]),
+        ("stub-v2", &[0xfa, 0x45, 1, 2]),
+        ("stub-v2", &[0xfb, 1, 2, 0x45]),
         ("stub-v2", &[0x50]),
         ("", &[0xfa, 0x45, 1, 2]),
         ("", &[0xfb, 1, 2, 0x45]),
+        ("", &[0x50, 0, 0x45, 1]),
     ] {
-        let gw = FakeOpenVpn::start(OpenVpnOptions { framing, ..Default::default() }).await;
-        let (path, _session, os) = start_with_os(FakeOs::default()).await;
-        let mut c = client(&path).await;
-        let (state, _) = connect(&mut c, connect_cmd(gw.profile_with("compress", if framing.is_empty() { Value::Null } else { json!(framing) }), PASSWORD, "")).await;
-        assert_eq!(state["state"], "connected", "{}", state);
+        let (gw, mut c, os) = connect_framed(framing).await;
         let mut iface = os.take_packets();
         for _ in 0..3 {
-            gw.send_unframed(compressed.to_vec());
+            gw.send_unframed(other.to_vec());
         }
         gw.send_ip(ip_packet(b"plain"));
         assert_eq!(inbound(&mut iface).await, ip_packet(b"plain"));
@@ -240,8 +289,8 @@ async fn compressed_packets_are_dropped_with_one_log_line() {
         while log.last().is_none_or(|line| line != "gateway message: RESTART") {
             log.extend(c.recv().await.expect("server closed the connection")["line"].as_str().map(String::from));
         }
-        let warnings = log.iter().filter(|l| *l == "dropping packets from the gateway that are compressed or have another compression framing").count();
-        assert_eq!(warnings, 1, "{} {:?}: {:?}", framing, compressed, log);
+        let warnings = log.iter().filter(|l| *l == "dropping packets from the gateway that have another compression framing").count();
+        assert_eq!(warnings, 1, "{} {:?}: {:?}", framing, other, log);
     }
 }
 
@@ -1437,6 +1486,79 @@ async fn gateway_cipher_outside_the_file_ends_the_login() {
     let options = OpenVpnOptions { push: vec![PUSH.replace(",cipher AES-256-GCM", "")], ..Default::default() };
     let state = failed_login(options, |gw| connect_cmd(gw.profile_with("cipher", json!("BF-CBC")), PASSWORD, "")).await;
     assert_eq!(state["reason"], "The cipher BF-CBC is not supported");
+}
+
+#[tokio::test]
+async fn gateway_that_accepts_none_of_the_ciphers_is_not_a_refused_login() {
+    for (line_cipher, own) in [("AES-256-CBC", "; the gateway's own is AES-256-CBC"), ("AES-256-GCM", ""), ("", "")] {
+        let push = vec!["AUTH_FAILED,Data channel cipher negotiation failed (no shared cipher)".into()];
+        let state = failed_login(OpenVpnOptions { push, line_cipher, ..Default::default() }, |gw| {
+            connect_cmd(gw.profile_with("data_ciphers", json!(["AES-128-GCM", "AES-256-GCM"])), PASSWORD, "")
+        }).await;
+        let reason = format!("The gateway accepts none of the Profile's ciphers (AES-256-GCM, AES-128-GCM){}", own);
+        assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
+    }
+}
+
+/// Sem negociação, a cifra do gateway é a da linha de opções dele.
+#[tokio::test]
+async fn cipher_of_a_gateway_that_does_not_negotiate_is_checked_before_the_tunnel() {
+    for (line_cipher, file, reason) in [
+        ("BF-CBC", json!({}), "The gateway picked the cipher BF-CBC, which is weak or not supported"),
+        ("BF-CBC", json!({"cipher": "BF-CBC"}), "The gateway picked the cipher BF-CBC, which is weak or not supported"),
+        ("AES-256-CBC", json!({"cipher": "AES-256-GCM"}), "The gateway picked the cipher AES-256-CBC, which is not one of the Profile's"),
+        // Este arquivo não leva o `IV_NCP=2`.
+        ("AES-256-CBC", json!({"data_ciphers": ["AES-192-GCM"]}), "The gateway picked no cipher and the .ovpn file has no fallback one; the gateway's own is AES-256-CBC"),
+    ] {
+        let options = OpenVpnOptions { push: vec![PUSH_NO_CIPHER.into()], line_cipher, ..Default::default() };
+        let state = failed_login(options, |gw| {
+            let mut profile = gw.profile();
+            profile["openvpn"].as_object_mut().unwrap().extend(file.as_object().unwrap().clone());
+            connect_cmd(profile, PASSWORD, "")
+        }).await;
+        assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)), "{}", file);
+    }
+}
+
+/// O gateway manda a de reserva, fora do `data-ciphers`; ou não manda nenhuma, e a linha dele diz uma das oferecidas.
+#[tokio::test]
+async fn fallback_cipher_is_accepted_when_the_gateway_picks_it() {
+    let pushed = format!("{},cipher AES-128-CBC", PUSH_NO_CIPHER);
+    for (push, line_cipher, file) in [
+        (&pushed[..], "", json!({"data_ciphers": ["AES-256-GCM"], "cipher": "AES-128-CBC"})),
+        (PUSH_NO_CIPHER, "aes-128-cbc", json!({"data_ciphers": ["AES-256-GCM", "AES-128-GCM", "AES-128-CBC"]})),
+    ] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![push.into()], cipher: "AES-128-CBC", line_cipher, ..Default::default() }).await;
+        let (path, _session, os) = start_with_os(FakeOs::default()).await;
+        let mut profile = gw.profile();
+        profile["openvpn"].as_object_mut().unwrap().extend(file.as_object().unwrap().clone());
+        let (state, _) = connect(&mut client(&path).await, connect_cmd(profile, PASSWORD, "")).await;
+        assert_eq!(state["state"], "connected", "{}", state);
+        os.take_packets().tx.send(ip_packet(b"on")).await.unwrap();
+        assert_eq!(gw.recv().await, ip_packet(b"on"));
+    }
+}
+
+/// Sem o `IV_NCP=2`, a cifra da linha do gateway pode não ser a que ele usa. Só a falta de pacotes dele aponta para ela.
+#[tokio::test]
+async fn drop_before_any_packet_names_the_cipher_the_gateway_may_use() {
+    for answers in [false, true] {
+        let options = OpenVpnOptions { push: vec![PUSH_NO_CIPHER.into()], cipher: "AES-192-GCM", line_cipher: "AES-256-CBC", ..Default::default() };
+        let gw = FakeOpenVpn::start(options).await;
+        let (path, _session, os) = start_with_os(FakeOs::default()).await;
+        let mut c = client(&path).await;
+        let mut profile = gw.profile_with("data_ciphers", json!(["AES-192-GCM"]));
+        profile["openvpn"]["cipher"] = json!("AES-192-GCM");
+        let (state, _) = connect(&mut c, connect_cmd(profile, PASSWORD, "")).await;
+        assert_eq!(state["state"], "connected", "{}", state);
+        if answers {
+            gw.send_ip(ip_packet(b"on"));
+            assert_eq!(inbound(&mut os.take_packets()).await, ip_packet(b"on"));
+        }
+        gw.hang_up();
+        let end = if answers { "" } else { ": it may use the cipher AES-256-CBC, which is not the fallback one in the .ovpn file" };
+        assert_eq!(next_state(&mut c).await["reason"], format!("Tunnel dropped: Connection closed by the gateway{}", end));
+    }
 }
 
 #[tokio::test]

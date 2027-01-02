@@ -2,6 +2,7 @@
 //! O que o login produz (cookie, chave de sessão) fica dentro do Engine.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -114,12 +115,14 @@ pub struct Tunnel {
     probe: Arc<Notify>,
     /// Pede à task que se despeça do gateway pelo túnel e termine.
     stop: Option<Arc<Notify>>,
+    /// Depois da queda: outra conexão cairia do mesmo jeito.
+    hopeless: Arc<AtomicBool>,
 }
 
 impl Tunnel {
     /// `task` conduz o túnel e devolve o motivo da queda; `probe` dispara uma sondagem imediata.
     pub fn new(task: JoinHandle<String>, probe: Arc<Notify>) -> Self {
-        Self { task, probe, stop: None }
+        Self { task, probe, stop: None, hopeless: Arc::default() }
     }
 
     /// Para o Engine cujo túnel tem despedida (o `disconnect` do Check Point): `close` notifica
@@ -127,6 +130,17 @@ impl Tunnel {
     pub fn with_stop(mut self, stop: Arc<Notify>) -> Self {
         self.stop = Some(stop);
         self
+    }
+
+    /// Para o Engine que descobre, com o túnel no ar, que ele nunca vai servir: a task liga `hopeless` antes de terminar,
+    /// e a Reconexão automática não insiste.
+    pub fn with_hopeless(mut self, hopeless: Arc<AtomicBool>) -> Self {
+        self.hopeless = hopeless;
+        self
+    }
+
+    pub fn is_hopeless(&self) -> bool {
+        self.hopeless.load(Ordering::Relaxed)
     }
 
     /// Fecha o túnel. Com `stop`, a task tem até `deadline` para se despedir do gateway; depois

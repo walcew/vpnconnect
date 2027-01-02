@@ -156,12 +156,13 @@ Os nomes que prometem compressão (`IV_LZO`, `IV_LZ4`, `IV_LZ4v2`) nunca vão.
 
 O endereço físico da placa (`IV_HWADDR`) nunca vai. `IV_VER` também não, porque diria a versão do openvpn, que não é o que roda aqui, nem `IV_PLAT`, o sistema, de que o login não precisa (**srv**).
 
-A resposta do gateway tem a mesma forma, sem o segredo inicial; o Engine só usa os dois `random`. Depois dela o cliente manda `PUSH_REQUEST` e repete a cada 5 s, até a configuração chegar. Toda mensagem de texto termina em NUL.
+A resposta do gateway tem a mesma forma, sem o segredo inicial. O Engine usa os dois `random` e, da linha de opções, só a `cipher`, para a [escolha da cifra](#configuração); um 2.7 sem `cipher` na configuração não a manda (**srv**). Depois dela o cliente manda `PUSH_REQUEST` e repete a cada 5 s, até a configuração chegar. Toda mensagem de texto termina em NUL.
 
 | Mensagem do gateway | O que acontece |
 |---|---|
 | `PUSH_REPLY,...` | a configuração, abaixo |
 | `AUTH_FAILED` ou `AUTH_FAILED,<motivo>` | login recusado: `cause: login-failed` |
+| `AUTH_FAILED,Data channel cipher negotiation failed...` | o gateway não fala nenhuma das cifras oferecidas, como faz o 2.7 (**srv**): erro com os nomes delas e com a da linha de opções dele, sem `cause` |
 | `AUTH_FAILED,CRV1:...` | pede um código depois da senha: erro claro, sem `cause` |
 | `INFO,...` ou `INFO_PRE,...` | pede outro passo, como o navegador: erro claro, sem `cause` |
 | outra | só o nome dela vai para o log |
@@ -210,7 +211,9 @@ O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids 
 - **Por onde a rota sai.** Vão pelo túnel a rota sem gateway, a com `default` ou `vpn_gateway`, e a que aponta para o par, para o `route-gateway` ou para a rede do túnel. As outras, por fora da VPN, são ignoradas.
 - **O arquivo soma.** As rotas, o DNS e os sufixos dele entram depois dos do gateway. `tun-mtu`, `ping`, `ping-restart` e `explicit-exit-notify` dele só valem se o gateway não mandar os seus. Com `route-nopull`, as rotas, o DNS e o `redirect-gateway` do gateway são ignorados.
 - **O Profile prevalece.** As Redes pela VPN substituem as rotas, e os domínios, os sufixos; isso é da camada de rede, igual nos três Engines.
-- **Cifra.** Se o gateway não mandar nenhuma, vale a de reserva: a `data-ciphers-fallback` do arquivo ou, sem ela, a `cipher`. Sem reserva, ou com uma que o Engine não fala, é erro. Uma que o gateway mande fora das oferecidas e da de reserva também é, e o motivo cita o nome dela. Um 2.4 que não recebe o `IV_NCP=2` não manda cifra: usa a da linha de opções, se a tiver na lista dele (**srv**).
+- **Cifra.** A de reserva é a `data-ciphers-fallback` do arquivo ou, sem ela, a `cipher`. A que o gateway manda tem de ser uma das oferecidas ou a de reserva; outra é erro, e o motivo cita o nome dela. Se ele não mandar nenhuma:
+  - com o `IV_NCP=2`, ele não negocia, e a cifra dele é a da linha de opções, que passa pela mesma conferência. Assim um 2.4 com `ncp-disable` em BF-CBC termina com `The gateway picked the cipher BF-CBC, which is weak or not supported` (**srv**). Se a linha não disser nenhuma, vale a de reserva;
+  - sem o `IV_NCP=2`, vale a de reserva, e não a ter, ou ter uma que o Engine não fala, é erro. A linha do gateway não decide, porque um 2.4 que tem na lista dele a cifra da linha do cliente passa a ela sem avisar (**srv**). Se as duas cifras diferem e o túnel cai sem nenhum pacote válido do gateway, o motivo cita a dele, e a Reconexão automática não insiste.
 - **O que fica de fora** vai para o log numa linha por motivo: IPv6, rota por fora da VPN, DNS que não é IPv4, domínio inválido. A linha mostra até 20 opções e quantas mais houve. De uma opção sem uso aqui só o nome aparece, porque o valor pode ser segredo, como o de `auth-token`.
 - **MTU.** O teto faz o pacote cifrado caber na rede física sem fragmentar. Por UDP, ela é a de 1492 do PPPoE: saem os 28 do IP e do UDP, e o datagrama tem até 1464 bytes. Por TCP, que se ajusta sozinho, é a de 1500: saem os 52 do IP e do TCP com as opções e os 2 do tamanho, o que dá 1446. Disso saem ainda, conforme a cifra, os bytes do [canal de dados](#canal-de-dados), e mais 1 com o enquadramento do `comp-lzo no` ou do `compress`. Isso ocupa o lugar do `mssfix`, que não tem efeito aqui. Nos dois sentidos, nenhum datagrama passou de 1464 (**srv**).
 
@@ -268,7 +271,8 @@ O Engine nunca comprime, mas um gateway com uma opção de compressão espera os
 
 Esses bytes não estão no rascunho: foram conferidos nos dois servidores (**srv**), salvo o `50 00`, que o servidor nunca precisou mandar (**inf**).
 
-O que chega comprimido, ou com outro enquadramento, é descartado, e o log avisa uma vez por túnel. Acontece com um 2.4 com `comp-lzo yes` ou `compress lz4` que não manda a opção ao cliente: ele comprime só os pacotes maiores que se repetem (**srv**). Como o pacote é autêntico, conta como sinal do gateway.
+- **Um pacote comprimido encerra a Sessão**, com `Tunnel dropped: The gateway compresses packets, which is not supported`, e a Reconexão automática não insiste, porque daria no mesmo. Acontece com um 2.4 com `comp-lzo yes` ou `compress lz4` que não manda a opção ao cliente: ele comprime só os pacotes maiores que se repetem (**srv**), e descartá-los deixaria a Sessão no ar perdendo parte do tráfego. O comprimido começa com `66` (LZO), `69` (LZ4) ou `50` e um algoritmo diferente de `00`. Sem byte na frente, `66` e `69` também podem ser um IPv6, que se reconhece pelo tamanho que ele declara.
+- **Um com outro enquadramento**, sem compressão, é descartado, e o log avisa uma vez por túnel. Como é autêntico, conta como sinal do gateway.
 
 ## Sondagem, queda e despedida
 
@@ -294,7 +298,8 @@ Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexã
 - o login por certificado, por senha e pelos dois, e a senha errada;
 - TLS 1.3 e 1.2, as chaves pelo exportador do TLS (2.7) e pela PRF (2.4);
 - as AES-GCM de 128, 192 e 256 bits, as AES-CBC dos três tamanhos, com cada digest em ao menos uma delas, o ChaCha20-Poly1305 (só no 2.7) e um 2.4 que não negocia a cifra, em GCM e em CBC;
-- `comp-lzo no`, `compress` e `compress stub-v2`, mandados pelo servidor, em GCM e em CBC, ou só escritos dos dois lados; o `compress migrate` do 2.7; a recusa de `comp-lzo yes` e `compress lz4` mandados por ele; e o descarte do que o 2.4 comprime em LZO e em LZ4;
+- `comp-lzo no`, `compress` e `compress stub-v2`, mandados pelo servidor, em GCM e em CBC, ou só escritos dos dois lados; o `compress migrate` do 2.7; a recusa de `comp-lzo yes` e `compress lz4` mandados por ele; e o fim da Sessão quando o 2.4 comprime em LZO ou em LZ4;
+- a cifra fora do arquivo: recusada pelo 2.7, mandada pelo 2.4 ou só na linha de opções de um 2.4 que não negocia;
 - o `DATA_V2` com o id do par, nos dois sentidos;
 - o `tls-auth` sem direção e com cada uma, com SHA-1, SHA-256, SHA-384 e SHA-512, o `tls-crypt` e, só no 2.7, o `tls-crypt-v2`, com o pedido da chave embrulhada por UDP; e a recusa de uma chave ou direção errada;
 - uma configuração em várias mensagens, as topologias `subnet` e `net30`, a sondagem dos dois lados, o fim da conexão por TCP e o aviso de saída por UDP.

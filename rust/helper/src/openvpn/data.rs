@@ -79,7 +79,7 @@ pub static CIPHERS: [Cipher; 7] = [
     },
 ];
 /// Quantas delas, do começo, valem para o arquivo que não lista nenhuma. É o padrão do protocolo.
-pub const DEFAULT_CIPHERS: usize = 3;
+pub const DEFAULT_CIPHER_COUNT: usize = 3;
 
 /// A cifra com este nome, se o Engine a fala.
 pub fn cipher(name: &str) -> Option<&'static Cipher> {
@@ -98,6 +98,21 @@ const PLAIN: u8 = 0xfa;
 const PLAIN_SWAPPED: u8 = 0xfb;
 /// O começo de um pacote com o `compress stub-v2`, seguido do algoritmo. Nos outros pacotes ele não põe nada.
 const V2_MARK: u8 = 0x50;
+/// No lugar do byte de "sem compressão", o pacote comprimido em LZO e em LZ4.
+const LZO: u8 = 0x66;
+const LZ4: u8 = 0x69;
+
+/// Por que o conteúdo de um pacote não se aproveita.
+pub enum Misframed {
+    Compressed,
+    /// Sem compressão, mas com um enquadramento que não é o desta Sessão.
+    OtherFraming,
+}
+
+/// Sem enquadramento, um IPv6 pode começar com o byte do LZO ou do LZ4; o tamanho que ele declara o distingue.
+fn is_ipv6(content: &[u8]) -> bool {
+    content.get(4..6).is_some_and(|len| content.len() == 40 + usize::from(u16::from_be_bytes([len[0], len[1]])))
+}
 
 /// Põe o enquadramento, sem comprimir.
 fn frame(framing: Option<Framing>, ip: &[u8]) -> Vec<u8> {
@@ -248,18 +263,25 @@ impl DataChannel {
         self.replay.accept(u32::from_be_bytes(id)).then_some(content)
     }
 
-    /// Tira o enquadramento de compressão do que `open` devolve; None se o pacote está comprimido ou tem outro.
-    pub fn unframe(&self, mut content: Vec<u8>) -> Option<Vec<u8>> {
+    /// Algum pacote autêntico do gateway já chegou: a cifra é mesmo a dele.
+    pub fn has_received(&self) -> bool {
+        self.replay.newest > 0
+    }
+
+    /// Tira o enquadramento de compressão do que `open` devolve.
+    pub fn unframe(&self, mut content: Vec<u8>) -> Result<Vec<u8>, Misframed> {
         match (self.framing, content.as_slice()) {
             (Some(Framing::Lzo), [PLAIN, ..]) => drop(content.remove(0)),
             // O último byte volta para o começo.
             (Some(Framing::Stub), [PLAIN_SWAPPED, _, ..]) => drop(content.swap_remove(0)),
             (Some(Framing::StubV2), [V2_MARK, 0, ..]) => drop(content.drain(..2)),
-            (Some(Framing::Lzo | Framing::Stub), _) | (Some(Framing::StubV2), [V2_MARK, ..]) => return None,
-            (None, [PLAIN | PLAIN_SWAPPED, ..]) => return None,
+            (_, [V2_MARK, (1..), ..]) => return Err(Misframed::Compressed),
+            (Some(Framing::Lzo | Framing::Stub), [LZO | LZ4, ..]) => return Err(Misframed::Compressed),
+            (_, [LZO | LZ4, ..]) if !is_ipv6(&content) => return Err(Misframed::Compressed),
+            (Some(Framing::Lzo | Framing::Stub), _) | (_, [PLAIN | PLAIN_SWAPPED | V2_MARK, ..]) => return Err(Misframed::OtherFraming),
             _ => {}
         }
-        Some(content)
+        Ok(content)
     }
 }
 
