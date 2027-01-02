@@ -181,6 +181,8 @@ With the `auto-reconnect` setting on (the default), a session that was up and th
 
 An OpenVPN session that another connection would not fix ends at once, without `resuming`, with `cause: tunnel-dropped`. The `reason` says that the gateway compresses packets, that its compression setting does not match the `.ovpn` file or, after two drops in a row without an answer (one with `auth` `certificate`), that it may use another cipher. Report it instead of connecting again, after the one retry described in Status for a single drop.
 
+The keys of an OpenVPN session are renewed while it is up, usually once an hour, without losing traffic. The gateway checks the login again each time, with the token it gave or the password, never with a used code. When it refuses, the session ends at once with `cause: expired`, without `resuming`, and the `reason` has "Could not renew the keys" or "it may have refused the login when the keys were renewed". If the reason ends with "connect again with a new code", get a fresh code and connect once. Otherwise the password may have changed or been blocked: report it, do not connect again by yourself.
+
 - A `disconnect` during it ends the session without a `cause`.
 - The setting applies from the next connection, not to a session already up.
 

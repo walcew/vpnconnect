@@ -1,6 +1,6 @@
 # Protocolo OpenVPN no Engine
 
-O que o Engine OpenVPN do Helper (`rust/helper/src/openvpn/`) implementa hoje: a conexão por UDP e por TCP, com os gateways do arquivo tentados um a um, o canal de controle, com a chave do `tls-auth`, do `tls-crypt` ou do `tls-crypt-v2` ou sem ela, o TLS e o login dentro dele, a configuração que o gateway manda e o canal de dados com AES-GCM, ChaCha20-Poly1305 ou AES-CBC, com o enquadramento de compressão e sem nunca comprimir. Escrito a partir do rascunho público do protocolo ([openvpn-rfc](https://openvpn.github.io/openvpn-rfc/openvpn-wire-protocol.html)) e da documentação do openvpn, que tem uma parte só do [tls-crypt-v2](https://github.com/OpenVPN/openvpn/blob/master/doc/tls-crypt-v2.txt). Nenhum código do openvpn, do openvpn3 ou de outro cliente foi copiado, traduzido ou linkado, como manda o [ADR 0011](adr/0011-openvpn-engine-and-ovpn-import.md).
+O que o Engine OpenVPN do Helper (`rust/helper/src/openvpn/`) implementa hoje: a conexão por UDP e por TCP, com os gateways do arquivo tentados um a um, o canal de controle, com a chave do `tls-auth`, do `tls-crypt` ou do `tls-crypt-v2` ou sem ela, o TLS e o login dentro dele, a configuração que o gateway manda, a renovação das chaves e o canal de dados com AES-GCM, ChaCha20-Poly1305 ou AES-CBC, com o enquadramento de compressão e sem nunca comprimir. Escrito a partir do rascunho público do protocolo ([openvpn-rfc](https://openvpn.github.io/openvpn-rfc/openvpn-wire-protocol.html)) e da documentação do openvpn, que tem uma parte só do [tls-crypt-v2](https://github.com/OpenVPN/openvpn/blob/master/doc/tls-crypt-v2.txt). Nenhum código do openvpn, do openvpn3 ou de outro cliente foi copiado, traduzido ou linkado, como manda o [ADR 0011](adr/0011-openvpn-engine-and-ovpn-import.md).
 
 Marcas: **rfc** = do rascunho; **doc** = da documentação do openvpn; **srv** = visto no servidor openvpn da comunidade, nas versões 2.7.10 e 2.4.12; **inf** = entendimento ou escolha nossa, ainda sem prova contra um servidor. O que o gateway falso dos testes (`rust/helper/src/testing/fake_openvpn.rs`) aceita não é prova: ele saiu da mesma leitura. A prova é o teste de [interoperabilidade](#conferido-com-o-openvpn-da-comunidade).
 
@@ -39,11 +39,11 @@ Só por IPv4: a rota até o gateway por fora do túnel não leva IPv6. De um nom
 
 ## Canal de controle
 
-O primeiro byte de todo pacote tem o tipo nos 5 bits altos e o id da chave nos 3 baixos (**rfc**). O Engine só usa a chave 0.
+O primeiro byte de todo pacote tem o tipo nos 5 bits altos e o id da chave nos 3 baixos (**rfc**). A primeira chave é a 0, e cada [renovação](#renovação-das-chaves) passa à seguinte, de 1 a 7 e de volta ao 1.
 
 | Tipo | Nome | Uso |
 |---|---|---|
-| 3 | `CONTROL_SOFT_RESET_V1` | pede chaves novas; derruba a Sessão com um motivo claro |
+| 3 | `CONTROL_SOFT_RESET_V1` | começa uma [renovação das chaves](#renovação-das-chaves), dos dois lados |
 | 4 | `CONTROL_V1` | leva um pedaço do TLS |
 | 5 | `ACK_V1` | só confirma |
 | 6 | `DATA_V1` | dados |
@@ -224,19 +224,21 @@ O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids 
 | `peer-id <n>` | o id do par; com ele os dados saem em `DATA_V2` |
 | `cipher <nome>` | a cifra, que tem de ser uma das oferecidas ou a de reserva |
 | `key-derivation`, `protocol-flags` | de onde saem as chaves e, com `cc-exit`, por onde vai o aviso de saída |
+| `reneg-sec <s>` | o prazo da [renovação das chaves](#renovação-das-chaves); 0 a deixa só com o gateway |
+| `auth-token <token>`, `auth-token-user <usuário em base64>` | o [login das renovações](#login-da-renovação), no lugar da senha; nunca vão para o log |
 | `explicit-exit-notify [n]` | quantos avisos de saída vão pelo canal de dados; 0 não avisa |
 | `comp-lzo no`, `compress`, `compress stub`, `compress stub-v2` | o [enquadramento](#enquadramento-de-compressão), no lugar do que está no arquivo |
 | `comp-lzo` e `compress` com outro valor | compressão de verdade: o login termina com `The gateway requires compression (<opção>), which is not supported` |
 
 - **Topologia.** O segundo valor do `ifconfig` é a máscara na topologia `subnet` e o endereço do par em `net30` e ponto a ponto. O Engine decide pelo valor: máscara é o que começa com 255 (**inf**). Sem `topology` na configuração dele, o 2.7 usa `subnet` e o 2.4, `net30`, com uma `route` só para o endereço do servidor (**srv**). A rede do túnel, ou só o par, entra nas rotas.
 - **Por onde a rota sai.** Vão pelo túnel a rota sem gateway, a com `default` ou `vpn_gateway`, e a que aponta para o par, para o `route-gateway` ou para a rede do túnel. As outras, por fora da VPN, são ignoradas.
-- **O arquivo soma.** As rotas, o DNS e os sufixos dele entram depois dos do gateway. `tun-mtu`, `ping`, `ping-restart` e `explicit-exit-notify` dele só valem se o gateway não mandar os seus. Com `route-nopull`, as rotas, o DNS e o `redirect-gateway` do gateway são ignorados.
+- **O arquivo soma.** As rotas, o DNS e os sufixos dele entram depois dos do gateway. `tun-mtu`, `ping`, `ping-restart`, `reneg-sec` e `explicit-exit-notify` dele só valem se o gateway não mandar os seus. Com `route-nopull`, as rotas, o DNS e o `redirect-gateway` do gateway são ignorados.
 - **O Profile prevalece.** As Redes pela VPN substituem as rotas, e os domínios, os sufixos; isso é da camada de rede, igual nos três Engines.
 - **Cifra.** A de reserva é a `data-ciphers-fallback` do arquivo ou, sem ela, a `cipher`. A que o gateway manda tem de ser uma das oferecidas ou a de reserva; outra é erro, e o motivo cita o nome dela. Se ele não mandar nenhuma:
   - com o `IV_NCP=2`, ele não negocia, e a cifra dele é a da linha de opções, que passa pela mesma conferência. Assim um 2.4 com `ncp-disable` em BF-CBC termina com `The gateway picked the cipher BF-CBC, which is weak or not supported` (**srv**). Se a linha não disser nenhuma, vale a de reserva ou, sem ela, a da linha do cliente;
   - sem o `IV_NCP=2`, vale a da linha do cliente, que é a de reserva ou, sem uma no arquivo, a primeira oferecida: o 2.4 já usa essa cifra ou passa a ela sem avisar (**srv**). A exceção é a da linha do gateway ter sido oferecida e a do cliente não ser a AES-256-GCM nem a AES-128-GCM, as duas da lista padrão do 2.4 (**doc**): ele fica com a dele, e o Engine também (**srv**). Um 2.4 com outra lista pode desmentir essa escolha (**inf**). Uma de reserva que o Engine não fala é erro.
 - **Cifra errada.** No último caso o Engine só sabe que acertou quando chega um pacote válido. Se ele já mandou algum e o túnel cai sem isso, o motivo diz qual outra cifra pode ser: `it may use the cipher AES-256-CBC instead of AES-192-GCM`. Uma queda assim também pode ser só da rede, e a Reconexão automática tenta de novo; a segunda seguida encerra a Sessão com esse motivo. Só com certificado, em que ela ainda não volta sozinha, a primeira já encerra.
-- **O que fica de fora** vai para o log numa linha por motivo: IPv6, rota por fora da VPN, DNS que não é IPv4, domínio inválido. A linha mostra até 20 opções e quantas mais houve. De uma opção sem uso aqui só o nome aparece, porque o valor pode ser segredo, como o de `auth-token`.
+- **O que fica de fora** vai para o log numa linha por motivo: IPv6, rota por fora da VPN, DNS que não é IPv4, domínio inválido. A linha mostra até 20 opções e quantas mais houve. De uma opção sem uso aqui só o nome aparece, porque o valor pode ser segredo.
 - **MTU.** O teto faz o pacote cifrado caber na rede física sem fragmentar. Por UDP, ela é a de 1492 do PPPoE: saem os 28 do IP e do UDP, e o datagrama tem até 1464 bytes. Por TCP, que se ajusta sozinho, é a de 1500: saem os 52 do IP e do TCP com as opções e os 2 do tamanho, o que dá 1446. Disso saem ainda, conforme a cifra, os bytes do [canal de dados](#canal-de-dados), e mais 1 com o enquadramento do `comp-lzo no` ou do `compress`. Isso ocupa o lugar do `mssfix`, que não tem efeito aqui. Nos dois sentidos, nenhum datagrama passou de 1464 (**srv**).
 
 | Cifra | Por UDP | Por TCP |
@@ -276,9 +278,9 @@ A autenticação cobre também o número e, no `DATA_V2`, o primeiro byte e o id
 
 Em todas:
 
-- **Repetição.** O Engine guarda o maior número recebido e quais dos 64 até ele já vieram. Repetido ou mais velho que isso é descartado, e também o que não passa na autenticação.
+- **Repetição.** Para cada chave, o Engine guarda o maior número recebido e quais dos 64 até ele já vieram. Repetido ou mais velho que isso é descartado, e também o que não passa na autenticação.
 - Só IPv4 chega à interface.
-- Um número nunca se repete: depois de 2³² − 1 pacotes a Sessão cai com um motivo claro, porque ainda não há renovação de chaves.
+- Um número nunca se repete com a mesma chave. Depois de 2²⁹ pacotes o Engine pede chaves novas, bem antes dos 2³² − 1 que cabem no campo (**inf**). Se elas não vierem até lá, a Sessão cai com `Tunnel dropped: The keys ran out of packet numbers before the gateway renewed them`.
 
 ### Enquadramento de compressão
 
@@ -298,17 +300,51 @@ Um pacote que não serve encerra a Sessão, e a Reconexão automática não insi
 - **Comprimido:** `Tunnel dropped: The gateway compresses packets, which is not supported`. Acontece com um 2.4 com `comp-lzo yes` ou `compress lz4` que não manda a opção ao cliente: ele comprime só os pacotes maiores que se repetem (**srv**), e descartá-los deixaria a Sessão no ar perdendo parte do tráfego. O comprimido começa com `66` (LZO), `69` (LZ4) ou `50` e um algoritmo diferente de `00`. Sem byte na frente, `66` e `69` também podem ser um IPv6, que se reconhece pelo tamanho que ele declara.
 - **Com outro enquadramento**, sem compressão: `Tunnel dropped: The gateway's compression setting does not match the .ovpn file`. Acontece com um servidor com `comp-lzo` que não manda a opção, e um arquivo sem ela. Ele descarta os pacotes do cliente (**srv**, no 2.4), e a sondagem dele já mostra o enquadramento (**srv**).
 
+## Renovação das chaves
+
+Corre junto do túnel, na mesma sessão. Os pacotes e a sondagem não esperam por ela.
+
+1. Quem pede manda `CONTROL_SOFT_RESET_V1` com o próximo id de chave, e o outro lado responde com o dele (**rfc**, **srv**). Os ids de sessão continuam, e os números do canal de controle recomeçam do 0 para a chave nova. O contador da [chave do canal de controle](#chave-do-canal-de-controle) não recomeça: ele é da conexão (**srv**).
+2. Um TLS novo, com as mesmas conferências, e a mensagem de chaves nos dois sentidos. Não há `PUSH_REQUEST`: a cifra, o digest, o enquadramento, o id do par e de onde saem as chaves seguem os da primeira (**srv**).
+3. A linha de opções e o `IV_CIPHERS` só citam a cifra em uso, e o `IV_NCP` só vai se ela é a AES-256-GCM ou a AES-128-GCM e as duas foram oferecidas, para o gateway não escolher outra (**inf**).
+
+**Quando.** O Engine pede no prazo do `reneg-sec`, o do gateway ou, sem ele, o do arquivo; sem nenhum, 3600 s (**doc**). `0` deixa o pedido só com o gateway. Ele espera 1 s a mais, para não pedir junto de um gateway com o mesmo prazo (**inf**). Se os dois pedem ao mesmo tempo, o id é o mesmo, e cada pedido vale de resposta ao outro (**inf**).
+
+**O pedido cedo demais.** O 2.7 ignora, sem dizer nada, um pedido do cliente enquanto ele mesmo ainda não passou à chave em uso (**srv**). Por UDP o reenvio resolve; por TCP, a tentativa seguinte.
+
+**Qual chave manda.**
+
+- Os dois servidores seguem mandando com a anterior por um tempo depois de ter a nova: o menor entre o `hand-window`, de 60 s, e a metade do `reneg-sec` (**srv**).
+- O Engine manda com a anterior até receber o primeiro pacote com a nova, porque o gateway pode ainda estar decidindo o login. Se não chega nenhum pacote dele em 60 s, passa à nova (**inf**). Ele também passa quando outra renovação começa, porque o gateway só guarda duas chaves.
+- Para receber valem as duas, cada uma com o contador e a janela de repetição dela.
+- A anterior é apagada 3600 s depois do pedido, o `tran-window` do openvpn (**doc**), ou quando a renovação seguinte termina.
+
+**Sem resposta.** Cada tentativa tem 60 s. Passado o prazo, sai outra, enquanto a chave em uso vale: 3600 s desde a primeira. Depois, a Sessão cai com `Tunnel dropped: Could not renew the keys: The gateway did not answer in time`. Se a senha já tinha ido, não há outra tentativa, que a repetiria: a queda é na hora, e o motivo acrescenta `it may have refused the login` (**inf**). É uma queda comum, e a Reconexão automática age.
+
+### Login da renovação
+
+O gateway confere o login de novo em cada uma (**srv**). O Engine manda:
+
+- **o token**, se o gateway mandou um `auth-token`, com o usuário do `auth-token-user` ou, sem ele, o de sempre. O 2.7 com `auth-gen-token` manda outro depois de cada renovação, num `PUSH_REPLY` avulso, e o 2.4 usa o mesmo até o fim (**srv**);
+- **a senha da Sessão**, sem token. Se o login levou um código, vai só a senha: o código já foi usado, e um repetido poderia bloquear a conta (**inf**).
+
+Token e senha ficam só na memória do Helper, e nunca vão a log nem a evento.
+
+**Recusa.** O 2.7 responde com `AUTH_FAILED`, e a Sessão termina com `cause: expired` e `Could not renew the keys: <motivo>; connect again`, com ` with a new code` no fim se o login levou um código (**srv**). O mesmo vale para um CRV1, um passo por fora da senha ou uma falha do TLS novo (**inf**). A Reconexão automática não age, para não repetir em silêncio uma senha recusada.
+
+**O 2.4 não diz que recusou**: termina a troca, segue com a chave anterior e, na renovação seguinte, encerra o cliente; por UDP, só se cala (**srv**). Se, 90 s depois da renovação, o gateway ainda manda com a chave anterior e então o túnel cai, o Engine conta a queda como recusa da senha ou do token: `cause: expired` e `it may have refused the login when the keys were renewed; connect again` no fim do motivo (**inf**).
+
 ## Sondagem, queda e despedida
 
 A sondagem é um pacote de dados com este conteúdo no lugar do IP (**rfc**): `2a 18 7b f3 64 1e b4 cb 07 ed 2d 0a 98 1f c7 48`. Não tem resposta: cada lado manda a sua.
 
 - O Engine manda uma depois de `ping` segundos sem nada enviar, e uma logo que a rede muda ou o sistema acorda.
 - Sem nenhum pacote válido do gateway por `ping-restart` segundos, o túnel cai com `Tunnel dropped: No response from the gateway`. Uma escrita travada tem o mesmo prazo. Se nem o gateway nem o arquivo o disserem, são 120 s; `0` o desliga (**doc**).
-- Conexão fechada pelo gateway e pedido de chaves novas também derrubam o túnel, com o motivo. As mensagens `RESTART`, `HALT` e `EXIT` só vão para o log.
+- Conexão fechada pelo gateway também derruba o túnel, com o motivo. As mensagens `RESTART`, `HALT` e `EXIT` só vão para o log.
 
 Por TCP não há despedida: o servidor encerra o cliente assim que a conexão fecha (**srv**). Por UDP, o Engine avisa da saída no `disconnect` e quando desiste de um gateway que [comprime ou enquadra de outro jeito](#enquadramento-de-compressão), mesmo sem `explicit-exit-notify` no arquivo, e só o valor `0` o dispensa (**inf**):
 
-- **Pelo canal de controle**, se o gateway mandou `protocol-flags` com `cc-exit`: a mensagem `EXIT`, reenviada até ele confirmar (**rfc**). O 2.7 encerra o cliente 5 s depois dela (**srv**).
+- **Pelo canal de controle**, se o gateway mandou `protocol-flags` com `cc-exit`: a mensagem `EXIT`, reenviada até ele confirmar (**rfc**). O 2.7 encerra o cliente 5 s depois dela, mas só a lê com a chave mais nova: no meio de uma renovação, o aviso espera por ela (**srv**).
 - **Pelo canal de dados**, nos outros: um pacote com `28 7f 34 6b d4 ef 7a 81 2d 56 b8 d3 af c5 45 9c` e o tipo `06` no lugar do IP, como no 2.4, que encerra o cliente na hora (**srv**). Não há confirmação: saem tantos quantos o `explicit-exit-notify` disser, até 5, um atrás do outro.
 
 O aviso tem 1 s; no `disconnect`, dentro do prazo que a sessão dá ao encerramento. Gateway mudo não segura o `disconnect`. O `cancel` no meio do login não avisa.
@@ -328,10 +364,11 @@ Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexã
 - o arquivo sem reserva diante do 2.4: a cifra do cliente, com ou sem negociação, e a do servidor; o arquivo com uma de reserva diante de um 2.4 que usa outra da lista; e o fim da Sessão com a cifra errada, na segunda queda ou, só com certificado, na primeira;
 - o `DATA_V2` com o id do par, nos dois sentidos;
 - o `tls-auth` sem direção e com cada uma, com SHA-1, SHA-256, SHA-384 e SHA-512, o `tls-crypt` e, só no 2.7, o `tls-crypt-v2`, com o pedido da chave embrulhada por UDP; e a recusa de uma chave ou direção errada;
+- quatro renovações seguidas, com um ICMP echo a cada 5 ms e nenhum perdido: pedidas pelo servidor, só pelo Engine e pelos dois, em AES-GCM e em AES-CBC, com `tls-auth` e com `tls-crypt-v2` (só no 2.7), por certificado, por senha, com `auth-gen-token` e com ele junto do `static-challenge`; e o fim da Sessão quando a senha muda no servidor ou o código não pode se repetir;
 - uma configuração em várias mensagens, as topologias `subnet` e `net30`, a sondagem dos dois lados, o fim da conexão por TCP e o aviso de saída por UDP.
 
-Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para perda, repetição e troca de ordem de pacotes, mais de um CRV1 no mesmo login, o CRV1 sem `R`, sem `E` ou malformado, o código sem resposta e o descarte de pacote de controle falso ou repetido, que o servidor nunca manda.
+Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para perda, repetição e troca de ordem de pacotes, mais de um CRV1 no mesmo login, o CRV1 sem `R`, sem `E` ou malformado, o código sem resposta, a renovação sem resposta, o fim dos números, o descarte da chave anterior no fim da transição e o descarte de pacote de controle falso ou repetido, que o servidor nunca manda.
 
 ## O que ainda não está aqui
 
-Renovação de chaves, reabertura com `auth-token` ou certificado, login pelo navegador e IPv6.
+Reabertura com `auth-token` ou certificado, login pelo navegador e IPv6.
