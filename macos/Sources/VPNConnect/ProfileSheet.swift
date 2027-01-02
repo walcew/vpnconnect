@@ -221,13 +221,16 @@ struct ProfileSheet: View {
             fixed(file.gateway)
             fixed(file.authority)
             fixed(file.signIn)
-        } else {
-            LabeledContent(form.host.label) {
+        }
+        if let host = form.host, let port = form.port {
+            LabeledContent(host.label) {
                 HStack(spacing: 8) {
-                    text(form.host, $typed.draft.host, .host).labelsHidden()
-                    text(form.port, $typed.draft.port, .port).labelsHidden().frame(width: 68)
+                    text(host, $typed.draft.host, .host).labelsHidden()
+                    text(port, $typed.draft.port, .port).labelsHidden().frame(width: 68)
                 }
             }
+        }
+        if !form.signIns.isEmpty {
             Picker(form.signInLabel, selection: $typed.draft.authType) {
                 ForEach(form.signIns, id: \.authType) { Text($0.label).tag($0.authType) }
             }
@@ -258,24 +261,26 @@ struct ProfileSheet: View {
         // Para o VoiceOver dizer se está aberto.
         .accessibilityRepresentation { Toggle(form.advanced, isOn: $typed.advanced) }
         if typed.advanced {
-            if editor.fromFile == nil {
-                text(form.loginOption, $typed.draft.loginOption, .loginOption)
-                help(form.loginOption.help)
+            if let loginOption = form.loginOption {
+                text(loginOption, $typed.draft.loginOption, .loginOption)
+                help(loginOption.help)
             }
             text(form.dnsDomains, $typed.draft.dnsDomains, .dnsDomains, lines: 5)
             help(form.dnsDomains.help)
             text(form.networks, $typed.draft.networks, .networks, lines: 5)
             help(form.networks.help)
-            if editor.fromFile == nil {
-                certificates(form)
-                Toggle(form.autoTrust.label, isOn: $typed.draft.autoTrust)
-                help(form.autoTrust.help)
+            if let certificate = form.certificate {
+                certificates(form, certificate)
+            }
+            if let autoTrust = form.autoTrust {
+                Toggle(autoTrust.label, isOn: $typed.draft.autoTrust)
+                help(autoTrust.help)
             }
         }
         help(editor.fromFile?.unused)
     }
 
-    private func certificates(_ form: ProfileForm) -> some View {
+    private func certificates(_ form: ProfileForm, _ certificate: FormField) -> some View {
         let listed = draftCertificates(draft: typed.draft, saved: editor.certificates)
         return LabeledContent(form.certificatesLabel) {
             VStack(alignment: .leading, spacing: 6) {
@@ -302,12 +307,12 @@ struct ProfileSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         // Quatro linhas, como a impressão digital é mostrada: o digest inteiro fica à vista.
-                        text(form.certificate, $typed.draft.certificate, .certificate, lines: 4)
+                        text(certificate, $typed.draft.certificate, .certificate, lines: 4)
                             .labelsHidden()
                             .font(.callout.monospaced())
                             .onSubmit(addTyped)
                         Button(form.addCertificate, action: addTyped)
-                            .accessibilityLabel("\(form.addCertificate) \(form.certificate.label)")
+                            .accessibilityLabel("\(form.addCertificate) \(certificate.label)")
                     }
                     if let error = typed.certificateError {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
