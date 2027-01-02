@@ -154,11 +154,14 @@ pub enum State {
     WaitingPush {
         profile_id: String,
     },
-    /// O gateway pediu um OTP no meio do login (Check Point por senha); um cliente o manda com o
+    /// O gateway pediu um OTP no meio do login (Check Point por senha, OpenVPN); um cliente o manda com o
     /// comando `otp`. `prompt` é o texto do gateway.
     WaitingOtp {
         profile_id: String,
         prompt: String,
+        /// O gateway pede que o código não apareça enquanto se digita; só sai quando true.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        hidden: bool,
     },
     Connected {
         profile_id: String,
@@ -550,11 +553,11 @@ impl Session {
                     self.log("waiting for push approval");
                     State::WaitingPush { profile_id: profile.id.clone() }
                 }
-                Waiting::Otp { prompt, answer } => {
+                Waiting::Otp { prompt, hidden, answer } => {
                     self.log("waiting for the OTP the gateway asked for");
                     let mut inner = self.inner.lock().unwrap();
                     inner.otp = Some(answer);
-                    Self::set_state(&mut inner, &self.events, State::WaitingOtp { profile_id: profile.id.clone(), prompt });
+                    Self::set_state(&mut inner, &self.events, State::WaitingOtp { profile_id: profile.id.clone(), prompt, hidden });
                     return;
                 }
             };
@@ -564,7 +567,7 @@ impl Session {
             r = engine.login(credentials, &waiting) => match r {
                 Ok(()) => {}
                 Err(LoginError::Refused(e)) => return End::Refused(e),
-                Err(LoginError::Failed(e) | LoginError::NeedsOtp(e)) => return End::Failed(e),
+                Err(LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e)) => return End::Failed(e),
                 Err(LoginError::NeedsOption(e, options)) => return End::NeedsOption(e, options),
             },
             _ = cancel.notified() => return End::Stopped,
@@ -855,6 +858,7 @@ impl Session {
         let what = asked.lock().unwrap().take().or(match r {
             Err(LoginError::NeedsOtp(_)) => Some("an OTP code"),
             Err(LoginError::NeedsOption(..)) => Some("a login option"),
+            Err(LoginError::Unsupported(_)) => Some("a step that is not supported"),
             _ => None,
         });
         if let Some(what) = what {
@@ -868,7 +872,7 @@ impl Session {
                 // Nunca outra tentativa: repetir a senha recusada pode bloquear a conta.
                 Err(Retry::GiveUp(End::Lost("The gateway refused the saved password; connect again".into(), Cause::Expired)))
             }
-            Err(LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::NeedsOption(e, _)) => Err(Retry::Later(e)),
+            Err(LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e) | LoginError::NeedsOption(e, _)) => Err(Retry::Later(e)),
         }
     }
 

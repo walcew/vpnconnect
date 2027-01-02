@@ -21,13 +21,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use data_encoding::BASE64;
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{ClientConfig, ClientConnection};
 use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 
-use crate::engine::{self, clean, Credentials, LoginError, Tuning, Tunnel, TunnelError, Waiting};
+use crate::engine::{self, ask_otp, clean, Credentials, LoginError, Tuning, Tunnel, TunnelError, Waiting, OTP_TIMEOUT};
 use crate::net::{Packets, TunnelConfig};
 use crate::profile::{self, Auth, Profile, Proto, Remote};
 use crate::validation::is_valid_hostname;
@@ -46,6 +47,8 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 /// O gateway só responde ao pedido de configuração depois de aceitar o login, e o cliente o repete.
 const PUSH_REQUEST_INTERVAL: Duration = Duration::from_secs(5);
+/// Quantos códigos seguidos o gateway pode pedir num login.
+const MAX_CHALLENGES: usize = 5;
 /// Teto da configuração somada de todas as partes, para um gateway não crescer a memória sem limite.
 const MAX_PUSH: usize = 256 * 1024;
 /// O maior pacote cifrado que cabe inteiro na rede física. Por UDP, conta-se com os 1492 do PPPoE, onde ele sairia em
@@ -80,10 +83,55 @@ pub struct OpenVpn {
     control_key: Option<ControlKey>,
     step_timeout: Duration,
     login_timeout: Duration,
+    otp_timeout: Duration,
     established: Mutex<Option<Established>>,
     /// O túnel anterior caiu sem resposta de um gateway que pode estar com outra cifra (`other_cipher`).
     doubted: Arc<AtomicBool>,
     log: LogFn,
+}
+
+/// O que a mensagem de chaves leva para o gateway conferir; vazio no login só por certificado.
+#[derive(Default)]
+struct Login {
+    username: String,
+    password: String,
+    /// A senha leva um código de uso único, que não pode ir a mais nenhum gateway.
+    with_code: bool,
+}
+
+/// O pedido de um código no meio do login (CRV1).
+struct Challenge {
+    prompt: String,
+    hidden: bool,
+    /// Como o gateway reconhece a resposta, na conexão seguinte.
+    state_id: String,
+    username: String,
+}
+
+impl Challenge {
+    /// Lê o que vem depois de `CRV1:`. O erro é do login, e sem o texto, que traz o `state_id`.
+    fn parse(text: &str) -> Result<Self, LoginError> {
+        let fields: Vec<_> = text.splitn(4, ':').collect();
+        let &[flags, state_id, username, prompt] = &fields[..] else { return Err(Self::malformed()) };
+        let username = BASE64.decode(username.as_bytes()).ok().and_then(|u| String::from_utf8(u).ok()).ok_or_else(Self::malformed)?;
+        if state_id.is_empty() || [state_id, &username].iter().any(|t| t.contains(char::is_control)) {
+            return Err(Self::malformed());
+        }
+        let has = |flag| flags.split(',').any(|f| f == flag);
+        if !has("R") {
+            // Sem resposta a dar, é só o aviso de por que o login não foi aceito.
+            return Err(refused(prompt));
+        }
+        Ok(Self { prompt: prompt.into(), hidden: !has("E"), state_id: state_id.into(), username })
+    }
+
+    fn malformed() -> LoginError {
+        LoginError::NeedsOtp("The gateway asked for a code in a way that could not be understood".into())
+    }
+
+    fn answer(self, code: &str) -> Login {
+        Login { username: self.username, password: format!("CRV1::{}::{}", self.state_id, code), with_code: true }
+    }
 }
 
 /// Por que a conexão com um gateway não deu certo.
@@ -92,6 +140,8 @@ enum Failure {
     Network(String),
     /// O login acaba aqui, sem mais nenhum gateway.
     Login(LoginError),
+    /// A senha foi aceita, e o gateway pede um código, a mandar a ele numa conexão nova.
+    Challenge(Challenge),
 }
 
 impl From<LoginError> for Failure {
@@ -110,7 +160,8 @@ impl Failure {
         match self {
             Self::Network(reason) => reason,
             Self::Login(LoginError::Refused(reason) | LoginError::Failed(reason)) => reason,
-            Self::Login(LoginError::NeedsOtp(reason) | LoginError::NeedsOption(reason, _)) => reason,
+            Self::Login(LoginError::NeedsOtp(reason) | LoginError::Unsupported(reason) | LoginError::NeedsOption(reason, _)) => reason,
+            Self::Challenge(_) => "The gateway asked for a code".into(),
         }
     }
 }
@@ -141,9 +192,6 @@ impl OpenVpn {
             Auth::Certificate if file.cert.is_empty() => return Err("The Profile has no certificate to log in with".into()),
             Auth::Saml => return Err("The OpenVPN Engine has no browser login".into()),
             _ => {}
-        }
-        if file.static_challenge.is_some() {
-            return Err("This gateway asks for a code along with the password, which is not supported yet".into());
         }
         if file.remotes.is_empty() {
             return Err("The Profile has no gateway".into());
@@ -180,6 +228,7 @@ impl OpenVpn {
             digest,
             step_timeout: tuning.login_timeout.unwrap_or(STEP_TIMEOUT),
             login_timeout: tuning.login_timeout.unwrap_or(LOGIN_TIMEOUT),
+            otp_timeout: tuning.login_timeout.unwrap_or(OTP_TIMEOUT),
             established: Mutex::new(None),
             doubted: Arc::default(),
             log,
@@ -224,8 +273,7 @@ impl OpenVpn {
     }
 
     /// A mensagem de chaves do cliente, que leva também o usuário, a senha e as informações dele.
-    fn key_message(&self, source: &KeySource, password: &str, proto: Proto) -> Result<Vec<u8>, LoginError> {
-        let (username, password) = if self.auth == Auth::Password { (self.username.as_str(), password) } else { ("", "") };
+    fn key_message(&self, source: &KeySource, login: &Login, proto: Proto) -> Result<Vec<u8>, LoginError> {
         // O gateway compara a linha com a dele e só registra as diferenças.
         let cipher = self.line_cipher();
         let options = format!(
@@ -241,7 +289,7 @@ impl OpenVpn {
             cipher.key_bits
         );
         let mut message = [&[0, 0, 0, 0, 2][..], &source.pre_master, &source.random1, &source.random2].concat();
-        for text in [&options, username, password, &self.peer_info()] {
+        for text in [&options, &login.username, &login.password, &self.peer_info()] {
             // Cada texto vai com o tamanho e um NUL no fim, que entra na conta; o vazio é só o tamanho zero.
             let text = if text.is_empty() { Vec::new() } else { [text.as_bytes(), b"\0"].concat() };
             let len = u16::try_from(text.len()).map_err(|_| LoginError::Failed("User name or password too long".into()))?;
@@ -251,22 +299,52 @@ impl OpenVpn {
         Ok(message)
     }
 
+    /// O primeiro login, com o código do `static-challenge` se o arquivo o pede.
+    fn first_login(&self, credentials: &Credentials) -> Result<Login, LoginError> {
+        if self.auth != Auth::Password {
+            return Ok(Login::default());
+        }
+        let username = self.username.clone();
+        if self.file.static_challenge.is_none() {
+            return Ok(Login { username, password: credentials.password.clone(), with_code: false });
+        }
+        let code = credentials.otp.as_deref().map(str::trim).filter(|code| !code.is_empty());
+        let code = code.ok_or_else(|| LoginError::NeedsOtp("This gateway asks for a code along with the password, and none was given".into()))?;
+        let password = format!("SCRV1:{}:{}", BASE64.encode(credentials.password.as_bytes()), BASE64.encode(code.as_bytes()));
+        Ok(Login { username, password, with_code: true })
+    }
+
     /// Tenta cada endereço do gateway, cada um com o seu prazo.
-    async fn try_gateway(&self, remote: &Remote, password: &str) -> Result<Established, Failure> {
+    async fn try_gateway(&self, remote: &Remote, login: &Login, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<Established, Failure> {
         let resolved = async { link::resolve(remote).await.map_err(Failure::Network) };
         let addresses = within(Instant::now() + self.step_timeout, resolved).await?;
         let (last, others) = addresses.split_last().expect("resolve returns at least one address");
         for address in others {
-            match self.establish(remote, *address, password).await {
+            match self.log_in(remote, *address, login, waiting).await {
                 Err(Failure::Network(reason)) => (self.log)(format!("address {}: {}", address, reason)),
                 done => return done,
             }
         }
-        self.establish(remote, *last, password).await
+        self.log_in(remote, *last, login, waiting).await
+    }
+
+    /// Conecta a um endereço e responde aos códigos que ele pedir, cada um numa conexão nova com ele mesmo.
+    async fn log_in(&self, remote: &Remote, address: SocketAddr, login: &Login, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<Established, Failure> {
+        let mut attempt = self.establish(remote, address, login).await;
+        for _ in 0..MAX_CHALLENGES {
+            let Err(Failure::Challenge(challenge)) = attempt else { return attempt };
+            let code = ask_otp(&challenge.prompt, challenge.hidden, self.otp_timeout, waiting).await?;
+            attempt = self.establish(remote, address, &challenge.answer(&code)).await.map_err(|failure| match failure {
+                // Nenhum outro gateway conhece este pedido.
+                Failure::Network(reason) => Failure::end(format!("{}: the code could not be sent", reason)),
+                failure => failure,
+            });
+        }
+        attempt
     }
 
     /// Uma conexão inteira: da abertura da sessão à configuração.
-    async fn establish(&self, remote: &Remote, address: SocketAddr, password: &str) -> Result<Established, Failure> {
+    async fn establish(&self, remote: &Remote, address: SocketAddr, login: &Login) -> Result<Established, Failure> {
         let deadline = Instant::now() + self.step_timeout;
         let mut channel = within(deadline, Channel::open(remote, address, self.tls.clone(), self.control_key.clone())).await?;
         let started = within(deadline, channel.start()).await;
@@ -283,7 +361,7 @@ impl OpenVpn {
             failure => failure,
         })?;
         let negotiated = async {
-            self.negotiate(channel, password).await.map_err(|failure| match failure {
+            self.negotiate(channel, login).await.map_err(|failure| match failure {
                 // A senha já saiu: a conexão que cai aqui pode ser a recusa dela, e outro gateway a contaria de novo.
                 Failure::Network(reason) if self.auth == Auth::Password => {
                     Failure::end(format!("{}: the gateway may have refused the login", reason))
@@ -291,13 +369,17 @@ impl OpenVpn {
                 failure => failure,
             })
         };
-        within(Instant::now() + self.login_timeout, negotiated).await
+        within(Instant::now() + self.login_timeout, negotiated).await.map_err(|failure| match failure {
+            // O gateway que se cala pode ter gastado o código.
+            Failure::Network(reason) if login.with_code => Failure::end(format!("{}: connect again with a new code", reason)),
+            failure => failure,
+        })
     }
 
     /// Troca as chaves, com as credenciais, e espera a configuração.
-    async fn negotiate(&self, mut channel: Channel, password: &str) -> Result<Established, Failure> {
+    async fn negotiate(&self, mut channel: Channel, login: &Login) -> Result<Established, Failure> {
         let ours = KeySource { pre_master: random()?, random1: random()?, random2: random()? };
-        channel.say(&self.key_message(&ours, password, channel.link.proto())?).await.map_err(Failure::Network)?;
+        channel.say(&self.key_message(&ours, login, channel.link.proto())?).await.map_err(Failure::Network)?;
         let message = loop {
             match channel.messages.pop_front() {
                 Some(message) => break message,
@@ -416,25 +498,33 @@ fn shuffle(remotes: &mut [Remote]) -> Result<(), LoginError> {
 /// A linha do log de uma mensagem do gateway: só o tipo, porque o resto pode levar segredo.
 fn message_line(message: &[u8]) -> String {
     let text = String::from_utf8_lossy(message);
-    format!("gateway message: {}", clean(text.split(',').next().unwrap_or_default()))
+    format!("gateway message: {}", clean(text.split([',', ':']).next().unwrap_or_default()))
 }
 
 /// Erro se a mensagem diz que o login não foi aceito ou precisa de mais um passo.
-fn check_refusal(message: &[u8]) -> Result<(), LoginError> {
+fn check_refusal(message: &[u8]) -> Result<(), Failure> {
     let text = String::from_utf8_lossy(message);
     let text = text.trim_end_matches('\0');
     if let Some(reason) = text.strip_prefix("AUTH_FAILED") {
-        let reason = clean(reason.trim_start_matches(','));
-        if reason.starts_with("CRV1:") {
-            return Err(LoginError::Failed("The gateway asked for a code after the password, which is not supported yet".into()));
-        }
-        let detail = if reason.is_empty() { String::new() } else { format!(": {}", reason) };
-        return Err(LoginError::Refused(format!("The gateway refused the login{}", detail)));
+        let reason = reason.trim_start_matches(',');
+        return Err(match reason.strip_prefix("CRV1:") {
+            Some(challenge) => Failure::Challenge(Challenge::parse(challenge)?),
+            None => refused(reason).into(),
+        });
     }
-    if text.starts_with("INFO_PRE,") || text.starts_with("INFO,") {
-        return Err(LoginError::Failed("The gateway asked for another login step, which is not supported yet".into()));
+    // O pedido de um passo por fora da senha: a página do navegador (`WEB_AUTH`, `OPEN_URL`) ou um código por outra via
+    // (`CR_TEXT`). O `AUTH_PENDING` vem antes dele. O texto pode trazer o endereço, que não sai daqui.
+    if ["AUTH_PENDING", "INFO_PRE,", "INFO,", "CR_TEXT"].iter().any(|kind| text.starts_with(kind)) {
+        let reason = "The gateway requires another login step, such as signing in through the browser, which is not supported";
+        return Err(LoginError::Unsupported(reason.into()).into());
     }
     Ok(())
+}
+
+fn refused(reason: &str) -> LoginError {
+    let reason = clean(reason);
+    let detail = if reason.is_empty() { String::new() } else { format!(": {}", reason) };
+    LoginError::Refused(format!("The gateway refused the login{}", detail))
 }
 
 /// A cifra da linha de opções do gateway, o texto que vem depois da fonte de chaves e do tamanho dele.
@@ -658,7 +748,8 @@ async fn run(
 }
 
 impl engine::Engine for OpenVpn {
-    async fn login(&mut self, credentials: &Credentials, _: &(dyn Fn(Waiting) + Sync)) -> Result<(), LoginError> {
+    async fn login(&mut self, credentials: &Credentials, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<(), LoginError> {
+        let login = self.first_login(credentials)?;
         let mut remotes = self.file.remotes.clone();
         if self.file.remote_random {
             shuffle(&mut remotes)?;
@@ -666,12 +757,13 @@ impl engine::Engine for OpenVpn {
         let mut failures = Vec::new();
         for remote in &remotes {
             (self.log)(format!("trying the gateway {}", remote));
-            match self.try_gateway(remote, &credentials.password).await {
+            match self.try_gateway(remote, &login, waiting).await {
                 Ok(established) => {
                     *self.established.lock().unwrap() = Some(established);
                     return Ok(());
                 }
                 Err(Failure::Login(error)) => return Err(error),
+                Err(Failure::Challenge(_)) => return Err(LoginError::NeedsOtp("The gateway kept asking for another code".into())),
                 Err(Failure::Network(reason)) => {
                     (self.log)(format!("gateway {}: {}", remote, reason));
                     failures.push((remote, reason));

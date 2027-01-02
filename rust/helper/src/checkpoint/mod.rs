@@ -19,7 +19,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, Notify};
 
 use crate::browser_login;
-use crate::engine::{self, clean, Credentials, LoginError, LoginOption, Tuning, Tunnel, TunnelError, Waiting};
+use crate::engine::{self, ask_otp, clean, Credentials, LoginError, LoginOption, Tuning, Tunnel, TunnelError, Waiting, OTP_TIMEOUT};
 use crate::http;
 use crate::net::{Packets, Route, TunnelConfig};
 use crate::profile::{Auth, Profile};
@@ -31,8 +31,6 @@ use sexp::Sexp;
 const LOGIN_PORT: u16 = 7779;
 /// Espera pelo login no navegador; o mesmo prazo do snx-rs.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
-/// Espera pelo OTP que o gateway pede no login por senha: o código por e-mail pode demorar a chegar.
-const OTP_TIMEOUT: Duration = Duration::from_secs(300);
 /// Desafios seguidos aceitos num login por senha antes de desistir de um gateway que não para de pedir.
 const MAX_CHALLENGES: usize = 3;
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -266,18 +264,6 @@ impl CheckPoint {
             .map_err(LoginError::Failed)
     }
 
-    /// Pede ao usuário o OTP do desafio (o código por e-mail) e espera que um cliente o mande.
-    async fn otp(&self, prompt: &str, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<String, LoginError> {
-        let prompt = Some(clean(prompt)).filter(|p| !p.is_empty()).unwrap_or_else(|| "Enter the one-time code the gateway sent you".into());
-        let (answer, otp) = tokio::sync::oneshot::channel();
-        waiting(Waiting::Otp { prompt, answer });
-        let timeout = self.otp_timeout;
-        tokio::time::timeout(timeout, otp)
-            .await
-            .map_err(|_| LoginError::Failed(format!("No OTP was entered within {} s", timeout.as_secs_f32())))?
-            .map_err(|_| LoginError::Failed("The OTP wait ended without an answer".into()))
-    }
-
     fn client_hello(&self, key: &str) -> Sexp {
         Sexp::obj(
             "client_hello",
@@ -393,7 +379,7 @@ impl engine::Engine for CheckPoint {
                     _ => return Err(Failed("The gateway asked for a login step other than the identity provider".into())),
                 },
                 Auth::Password | Auth::Certificate if challenge > MAX_CHALLENGES => return Err(Failed("The gateway kept asking for more login steps".into())),
-                Auth::Password | Auth::Certificate => self.otp(prompt.as_deref().unwrap_or_default(), waiting).await?,
+                Auth::Password | Auth::Certificate => ask_otp(prompt.as_deref().unwrap_or_default(), false, self.otp_timeout, waiting).await?,
             };
             let answer = Sexp::obj(
                 "",
