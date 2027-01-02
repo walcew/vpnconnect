@@ -1122,8 +1122,10 @@ async fn keys_the_engine_renews_enter_without_losing_a_packet_even_if_both_sides
         // A cada 20 pacotes, sem esperar o fim dos números.
         let (_c, mut iface, _os) = up_with(connect_cmd(gw.profile(), PASSWORD, ""), Tuning { max_packets: Some(20), ..Default::default() }).await;
         for n in 0..200u8 {
-            if n % 50 == 49 {
-                // Aqui o pedido do gateway pode cruzar com o do Engine.
+            let used = gw.data_keys();
+            let key = used.last().copied().unwrap_or_default();
+            if key % 2 == 1 && used.iter().rev().take_while(|k| **k == key).count() == 20 {
+                // Na hora em que o Engine também pede: os dois pedidos podem se cruzar.
                 gw.renew_keys();
             }
             exchange(&gw, &mut iface, &[n]).await;
@@ -1134,6 +1136,33 @@ async fn keys_the_engine_renews_enter_without_losing_a_packet_even_if_both_sides
             let count = used.iter().filter(|k| **k == key).count();
             assert!(count > 0 && count < 60, "{} packets with the key {}: {:?}", count, key, used);
         }
+    }
+}
+
+/// Na renovação pela conta de pacotes, a chave anterior já passou dela. Ela segue mandando enquanto o gateway não usa a
+/// nova, que ele pode ainda não aceitar. No fim da folga, outra renovação começa, e com ela a nova passa a mandar.
+#[tokio::test]
+async fn old_key_goes_on_past_the_packet_count_while_the_gateway_has_not_taken_the_new_one() {
+    for udp in [false, true] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions { udp, ..Default::default() }).await;
+        let (mut c, iface, _os) = up_with(connect_cmd(gw.profile(), PASSWORD, ""), Tuning { max_packets: Some(20), ..Default::default() }).await;
+        for n in 0..100u8 {
+            if n == 20 {
+                // Este aviso vai com a chave nova: quando ele aparece no log, o cliente já a tem.
+                while gw.logins().len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                gw.say("NOTE");
+                while c.recv().await.unwrap()["line"] != "gateway message: NOTE" {}
+            }
+            if n == 80 {
+                // O pedido da outra renovação sai por um prazo, e o tempo aqui anda mais devagar que os pacotes.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            iface.tx.send(ip_packet(&[n])).await.unwrap();
+            assert_eq!(gw.recv().await, ip_packet(&[n]));
+        }
+        assert_eq!(gw.data_keys(), [[0; 80].as_slice(), &[1; 20]].concat());
     }
 }
 
@@ -1262,15 +1291,18 @@ async fn one_time_code_is_not_repeated_when_the_keys_are_renewed() {
 #[tokio::test]
 async fn login_refused_at_the_renewal_ends_the_session_with_the_reason_and_is_not_repeated() {
     let again = "; connect again";
-    for (answer, otp, reason) in [
-        ("AUTH_FAILED", None, format!("The gateway refused the login{}", again)),
-        ("AUTH_FAILED,SESSION: token expired", None, format!("The gateway refused the login: SESSION: token expired{}", again)),
-        ("AUTH_FAILED", Some("482913"), format!("The gateway refused the login{} with a new code", again)),
-        (CRV1, None, format!("The gateway asked for a code{}", again)),
-        ("AUTH_PENDING", None, format!("The gateway requires another login step, such as signing in through the browser, which is not supported{}", again)),
+    let token = format!("{},auth-token t0ken", PUSH);
+    for (push, answer, otp, reason) in [
+        (PUSH, "AUTH_FAILED", None, format!("The gateway refused the login{}", again)),
+        (&token, "AUTH_FAILED,SESSION: token expired", None, format!("The gateway refused the login: SESSION: token expired{}", again)),
+        // Com o token recusado, o login seguinte pede outro código.
+        (&token, "AUTH_FAILED,SESSION: token expired", Some("482913"), format!("The gateway refused the login: SESSION: token expired{} with a new code", again)),
+        (PUSH, "AUTH_FAILED", Some("482913"), format!("The gateway refused the login{} with a new code", again)),
+        (PUSH, CRV1, None, format!("The gateway asked for a code{}", again)),
+        (PUSH, "AUTH_PENDING", None, format!("The gateway requires another login step, such as signing in through the browser, which is not supported{}", again)),
     ] {
         for udp in [false, true] {
-            let gw = FakeOpenVpn::start(OpenVpnOptions { udp, answers: vec![Answer::Accept, Answer::Say(answer)], ..Default::default() }).await;
+            let gw = FakeOpenVpn::start(OpenVpnOptions { udp, push: vec![push.into()], answers: vec![Answer::Accept, Answer::Say(answer)], ..Default::default() }).await;
             let mut cmd = if otp.is_some() { static_cmd(&gw, otp) } else { connect_cmd(gw.profile(), PASSWORD, "") };
             cmd["auto_reconnect"] = json!(true);
             let (mut c, _iface, os) = up_with(cmd, Tuning::default()).await;
@@ -1284,16 +1316,44 @@ async fn login_refused_at_the_renewal_ends_the_session_with_the_reason_and_is_no
     }
 }
 
+/// O certificado de cada TLS novo é conferido como o do primeiro. Nada foi recusado pelo gateway, e a senha só sai depois
+/// dessa conferência: a Reconexão automática pode agir.
+#[tokio::test]
+async fn bad_certificate_at_the_renewal_drops_the_tunnel_before_the_password_goes_out() {
+    for udp in [false, true] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions { udp, renews_with_other_authority: true, ..Default::default() }).await;
+        let (mut c, _iface, _os) = up_with(connect_cmd(gw.profile(), PASSWORD, ""), Tuning::default()).await;
+        gw.renew_keys();
+        let state = next_state(&mut c).await;
+        let reason = "Tunnel dropped: Could not renew the keys: The gateway's certificate was not issued by the certificate authority in the .ovpn file";
+        assert_eq!((&state["cause"], &state["reason"]), (&json!("tunnel-dropped"), &json!(reason)));
+        assert_eq!(gw.logins().len(), 1);
+
+        let gw = FakeOpenVpn::start(OpenVpnOptions { udp, renews_with_other_authority: true, ..Default::default() }).await;
+        let mut cmd = connect_cmd(gw.profile(), PASSWORD, "");
+        cmd["auto_reconnect"] = json!(true);
+        let (mut c, _iface, _os) = up_with(cmd, Tuning::default()).await;
+        gw.renew_keys();
+        let state = next_state(&mut c).await;
+        assert_eq!((&state["state"], &state["resuming"]), (&json!("connecting"), &json!(true)), "{}", state);
+    }
+}
+
 /// O openvpn 2.4 não diz que recusou: segue com a chave anterior e um dia fecha a conexão.
 #[tokio::test]
 async fn gateway_that_never_uses_the_new_key_may_have_refused_the_login() {
-    for (password, cause, reason) in [
-        (PASSWORD, "expired", "Tunnel dropped: Connection closed by the gateway: it may have refused the login when the keys were renewed; connect again"),
+    for (password, otp, cause, reason) in [
+        (PASSWORD, None, "expired", "Tunnel dropped: Connection closed by the gateway: it may have refused the login when the keys were renewed; connect again"),
+        (PASSWORD, Some("482913"), "expired", "Tunnel dropped: Connection closed by the gateway: it may have refused the login when the keys were renewed; connect again with a new code"),
         // Só com o certificado não há senha que ele recuse.
-        ("", "tunnel-dropped", "Tunnel dropped: Connection closed by the gateway"),
+        ("", None, "tunnel-dropped", "Tunnel dropped: Connection closed by the gateway"),
     ] {
         let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
-        let mut cmd = if password.is_empty() { connect_cmd(certificate_profile(&gw), "", &gw.client_key) } else { connect_cmd(gw.profile(), password, "") };
+        let mut cmd = match otp {
+            Some(_) => static_cmd(&gw, otp),
+            None if password.is_empty() => connect_cmd(certificate_profile(&gw), "", &gw.client_key),
+            None => connect_cmd(gw.profile(), password, ""),
+        };
         cmd["auto_reconnect"] = json!(!password.is_empty());
         let (mut c, mut iface, _os) = up_with(cmd, short_login()).await;
         gw.renew_keys();

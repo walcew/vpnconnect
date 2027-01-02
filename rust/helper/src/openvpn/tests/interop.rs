@@ -44,7 +44,7 @@ while size := sys.stdin.buffer.read(2):
 /// O código que o servidor espera nos cenários que o pedem.
 const CODE: &str = "482913";
 /// Decide os logins pela interface de gerência do servidor, que existe nas duas versões. À senha, responde com o `FIRST`; o
-/// código certo, com o usuário do pedido, entra, e qualquer outra coisa é recusada.
+/// código certo, com o usuário do pedido, entra, e qualquer outra coisa é recusada. Numa renovação, leva 2 s para decidir.
 const MANAGER: &str = r#"
 import socket, time
 while True:
@@ -55,13 +55,14 @@ while True:
         time.sleep(0.05)
 for line in server.makefile(encoding="utf-8"):
     kind, _, rest = line.strip().partition(",")
-    if kind == ">CLIENT:CONNECT":
-        login, env = rest.replace(",", " "), {}
+    if kind in (">CLIENT:CONNECT", ">CLIENT:REAUTH"):
+        login, env, wait = rest.replace(",", " "), {}, 2 if kind == ">CLIENT:REAUTH" else 0
     elif rest == "END" and login:
         answer = {
             ("ana.souza", "T0ken do t\u00fanel!"): "FIRST",
             ("ana.code", "CRV1::St4te::482913"): "client-auth-nt LOGIN",
         }.get((env["username"], env["password"]), 'client-deny LOGIN "wrong"')
+        time.sleep(wait)
         server.sendall((answer.replace("LOGIN", login) + "\n").encode())
         login = None
     elif kind == ">CLIENT:ENV":
@@ -878,9 +879,9 @@ async fn cipher_the_server_did_not_take_from_the_client_is_named_when_the_tunnel
     }
 }
 
-/// Manda um ICMP echo a cada 5 ms até o servidor começar a chave de id `last`, e confere que cada um voltou, uma vez só.
+/// Manda um ICMP echo a cada 5 ms até o servidor ler um com a chave de id `last`, e confere que cada um voltou, uma vez só.
 async fn flood_until(tunnel: &mut Tunnel, last: u8) {
-    let reset = format!("P_CONTROL_SOFT_RESET_V1 kid={} ", last);
+    let id = format!(" P_DATA_V2 kid={} ", last);
     let (mut ticker, mut look) = (tokio::time::interval(Duration::from_millis(5)), tokio::time::interval(Duration::from_millis(250)));
     let (mut sent, mut back, mut done) = (0u32, HashSet::new(), false);
     while !done || back.len() < sent as usize {
@@ -890,7 +891,7 @@ async fn flood_until(tunnel: &mut Tunnel, last: u8) {
                 sent += 1;
             }
             reply = inbound(&mut tunnel.iface) => assert!(back.insert(reply[28..].to_vec()), "a packet came twice"),
-            _ = look.tick(), if !done => done = tunnel.server.log.lock().unwrap().contains(&reset),
+            _ = look.tick(), if !done => done = tunnel.server.log.lock().unwrap().lines().any(|l| l.contains("READ") && l.contains(&id)),
         }
     }
 }
@@ -932,13 +933,29 @@ async fn keys_are_renewed_several_times_without_losing_a_packet() {
                 flood_until(&mut tunnel, 4).await;
                 let log = tunnel.close().await;
                 assert!(log.lines().any(|l| scenario.logs.iter().all(|t| l.contains(t))), "{}", log);
-                for (direction, key) in ["READ", "WRITE"].into_iter().flat_map(|d| (0..4).map(move |key| (d, key))) {
+                for (direction, key) in ["READ", "WRITE"].into_iter().flat_map(|d| (0..=4).map(move |key| (d, key))) {
                     let id = format!(" P_DATA_V2 kid={} ", key);
                     assert!(log.lines().any(|l| l.contains(direction) && l.contains(&id)), "no {} with the key {}", direction, key);
                 }
             });
         }
         runs.join_all().await;
+    }
+}
+
+/// O Engine renova pela conta de pacotes, e o servidor leva 2 s para decidir cada login: até lá, descarta a chave nova. O
+/// 2.4 só a aceita quando a renovação seguinte começa.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the openvpn server in docker"]
+async fn keys_renewed_by_the_packet_count_wait_for_a_slow_login_decision() {
+    let client: fn(&mut Value) = |cmd| cmd["profile"]["auth"] = json!("password");
+    let server = format!("{}\nreneg-sec 0\nhand-window 3", MANAGED).leak();
+    let scenario = Scenario { name: "keys renewed by the packet count, slow login", server, first: "client-auth-nt LOGIN", client, ..PLAIN };
+    for (version, udp) in scenario.runs() {
+        let server = Server::start(&scenario, version, udp).await;
+        let (client, iface, os) = up_with(server.cmd.clone(), Tuning { max_packets: Some(600), ..Default::default() }).await;
+        let ip = tunnel(&os.calls()).0.parse().unwrap();
+        flood_until(&mut Tunnel { server, client, os, iface, ip }, 2).await;
     }
 }
 
@@ -970,7 +987,7 @@ async fn password_refused_at_the_renewal_ends_the_session_with_the_reason() {
                 assert_eq!(reason, format!("Could not renew the keys: The gateway refused the login{}", end));
             } else {
                 let drop = if udp { "No response from the gateway" } else { "Connection closed by the gateway" };
-                assert_eq!(reason, format!("Tunnel dropped: {}: it may have refused the login when the keys were renewed; connect again", drop));
+                assert_eq!(reason, format!("Tunnel dropped: {}: it may have refused the login when the keys were renewed{}", drop, end));
             }
         }
     }

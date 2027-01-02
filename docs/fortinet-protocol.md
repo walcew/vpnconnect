@@ -144,7 +144,7 @@ Este é o único lugar do contrato da Reconexão automática: o [protocolo Check
 | OpenVPN: login em silêncio pede um passo por fora da senha | `expired` | `The gateway asked for a step that is not supported to log in again; connect again` |
 | Login em silêncio recusado | `expired` | `The gateway refused the saved password; connect again` |
 | OpenVPN: login recusado ao [renovar as chaves](openvpn-protocol.md#login-da-renovação) | `expired` | `Could not renew the keys: <motivo>; connect again`, com ` with a new code` se o login levou um código |
-| OpenVPN: queda depois de uma renovação que o gateway nunca usou | `expired` | `Tunnel dropped: <motivo da queda>: it may have refused the login when the keys were renewed; connect again` |
+| OpenVPN: queda depois de uma renovação que o gateway nunca usou | `expired` | `Tunnel dropped: <motivo da queda>: it may have refused the login when the keys were renewed; connect again`, com ` with a new code` se o login levou um código |
 | Túnel caiu de novo depois de 3 logins em silêncio na janela | `tunnel-dropped` | `The tunnel kept dropping after 3 automatic logins; connect again` |
 | Janela de 5 minutos sem o túnel voltar | `tunnel-dropped` | `Could not reconnect: <último erro>` |
 | OpenVPN: o gateway comprime | `tunnel-dropped` | `Tunnel dropped: The gateway compresses packets, which is not supported` |

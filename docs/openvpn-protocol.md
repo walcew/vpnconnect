@@ -316,6 +316,8 @@ Corre junto do túnel, na mesma sessão. Os pacotes e a sondagem não esperam po
 
 - Os dois servidores seguem mandando com a anterior por um tempo depois de ter a nova: o menor entre o `hand-window`, de 60 s, e a metade do `reneg-sec` (**srv**).
 - O Engine manda com a anterior até receber o primeiro pacote com a nova, porque o gateway pode ainda estar decidindo o login. Se não chega nenhum pacote dele em 60 s, passa à nova (**inf**). Ele também passa quando outra renovação começa, porque o gateway só guarda duas chaves.
+- O 2.4 que deixa a decisão do login para depois só usa e aceita a chave nova quando a renovação seguinte começa (**srv**). Até lá, os dois lados seguem com a anterior.
+- Se a renovação foi pela conta de pacotes, a anterior já passou dela e pode ir até 2³¹, a metade dos números. Ali o Engine começa outra renovação (**inf**).
 - Para receber valem as duas, cada uma com o contador e a janela de repetição dela.
 - A anterior é apagada 3600 s depois do pedido, o `tran-window` do openvpn (**doc**), ou quando a renovação seguinte termina.
 
@@ -330,9 +332,11 @@ O gateway confere o login de novo em cada uma (**srv**). O Engine manda:
 
 Token e senha ficam só na memória do Helper, e nunca vão a log nem a evento.
 
-**Recusa.** O 2.7 responde com `AUTH_FAILED`, e a Sessão termina com `cause: expired` e `Could not renew the keys: <motivo>; connect again`, com ` with a new code` no fim se o login levou um código (**srv**). O mesmo vale para um CRV1, um passo por fora da senha ou uma falha do TLS novo (**inf**). A Reconexão automática não age, para não repetir em silêncio uma senha recusada.
+**Recusa.** O 2.7 responde com `AUTH_FAILED`, e a Sessão termina com `cause: expired` e `Could not renew the keys: <motivo>; connect again`, com ` with a new code` no fim se o login da Sessão levou um código, ainda que o recusado seja o token (**srv**). O mesmo vale para um CRV1 ou um passo por fora da senha (**inf**). A Reconexão automática não age, para não repetir em silêncio uma senha recusada.
 
-**O 2.4 não diz que recusou**: termina a troca, segue com a chave anterior e, na renovação seguinte, encerra o cliente; por UDP, só se cala (**srv**). Se, 90 s depois da renovação, o gateway ainda manda com a chave anterior e então o túnel cai, o Engine conta a queda como recusa da senha ou do token: `cause: expired` e `it may have refused the login when the keys were renewed; connect again` no fim do motivo (**inf**).
+**Falha do TLS novo**, como um certificado do gateway que não confere: nada foi recusado, e a senha nem saiu. É uma queda comum, `Tunnel dropped: Could not renew the keys: <motivo>`, e a Reconexão automática age (**inf**).
+
+**O 2.4 não diz que recusou**: termina a troca, segue com a chave anterior e, na renovação seguinte, encerra o cliente; por UDP, só se cala (**srv**). Se, 90 s depois da renovação, o gateway ainda manda com a chave anterior e então o túnel cai, o Engine conta a queda como recusa da senha ou do token: `cause: expired` e `it may have refused the login when the keys were renewed; connect again` no fim do motivo, também com ` with a new code` se o login levou um código (**inf**).
 
 ## Sondagem, queda e despedida
 
@@ -364,7 +368,7 @@ Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexã
 - o arquivo sem reserva diante do 2.4: a cifra do cliente, com ou sem negociação, e a do servidor; o arquivo com uma de reserva diante de um 2.4 que usa outra da lista; e o fim da Sessão com a cifra errada, na segunda queda ou, só com certificado, na primeira;
 - o `DATA_V2` com o id do par, nos dois sentidos;
 - o `tls-auth` sem direção e com cada uma, com SHA-1, SHA-256, SHA-384 e SHA-512, o `tls-crypt` e, só no 2.7, o `tls-crypt-v2`, com o pedido da chave embrulhada por UDP; e a recusa de uma chave ou direção errada;
-- quatro renovações seguidas, com um ICMP echo a cada 5 ms e nenhum perdido: pedidas pelo servidor, só pelo Engine e pelos dois, em AES-GCM e em AES-CBC, com `tls-auth` e com `tls-crypt-v2` (só no 2.7), por certificado, por senha, com `auth-gen-token` e com ele junto do `static-challenge`; e o fim da Sessão quando a senha muda no servidor ou o código não pode se repetir;
+- quatro renovações seguidas, com um ICMP echo a cada 5 ms e nenhum perdido: pedidas pelo servidor, só pelo Engine e pelos dois, em AES-GCM e em AES-CBC, com `tls-auth` e com `tls-crypt-v2` (só no 2.7), por certificado, por senha, com `auth-gen-token` e com ele junto do `static-challenge`; as pedidas pelo Engine pela conta de pacotes, com o servidor levando 2 s para decidir cada login; e o fim da Sessão quando a senha muda no servidor ou o código não pode se repetir;
 - uma configuração em várias mensagens, as topologias `subnet` e `net30`, a sondagem dos dois lados, o fim da conexão por TCP e o aviso de saída por UDP.
 
 Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para perda, repetição e troca de ordem de pacotes, mais de um CRV1 no mesmo login, o CRV1 sem `R`, sem `E` ou malformado, o código sem resposta, a renovação sem resposta, o fim dos números, o descarte da chave anterior no fim da transição e o descarte de pacote de controle falso ou repetido, que o servidor nunca manda.

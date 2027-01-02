@@ -104,7 +104,8 @@ pub struct Tuning {
     /// Porta do listener do login pelo IdP do Check Point (7779 na produção).
     pub login_port: Option<u16>,
     /// Espera pelo usuário no login do Check Point: navegador (120 s na produção) ou OTP (300 s). No
-    /// OpenVPN, o prazo de cada etapa do login e o da espera pelo OTP.
+    /// OpenVPN, o prazo de cada etapa do login e o da espera pelo OTP; na renovação das chaves, o de cada tentativa e
+    /// o da espera pelo gateway usar a chave nova.
     pub login_timeout: Option<Duration>,
     /// OpenVPN: depois de quantos pacotes com a mesma chave o Engine a renova antes do prazo.
     pub max_packets: Option<u32>,

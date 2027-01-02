@@ -146,6 +146,8 @@ pub struct OpenVpnOptions {
     /// Exige o certificado do cliente.
     pub client_cert: bool,
     pub certificate: GatewayCert,
+    /// O que ele apresenta nas renovações é de outra autoridade.
+    pub renews_with_other_authority: bool,
     pub mute: Option<Mute>,
     /// Responde ao começo do TLS com estes bytes, e mais nada.
     pub raw_tls: Option<&'static [u8]>,
@@ -180,6 +182,7 @@ impl Default for OpenVpnOptions {
             slam: false,
             client_cert: false,
             certificate: GatewayCert::Server,
+            renews_with_other_authority: false,
             mute: None,
             raw_tls: None,
             tls: rustls::ALL_VERSIONS.to_vec(),
@@ -233,6 +236,8 @@ enum Order {
 struct Shared {
     options: OpenVpnOptions,
     tls: Arc<ServerConfig>,
+    /// O das renovações.
+    renewal_tls: Arc<ServerConfig>,
     logins: Mutex<Vec<ClientLogin>>,
     /// Conteúdos decifrados dos pacotes do cliente, as sondagens inclusive, e as mensagens de controle dele no túnel.
     from_client: mpsc::UnboundedSender<Vec<u8>>,
@@ -313,7 +318,6 @@ impl FakeOpenVpn {
             _ => authority.issue(GATEWAY_NAME, server),
         };
         let cert = if let GatewayCert::Ready(der) = options.certificate { BASE64.decode(der.as_bytes()).unwrap().into() } else { cert };
-        let signer = provider::sign::any_supported_type(&key).unwrap();
         let provider = Arc::new(provider::default_provider());
         let builder = ServerConfig::builder_with_provider(provider.clone()).with_protocol_versions(&options.tls).unwrap();
         let builder = if options.client_cert {
@@ -323,7 +327,17 @@ impl FakeOpenVpn {
         } else {
             builder.with_no_client_auth()
         };
-        let tls = Arc::new(builder.with_cert_resolver(Arc::new(FixedCert(Arc::new(CertifiedKey::new(vec![cert], signer))))));
+        let config = |cert, key| {
+            let signer = provider::sign::any_supported_type(&key).unwrap();
+            Arc::new(builder.clone().with_cert_resolver(Arc::new(FixedCert(Arc::new(CertifiedKey::new(vec![cert], signer))))))
+        };
+        let tls = config(cert, key);
+        let renewal_tls = if options.renews_with_other_authority {
+            let (cert, key) = Authority::new().issue(GATEWAY_NAME, Some(ExtendedKeyUsagePurpose::ServerAuth));
+            config(cert, key)
+        } else {
+            tls.clone()
+        };
         let (client_cert, client_key) = authority.issue("ana.souza", Some(ExtendedKeyUsagePurpose::ClientAuth));
 
         let (from_tx, from_rx) = mpsc::unbounded_channel();
@@ -331,6 +345,7 @@ impl FakeOpenVpn {
         let shared = Arc::new(Shared {
             options,
             tls,
+            renewal_tls,
             logins: Mutex::default(),
             from_client: from_tx,
             data_keys: Mutex::default(),
@@ -1155,7 +1170,7 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
                     }
                     // Como no openvpn, a chave anterior sai quando outra começa.
                     old = None;
-                    peer.renew(shared.tls.clone()).await;
+                    peer.renew(shared.renewal_tls.clone()).await;
                 }
                 let message = peer.read(packet).await?;
                 if message.starts_with(&[0; 4]) {
@@ -1199,7 +1214,7 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
                 Order::Renew if peer.key_id != data.key_id => {}
                 Order::Renew => {
                     old = None;
-                    peer.renew(shared.tls.clone()).await;
+                    peer.renew(shared.renewal_tls.clone()).await;
                 }
                 Order::Stale => {
                     let (forged, sent) = (forged(&peer.last), peer.last.clone());

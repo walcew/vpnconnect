@@ -55,6 +55,8 @@ const RENEW_MARGIN: Duration = Duration::from_secs(1);
 /// Depois de quantos pacotes uma chave se renova antes do prazo: bem longe do fim dos números e, com os maiores pacotes,
 /// abaixo dos 2^36 blocos em que o AES-GCM ainda tem folga.
 const MAX_PACKETS: u32 = 1 << 29;
+/// Quantas vezes essa conta a chave anterior pode somar à espera de o gateway usar a nova: até 2^31, a metade dos números.
+const OLD_KEY_SLACK: u32 = 4;
 /// Quantos códigos seguidos o gateway pode pedir num login.
 const MAX_CHALLENGES: usize = 5;
 /// Teto da configuração somada de todas as partes, para um gateway não crescer a memória sem limite.
@@ -406,10 +408,12 @@ impl OpenVpn {
         };
         settings.tunnel.mtu = settings.tunnel.mtu.min(data.max_ip(max_packet));
         channel.key.data = Some(data);
+        let needs_code = login.with_code;
         let mut login = login.clone();
         login.take_token(options.iter().map(String::as_str));
         let renewal = Renewal {
             login,
+            needs_code,
             // A cifra não muda mais: as renovações só anunciam a que está em uso.
             options: self.options(cipher, proto),
             peer_info: peer_info(&[cipher]),
@@ -750,6 +754,8 @@ impl Channel {
 struct Renewal {
     /// A senha da Sessão ou o token que o gateway mandou no lugar dela.
     login: Login,
+    /// O login da Sessão levou um código, e outro pede um novo, ainda que aqui vá um token.
+    needs_code: bool,
     options: String,
     peer_info: String,
     cipher: &'static Cipher,
@@ -768,6 +774,17 @@ struct Renewal {
     late_at: Option<Instant>,
     /// Ele passou disso ainda com a anterior: o 2.4 não diz que recusou o login de uma renovação.
     unused: bool,
+}
+
+impl Renewal {
+    /// O fim do motivo de uma recusa.
+    fn connect_again(&self) -> &'static str {
+        if self.needs_code {
+            "connect again with a new code"
+        } else {
+            "connect again"
+        }
+    }
 }
 
 /// Uma conexão com o login aceito e a configuração recebida.
@@ -822,12 +839,18 @@ impl Established {
         key.data.as_mut().expect("a negotiated key has its data channel")
     }
 
-    /// Cifra um pacote; None se os números da chave acabaram. Bem antes disso, passa à chave nova ou pede uma.
+    /// Cifra um pacote; None se os números da chave acabaram. Bem antes disso, pede uma nova.
     fn seal(&mut self, content: &[u8]) -> Option<Vec<u8>> {
         let data = self.sending();
         let packet = data.seal(content)?;
-        if data.sent() >= self.renewal.max_packets && self.channel.new.is_none() && self.renewal.switch_at.take().is_none() {
-            self.renewal.due = Some(Instant::now());
+        let sent = data.sent();
+        // A anterior já passou da conta: ela segue, porque o gateway que ainda não aceitou a nova descartaria o que fosse com
+        // ela. No fim da folga, outra renovação: o 2.4 que decide o login depois só aceita a nova quando a seguinte começa.
+        let slack = if self.renewal.switch_at.is_some() { OLD_KEY_SLACK } else { 1 };
+        if sent >= self.renewal.max_packets.saturating_mul(slack) && self.channel.new.is_none() {
+            // Um pacote atrás do outro não pode empurrar o pedido para a frente.
+            let now = Instant::now();
+            self.renewal.due = Some(self.renewal.due.map_or(now, |due| due.min(now)));
         }
         Some(packet)
     }
@@ -981,12 +1004,12 @@ async fn write_by<T>(deadline: Instant, write: impl Future<Output = Result<T, Fa
 }
 
 /// O motivo da queda. A recusa do login preenche `hopeless`.
-fn dropped(failure: Failure, login: &Login, hopeless: &OnceLock<Hopeless>) -> String {
+fn dropped(failure: Failure, renewal: &Renewal, hopeless: &OnceLock<Hopeless>) -> String {
     if let Failure::Network(reason) | Failure::Login(LoginError::Failed(reason)) = failure {
         return format!("Tunnel dropped: {}", reason);
     }
     let _ = hopeless.set(Hopeless::Login);
-    format!("Could not renew the keys: {}; connect again{}", failure.reason(), if login.with_code { " with a new code" } else { "" })
+    format!("Could not renew the keys: {}; {}", failure.reason(), renewal.connect_again())
 }
 
 /// Conduz o túnel até ele cair e devolve o motivo. Uma sondagem sai depois de `ping` sem nada mandar e a
@@ -1011,7 +1034,7 @@ async fn run(
             packet = established.channel.next() => {
                 let packet = match packet {
                     Ok(packet) => packet,
-                    Err(e) => return dropped(Failure::Network(e), &established.renewal.login, hopeless),
+                    Err(e) => return dropped(Failure::Network(e), &established.renewal, hopeless),
                 };
                 if control::is_data(&packet) {
                     let Some(content) = established.open(&packet) else { continue };
@@ -1034,7 +1057,7 @@ async fn run(
                 match write_by(heard + silence, established.handle(&packet)).await {
                     Ok(true) => heard = Instant::now(),
                     Ok(false) => {}
-                    Err(failure) => return dropped(failure, &established.renewal.login, hopeless),
+                    Err(failure) => return dropped(failure, &established.renewal, hopeless),
                 }
                 continue;
             }
@@ -1044,7 +1067,7 @@ async fn run(
             _ = tokio::time::sleep_until(tick.unwrap_or_else(Instant::now)), if tick.is_some() => {
                 match write_by(heard + silence, established.tick()).await {
                     Ok(()) => continue,
-                    Err(failure) => return dropped(failure, &established.renewal.login, hopeless),
+                    Err(failure) => return dropped(failure, &established.renewal, hopeless),
                 }
             }
             _ = stop.notified() => {
@@ -1059,7 +1082,7 @@ async fn run(
         // O prazo é o mesmo do silêncio do gateway.
         let write = async { established.channel.link.send(&packet).await.map_err(Failure::Network) };
         if let Err(failure) = write_by(heard + silence, write).await {
-            return dropped(failure, &established.renewal.login, hopeless);
+            return dropped(failure, &established.renewal, hopeless);
         }
         sent = Instant::now();
     }
@@ -1122,11 +1145,11 @@ impl engine::Engine for OpenVpn {
                 let _ = tokio::time::timeout(GOODBYE_TIMEOUT, established.say_goodbye()).await;
             }
             let unanswered = established.sending().is_unanswered();
-            let Renewal { unused, ref login, .. } = established.renewal;
-            if unused && !login.password.is_empty() && over.get().is_none() {
+            let renewal = &established.renewal;
+            if renewal.unused && !renewal.login.password.is_empty() && over.get().is_none() {
                 // Um login em silêncio repetiria a senha.
                 let _ = over.set(Hopeless::Login);
-                return format!("{}: it may have refused the login when the keys were renewed; connect again", reason);
+                return format!("{}: it may have refused the login when the keys were renewed; {}", reason, renewal.connect_again());
             }
             match &established.other_cipher {
                 Some(doubt) if unanswered => {
