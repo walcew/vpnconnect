@@ -65,7 +65,7 @@ sealed partial class ProfilePanel : Grid
         header = new PanelHeaderView(perform);
         sessionNotice = new SessionNoticeView(perform);
         details = new StackPanel { Spacing = 16, Children = { header, sessionNotice, session, throughput, data } };
-        message = new MessagePanel(perform);
+        message = new MessagePanel(perform, new FontIcon { Style = Styles.Get("EmptyIconStyle"), Glyph = "\uEA18" });
         SetRow(details, 1);
         SetRow(message, 1);
         var body = new Grid
@@ -108,7 +108,7 @@ sealed partial class ProfilePanel : Grid
         throughput.Visibility = profile?.Session is null ? Visibility.Collapsed : Visibility.Visible;
         data.Render(profile?.Section);
         if (empty is not null)
-            message.Render(empty);
+            message.Render(empty.Title, empty.Text, empty.Button);
     }
 
     /// `false` sem um Profile selecionado, ou com o Edit desabilitado.

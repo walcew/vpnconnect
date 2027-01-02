@@ -38,9 +38,14 @@ sealed partial class EditorPage : Grid
     bool focused;
 
     readonly InfoBar notice = new() { Severity = InfoBarSeverity.Informational, IsClosable = false };
+    readonly StackPanel signIn;
     readonly RadioButtons signIns = new() { MaxColumns = 2 };
     readonly TextBlock signInHelp = Caption();
+    /// Os campos, ou o pedido do arquivo de que o Engine escolhido precisa.
+    readonly StackPanel fields;
+    readonly MessagePanel filePrompt;
     readonly TextBox name;
+    readonly Grid gateway;
     readonly TextBox host;
     readonly TextBox port;
     readonly TextBox username;
@@ -51,6 +56,7 @@ sealed partial class EditorPage : Grid
     readonly TextBox loginOption;
     readonly TextBox dnsDomains;
     readonly TextBox networks;
+    readonly StackPanel trusted;
     readonly TextBlock noCertificates = new() { Style = Styles.Get("SecondaryBodyStyle") };
     readonly StackPanel certificates = new() { Spacing = 4 };
     readonly List<string> listed = [];
@@ -80,7 +86,7 @@ sealed partial class EditorPage : Grid
         (Id, Fills) = (editor.Id, editor.Fills);
         shown = editor;
         draft = editor.Draft;
-        var form = Form();
+        var form = VpnconnectCoreMethods.ProfileForm(editor, draft);
 
         name = Box(draft.Name, Save);
         host = Box(draft.Host, Save);
@@ -106,8 +112,12 @@ sealed partial class EditorPage : Grid
             RenderForm();
         };
 
+        gateway = Columns(new GridLength(96), host, port);
+        signIn = new StackPanel { Children = { signIns, signInHelp } };
         credentials = Columns(new GridLength(1, GridUnitType.Star), username, password);
-        autoTrust.Describe(form.AutoTrust.Label, form.AutoTrust.Help ?? "");
+        // A senha do arquivo só vale com o usuário dele: o texto do campo dela o acompanha.
+        username.TextChanged += (_, _) => password.PlaceholderText = Form().Password?.Placeholder ?? "";
+        trusted = Certificates(form);
         advanced = new Expander
         {
             Header = form.Advanced,
@@ -117,8 +127,31 @@ sealed partial class EditorPage : Grid
             Content = new StackPanel
             {
                 Spacing = 16,
-                Children = { loginOption, dnsDomains, networks, Certificates(form), autoTrust },
+                Children = { loginOption, dnsDomains, networks, trusted, autoTrust },
             },
+        };
+        fields = new StackPanel { Spacing = 16, Children = { name } };
+        var file = editor.FromFile;
+        if (file is not null)
+            foreach (var field in new[] { file.Gateway, file.Authority, file.SignIn })
+                fields.Children.Add(Fixed(field.Label, field.Value, field.Help));
+        foreach (var field in new UIElement[] { gateway, signIn, credentials, otp, advanced })
+            fields.Children.Add(field);
+        if (file?.Unused is not null)
+        {
+            var unused = Caption();
+            unused.Text = file.Unused;
+            fields.Children.Add(unused);
+        }
+        filePrompt = new MessagePanel(perform, EngineTile.Large(Engine.Openvpn)) { Margin = new Thickness(0, 8, 0, 0) };
+        var scripts = new InfoBar
+        {
+            Severity = InfoBarSeverity.Warning,
+            IsClosable = false,
+            Title = file?.Scripts?.Title ?? "",
+            Message = file?.Scripts?.Text ?? "",
+            IsOpen = file?.Scripts is not null,
+            Visibility = file?.Scripts is null ? Visibility.Collapsed : Visibility.Visible,
         };
         scroller = new ScrollViewer
         {
@@ -129,13 +162,10 @@ sealed partial class EditorPage : Grid
                 Children =
                 {
                     notice,
+                    scripts,
                     EngineField(form),
-                    name,
-                    Columns(new GridLength(96), host, port),
-                    new StackPanel { Children = { signIns, signInHelp } },
-                    credentials,
-                    otp,
-                    advanced,
+                    fields,
+                    filePrompt,
                 },
             }),
         };
@@ -253,7 +283,7 @@ sealed partial class EditorPage : Grid
             save.Focus(FocusState.Programmatic);
         scroller.IsEnabled = !editor.Busy;
         save.Content = editor.Save;
-        save.IsEnabled = !editor.Busy;
+        RenderFilePrompt(Form().FilePrompt);
         // Recusado, ele volta ao campo.
         if (busy && !editor.Busy)
             savedFrom?.Focus(FocusState.Programmatic);
@@ -262,7 +292,6 @@ sealed partial class EditorPage : Grid
         cancel.IsEnabled = editor.CanCancel;
         delete.Visibility = editor.Delete is null ? Visibility.Collapsed : Visibility.Visible;
         delete.Content = editor.Delete?.Label;
-        import.Visibility = editor.Import is null ? Visibility.Collapsed : Visibility.Visible;
         if (editor.Import is not null)
             import.Render(editor.Import);
         deleteHint.Text = editor.Delete?.Hint ?? "";
@@ -291,7 +320,7 @@ sealed partial class EditorPage : Grid
     /// O que perguntar antes de sair, ou `null` se o Save não gravaria nada de novo.
     public Confirmation? QuitQuestion() => VpnconnectCoreMethods.QuitConfirmation(shown, Typed(), password.Password);
 
-    ProfileForm Form() => VpnconnectCoreMethods.ProfileForm(shown, draft);
+    ProfileForm Form() => VpnconnectCoreMethods.ProfileForm(shown, Typed());
 
     /// O Expander se move mesmo sem as animações do Windows: vai direto ao fim.
     void StopMovement()
@@ -367,17 +396,19 @@ sealed partial class EditorPage : Grid
     void RenderForm()
     {
         var form = Form();
+        RenderFilePrompt(form.FilePrompt);
         Describe(name, form.Name);
+        gateway.Visibility = form.Host is null ? Visibility.Collapsed : Visibility.Visible;
         Describe(host, form.Host);
         Describe(port, form.Port);
         foreach (var (option, button) in form.SignIns.Zip(signIns.Items))
             button.As<RadioButton>().Content = option.Label;
+        signIn.Visibility = form.SignIns.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         signInHelp.Text = form.SignInHelp ?? "";
         signInHelp.Visibility = form.SignInHelp is null ? Visibility.Collapsed : Visibility.Visible;
         AutomationProperties.SetHelpText(signIns, signInHelp.Text);
         credentials.Visibility = form.Username is null ? Visibility.Collapsed : Visibility.Visible;
-        if (form.Username is not null)
-            Describe(username, form.Username);
+        Describe(username, form.Username);
         if (form.Password is not null)
         {
             password.Header = form.Password.Label;
@@ -388,22 +419,29 @@ sealed partial class EditorPage : Grid
         Describe(loginOption, form.LoginOption);
         Describe(dnsDomains, form.DnsDomains);
         Describe(networks, form.Networks);
+        trusted.Visibility = form.Certificate is null ? Visibility.Collapsed : Visibility.Visible;
+        autoTrust.Visibility = form.AutoTrust is null ? Visibility.Collapsed : Visibility.Visible;
+        if (form.AutoTrust is not null)
+            autoTrust.Describe(form.AutoTrust.Label, form.AutoTrust.Help ?? "");
+    }
+
+    /// Sem o arquivo de que o Engine precisa, não há campo nem o que salvar, e quem o abre é o botão do pedido.
+    void RenderFilePrompt(FilePrompt? prompt)
+    {
+        fields.Visibility = prompt is null ? Visibility.Visible : Visibility.Collapsed;
+        filePrompt.Visibility = prompt is null ? Visibility.Collapsed : Visibility.Visible;
+        if (prompt is not null)
+            filePrompt.Render(prompt.Title, prompt.Text, prompt.Button);
+        save.IsEnabled = !shown.Busy && prompt is null;
+        import.Visibility = shown.Import is null || prompt is not null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// O Engine: a escolha na criação e, depois dela, só o nome.
     FrameworkElement EngineField(ProfileForm form)
     {
         if (form.Engine is not EngineField.Choice choice)
-            return new StackPanel
-            {
-                Spacing = 4,
-                Children =
-                {
-                    new TextBlock { Text = form.EngineLabel },
-                    new TextBlock { Style = Styles.Get("SecondaryBodyStyle"), Text = ((EngineField.Fixed)form.Engine).Text },
-                },
-            };
-        var engines = new RadioButtons { Header = form.EngineLabel, MaxColumns = 2 };
+            return Fixed(form.EngineLabel, ((EngineField.Fixed)form.Engine).Text, null);
+        var engines = new RadioButtons { Header = form.EngineLabel, MaxColumns = 3 };
         foreach (var option in choice.Options)
             engines.Items.Add(Option(option.Label));
         engines.SelectedIndex = Array.FindIndex(choice.Options, option => option.Engine == draft.Engine);
@@ -422,9 +460,9 @@ sealed partial class EditorPage : Grid
     StackPanel Certificates(ProfileForm form)
     {
         noCertificates.Text = form.NoCertificates;
-        certificate.PlaceholderText = form.Certificate.Placeholder;
+        certificate.PlaceholderText = form.Certificate?.Placeholder ?? "";
         certificate.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-        AutomationProperties.SetName(certificate, form.Certificate.Label);
+        AutomationProperties.SetName(certificate, form.Certificate?.Label ?? "");
         AutomationProperties.SetLiveSetting(certificateNote, AutomationLiveSetting.Assertive);
         certificate.TextChanged += (_, _) =>
         {
@@ -433,7 +471,7 @@ sealed partial class EditorPage : Grid
                 certificateNote.Visibility = Visibility.Collapsed;
         };
         var add = new Button { Content = form.AddCertificate, VerticalAlignment = VerticalAlignment.Top };
-        AutomationProperties.SetName(add, $"{form.AddCertificate} {form.Certificate.Label}");
+        AutomationProperties.SetName(add, $"{form.AddCertificate} {form.Certificate?.Label}");
         add.Click += (_, _) => AddTyped();
         var entry = Columns(GridLength.Auto, certificate, add);
         entry.ColumnSpacing = 8;
@@ -546,8 +584,12 @@ sealed partial class EditorPage : Grid
         };
     }
 
-    static void Describe(TextBox box, FormField field)
+    /// Um campo que não vale some.
+    static void Describe(TextBox box, FormField? field)
     {
+        box.Visibility = field is null ? Visibility.Collapsed : Visibility.Visible;
+        if (field is null)
+            return;
         box.Header = field.Label;
         box.PlaceholderText = field.Placeholder;
         if (AutomationProperties.GetHelpText(box) == (field.Help ?? ""))
@@ -556,6 +598,27 @@ sealed partial class EditorPage : Grid
         var help = Caption();
         help.Text = field.Help ?? "";
         box.Description = field.Help is null ? null : help;
+    }
+
+    /// Um dado que se lê e não se edita.
+    static StackPanel Fixed(string label, string value, string? help)
+    {
+        var field = new StackPanel
+        {
+            Spacing = 4,
+            Children =
+            {
+                new TextBlock { Text = label },
+                new TextBlock { Style = Styles.Get("BodyStrongTextBlockStyle"), IsTextSelectionEnabled = true, Text = value },
+            },
+        };
+        if (help is not null)
+        {
+            var caption = Caption();
+            caption.Text = help;
+            field.Children.Add(caption);
+        }
+        return field;
     }
 
     /// Com folga à direita: sem ela, o rótulo encosta no botão da opção seguinte.
