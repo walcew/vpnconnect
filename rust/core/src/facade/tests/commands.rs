@@ -208,3 +208,15 @@ fn the_menu_texts_that_do_not_wait_for_a_snapshot() {
     assert_eq!(texts.help_url, "https://github.com/walcew/vpnconnect#readme");
     assert!(is_web_url(&texts.help_url));
 }
+
+/// Um Profile OpenVPN não tem Arquivo de Profile.
+#[test]
+fn an_openvpn_profile_does_not_offer_the_export() {
+    let openvpn = VpnProfile { engine: Engine::Openvpn, openvpn: Some(Default::default()), ..profile("alpha") };
+    let shell = Shell::open(&[openvpn, browser("mike")]);
+    let s = shell.next();
+    assert_eq!(enabled(&s), [true, true, true, false, true, false, true]);
+    assert_eq!(items(&s, "alpha"), [("Connect", true), ("Edit…", true), ("Export…", false), ("Delete…", true)]);
+    assert_eq!(items(&s, "mike"), [("Connect", true), ("Edit…", true), ("Export…", true), ("Delete…", true)]);
+    assert!(select(&shell, "mike").commands.export.enabled);
+}

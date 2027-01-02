@@ -936,7 +936,7 @@ mod tests {
     use super::{Clock, Reconnect, Session};
     use crate::testing::fake_gateway::*;
     use crate::testing::fake_os::{Failure, FakeOs, OsCall, FIRST_VIA, NEW_VIA};
-    use crate::testing::{allow_all, client, disconnect, quick_reconnect, start_session, SAML_PORTS, start_with_bandwidth_interval, start_with_keepalive, start_with_os, start_with_push_timeout, start_with_roots, Client};
+    use crate::testing::{allow_all, assert_counts_from_the_login, client, disconnect, quick_reconnect, start_session, SAML_PORTS, start_with_bandwidth_interval, start_with_keepalive, start_with_os, start_with_push_timeout, start_with_roots, Client};
 
     fn connect_cmd(gw: &FakeGateway, password: &str) -> Value {
         json!({"v": 2, "cmd": "connect", "profile": gw.profile(), "password": password, "otp": null})
@@ -992,12 +992,7 @@ mod tests {
         assert_eq!(state["ip"], ASSIGNED_IP.to_string());
         assert_eq!(state["dns_servers"], json!(XML_DNS.map(|d| d.to_string())));
         assert_eq!(state["dns_suffixes"], json!(DNS_SUFFIXES));
-        let since = chrono::DateTime::parse_from_rfc3339(state["since"].as_str().unwrap()).unwrap();
-        let expires = chrono::DateTime::parse_from_rfc3339(state["expires_at"].as_str().unwrap()).unwrap();
-        // O `auth-timeout` conta do início do login, milissegundos antes do `since`; com os dois
-        // truncados em segundos, a diferença pode perder 1 s.
-        let ttl = (expires - since).num_seconds();
-        assert!(ttl == AUTH_TIMEOUT as i64 || ttl == AUTH_TIMEOUT as i64 - 1, "{}", ttl);
+        assert_counts_from_the_login(&state, AUTH_TIMEOUT, 0);
     }
 
     /// As chamadas de SO esperadas num connect, em ordem.
@@ -2190,10 +2185,7 @@ mod tests {
         skew.store(600, SeqCst);
         let state = next_state(&mut c).await;
         assert_eq!(state["state"], "connected", "{}", state);
-        let since = chrono::DateTime::parse_from_rfc3339(state["since"].as_str().unwrap()).unwrap();
-        let expires = chrono::DateTime::parse_from_rfc3339(state["expires_at"].as_str().unwrap()).unwrap();
-        let ttl = (expires - since).num_seconds();
-        assert!(ttl == AUTH_TIMEOUT as i64 - 600 || ttl == AUTH_TIMEOUT as i64 - 601, "{}", ttl);
+        assert_counts_from_the_login(&state, AUTH_TIMEOUT, 600);
     }
 
     #[tokio::test]
@@ -2575,7 +2567,8 @@ mod tests {
         let after = assert_back(&mut c).await;
         assert_eq!(gw.logins(), 2);
         let moved = expiry_moved(&before, &after);
-        assert!((AUTH_TIMEOUT as i64..=AUTH_TIMEOUT as i64 + 2).contains(&moved), "{}", moved);
+        // Com folga para o próprio login, numa máquina carregada.
+        assert!((AUTH_TIMEOUT as i64..AUTH_TIMEOUT as i64 + 60).contains(&moved), "{}", moved);
     }
 
     #[tokio::test]

@@ -66,7 +66,7 @@ struct ProfileSheet: View {
     private static let width: CGFloat = 510
 
     var body: some View {
-        let form = profileForm(engine: typed.draft.engine, authType: typed.draft.authType, savedAuthType: editor.savedAuthType)
+        let form = profileForm(editor: editor, draft: typed.draft)
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(editor.title)
@@ -80,11 +80,22 @@ struct ProfileSheet: View {
             // Com o Advanced aberto, os campos rolam e os botões seguem à vista.
             ScrollViewReader { scroll in
                 ScrollView {
-                    Form {
-                        fields(form)
-                        advanced(form)
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let scripts = editor.fromFile?.scripts {
+                            WarningBanner(title: scripts.title, text: scripts.text) {}
+                        }
+                        Form {
+                            engine(form)
+                            if form.filePrompt == nil {
+                                fields(form)
+                                advanced(form)
+                            }
+                        }
+                        .formStyle(.columns)
+                        if let prompt = form.filePrompt {
+                            filePrompt(prompt)
+                        }
                     }
-                    .formStyle(.columns)
                     .padding(.horizontal, 20)
                 }
                 .frame(width: Self.width)
@@ -115,7 +126,7 @@ struct ProfileSheet: View {
                     .padding(.horizontal, 20)
             }
             HStack(spacing: 8) {
-                if let button = editor.import {
+                if let button = editor.import, form.filePrompt == nil {
                     CommandButton(button: button, perform: onPerform)
                 }
                 if let delete = editor.delete {
@@ -134,9 +145,9 @@ struct ProfileSheet: View {
                     .disabled(!editor.canCancel)
                 Button(editor.save, action: save)
                     // No campo do certificado, o Return é do Add. No macOS 27 o campo de várias linhas já o
-                    // segura; isto garante o mesmo nos anteriores.
-                    .keyboardShortcut(focused == .certificate ? nil : .defaultAction)
-                    .disabled(editor.busy)
+                    // segura; isto garante o mesmo nos anteriores. Sem o arquivo, é do que o pede.
+                    .keyboardShortcut(focused == .certificate || form.filePrompt != nil ? nil : .defaultAction)
+                    .disabled(editor.busy || form.filePrompt != nil)
             }
             .padding(.horizontal, 20)
         }
@@ -154,7 +165,8 @@ struct ProfileSheet: View {
             // Na volta seguinte do run loop: numa sheet já aberta, o campo de antes leva o foco embora ao sair.
             DispatchQueue.main.async { focused = .name }
             // Com o foco no campo, o VoiceOver não diria de onde veio o que o preencheu.
-            announce(editor.notice)
+            let scripts = editor.fromFile?.scripts
+            announce([editor.notice, scripts?.title, scripts?.text].compactMap { $0 }.joined(separator: " "))
         }
         // O valor vem do parâmetro: aqui, `editor` ainda é o de antes.
         .onChange(of: editor.error) { error in
@@ -166,7 +178,7 @@ struct ProfileSheet: View {
     }
 
     @ViewBuilder
-    private func fields(_ form: ProfileForm) -> some View {
+    private func engine(_ form: ProfileForm) -> some View {
         switch form.engine {
         case .fixed(let text):
             LabeledContent(form.engineLabel) { Text(text) }
@@ -179,18 +191,49 @@ struct ProfileSheet: View {
             }
             .pickerStyle(.segmented)
         }
+    }
+
+    /// O que fazer no lugar dos campos, com um Engine que só nasce de um arquivo.
+    private func filePrompt(_ prompt: FilePrompt) -> some View {
+        VStack(spacing: 4) {
+            LargeEngineMark(engine: typed.draft.engine).padding(.bottom, 10)
+            Text(prompt.title).font(.headline)
+            Text(prompt.text)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 340)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(prompt.button.label) { onPerform(prompt.button.command) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!prompt.button.enabled)
+                .padding(.top, 12)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
+    }
+
+    @ViewBuilder
+    private func fields(_ form: ProfileForm) -> some View {
         text(form.name, $typed.draft.name, .name)
-        LabeledContent(form.host.label) {
-            HStack(spacing: 8) {
-                text(form.host, $typed.draft.host, .host).labelsHidden()
-                text(form.port, $typed.draft.port, .port).labelsHidden().frame(width: 68)
+        if let file = editor.fromFile {
+            fixed(file.gateway)
+            fixed(file.authority)
+            fixed(file.signIn)
+        } else {
+            LabeledContent(form.host.label) {
+                HStack(spacing: 8) {
+                    text(form.host, $typed.draft.host, .host).labelsHidden()
+                    text(form.port, $typed.draft.port, .port).labelsHidden().frame(width: 68)
+                }
             }
+            Picker(form.signInLabel, selection: $typed.draft.authType) {
+                ForEach(form.signIns, id: \.authType) { Text($0.label).tag($0.authType) }
+            }
+            .pickerStyle(.segmented)
+            help(form.signInHelp)
         }
-        Picker(form.signInLabel, selection: $typed.draft.authType) {
-            ForEach(form.signIns, id: \.authType) { Text($0.label).tag($0.authType) }
-        }
-        .pickerStyle(.segmented)
-        help(form.signInHelp)
         if let username = form.username {
             text(username, $typed.draft.username, .username)
         }
@@ -215,16 +258,21 @@ struct ProfileSheet: View {
         // Para o VoiceOver dizer se está aberto.
         .accessibilityRepresentation { Toggle(form.advanced, isOn: $typed.advanced) }
         if typed.advanced {
-            text(form.loginOption, $typed.draft.loginOption, .loginOption)
-            help(form.loginOption.help)
+            if editor.fromFile == nil {
+                text(form.loginOption, $typed.draft.loginOption, .loginOption)
+                help(form.loginOption.help)
+            }
             text(form.dnsDomains, $typed.draft.dnsDomains, .dnsDomains, lines: 5)
             help(form.dnsDomains.help)
             text(form.networks, $typed.draft.networks, .networks, lines: 5)
             help(form.networks.help)
-            certificates(form)
-            Toggle(form.autoTrust.label, isOn: $typed.draft.autoTrust)
-            help(form.autoTrust.help)
+            if editor.fromFile == nil {
+                certificates(form)
+                Toggle(form.autoTrust.label, isOn: $typed.draft.autoTrust)
+                help(form.autoTrust.help)
+            }
         }
+        help(editor.fromFile?.unused)
     }
 
     private func certificates(_ form: ProfileForm) -> some View {
@@ -297,6 +345,20 @@ struct ProfileSheet: View {
             .disableAutocorrection(true)
             .focused($focused, equals: id)
             .id(id)
+    }
+
+    /// O que veio do arquivo, que se lê e não se edita.
+    @ViewBuilder
+    private func fixed(_ field: FixedField) -> some View {
+        LabeledContent(field.label) {
+            Text(field.value)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Entre textos, o Form não deixa a folga que dá aos campos.
+                .padding(.top, 5)
+        }
+        help(field.help)
     }
 
     @ViewBuilder

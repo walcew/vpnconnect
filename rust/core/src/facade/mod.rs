@@ -3,6 +3,7 @@
 //! aqui é de um toolkit, e todo texto já vem pronto.
 
 mod editor;
+mod from_file;
 mod helper;
 mod log_buffer;
 mod menu;
@@ -29,10 +30,11 @@ use crate::paths::write_atomic;
 use crate::plain_text::plain;
 use crate::profile_store::{secrets_gone, DeleteProfileError, ProfileStore};
 use crate::settings_store::SettingsStore;
-use crate::{cli, helper_client, keychain, preconnect, profile_file};
+use crate::{cli, helper_client, keychain, ovpn, preconnect, profile_file};
 use editor::{Editor, Phase};
 pub use editor::*;
-use helper::{Requester, Requests, SavedPassword};
+pub use from_file::{FixedField, FromFile, ScriptNotice};
+use helper::{Requester, Requests, SavedSecrets};
 use log_buffer::Log;
 pub use log_buffer::{log_texts, LogLine, LogPage, LogTexts};
 pub use menu::{app_menu_texts, AboutCredits, AppMenuTexts, Menu, MenuIcon, MenuProfile};
@@ -89,16 +91,16 @@ enum Action {
     ChooseLoginOption(u64, String),
     /// O Save da sheet `id`, com a senha digitada.
     SaveProfile { id: u64, draft: ProfileDraft, password: String },
-    /// A pessoa escolheu este arquivo para importar.
+    /// A pessoa escolheu este arquivo para importar, de um dos dois formatos.
     ImportProfile { path: String },
     /// O que havia nele. `into` é a sheet que estava aberta na escolha.
-    FileRead { into: Option<u64>, file: String, result: Result<VpnProfile, String> },
+    FileRead { into: Option<u64>, file: String, result: Result<ovpn::Import, String> },
     ExportProfile { profile_id: String, path: String },
     /// O arquivo não foi gravado, por este motivo.
     ExportFailed(String),
     CloseEditor(u64),
-    /// O fim da gravação da senha da sheet `id`.
-    PasswordSaved { id: u64, result: Result<SavedPassword, String> },
+    /// O fim da gravação da senha e das chaves da sheet `id`.
+    SecretsSaved { id: u64, result: Result<SavedSecrets, String> },
     AskDelete(u64),
     CancelDelete(u64),
     /// A confirmação da exclusão do Profile da sheet `id`.
@@ -210,12 +212,11 @@ struct PushHint {
     due: bool,
 }
 
-/// O cofre de senhas, pelo id do Profile: a senha, e para conectar e excluir também as chaves do OpenVPN. Cada chamada pode
-/// esperar pelo usuário, num diálogo do sistema.
+/// O cofre de senhas, pelo id do Profile: a senha e as chaves do OpenVPN. Cada chamada pode esperar pelo usuário, num diálogo do sistema.
 struct Keychain {
     get: Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>,
     get_key: Box<dyn Fn(&str, Item) -> Result<Option<Vec<u8>>, String> + Send>,
-    set: Box<dyn Fn(&str, &str) -> Result<(), String> + Send>,
+    set: Box<dyn Fn(&str, Item, &[u8]) -> Result<(), String> + Send>,
     delete: Box<dyn Fn(&str, Item) -> Result<(), String> + Send>,
 }
 
@@ -254,7 +255,7 @@ impl Facade {
             keychain: Keychain {
                 get: Box::new(keychain::get_password),
                 get_key: Box::new(keychain::get),
-                set: Box::new(keychain::set_password),
+                set: Box::new(keychain::set),
                 delete: Box::new(keychain::delete),
             },
             installer: Installer::current(),
@@ -312,8 +313,8 @@ impl Facade {
         let _ = self.actions.send(Action::SaveProfile { id, draft, password });
     }
 
-    /// Preenche a sheet de New Profile, aberta se preciso, com o Arquivo de Profile em `path`, ou diz nela por que
-    /// não deu. Nada é gravado antes do Save.
+    /// Preenche a sheet de New Profile, aberta se preciso, com o Arquivo de Profile ou o .ovpn em `path`, ou diz nela
+    /// por que não deu. Nada é gravado antes do Save.
     pub fn import_profile(&self, path: String) {
         let _ = self.actions.send(Action::ImportProfile { path });
     }
@@ -616,7 +617,7 @@ impl State {
                 // O arquivo pode estar na nuvem ou na rede, e demorar.
                 std::thread::spawn(move || {
                     let bytes = std::fs::File::open(&path).and_then(profile_file::read).map_err(|e| format!("{e}."));
-                    let result = bytes.and_then(|bytes| profile_file::parse(&bytes));
+                    let result = bytes.and_then(|bytes| ovpn::import(&bytes, Some(Path::new(&path))).map_err(|refusal| refusal.to_string()));
                     let file = Path::new(&path).file_name().unwrap_or_default().to_string_lossy();
                     let _ = actions.send(Action::FileRead { into, file: shortened(&plain(&file)), result });
                 });
@@ -634,7 +635,7 @@ impl State {
                 // Fechada durante a leitura, a sheet não volta, nem o arquivo dela vai para outra.
                 let Some(editor) = self.editor.as_mut().filter(|e| into.is_none_or(|id| e.id == id) && e.imports()) else { return };
                 match result {
-                    Ok(profile) => editor.fill(&file, &profile),
+                    Ok(import) => editor.fill(&file, import),
                     Err(reason) => editor.refuse(format!("Couldn’t import “{file}”. {reason}")),
                 }
             }
@@ -645,7 +646,7 @@ impl State {
                     self.editor.take_if(|e| e.id == id);
                 }
             }
-            Action::PasswordSaved { id, result } => self.on_password_saved(id, result),
+            Action::SecretsSaved { id, result } => self.on_secrets_saved(id, result),
             Action::AskDelete(id) => self.ask_delete(id),
             Action::CancelDelete(id) => {
                 let Some(editor) = self.editor.as_mut().filter(|e| e.id == id) else { return };
@@ -957,36 +958,40 @@ impl State {
         self.editor = open(self.last_editor, self.list());
     }
 
-    /// Primeiro o que pode ser recusado, depois a senha e por último o Profile: assim ele nunca fica
-    /// gravado sem a senha que a pessoa digitou.
+    /// Primeiro o que pode ser recusado, depois os segredos e por último o Profile: assim ele nunca
+    /// fica gravado sem a senha que a pessoa digitou, nem sem as chaves do arquivo.
     fn save(&mut self, id: u64, draft: ProfileDraft, password: String) {
-        let Some(editor) = self.editor.as_mut().filter(|e| e.id == id && matches!(e.phase, Phase::Idle)) else { return };
+        // Um arquivo que chegou depois do clique já trocou o que a pessoa conferiu.
+        let current = |e: &&mut Editor| e.id == id && e.fills == draft.fills && matches!(e.phase, Phase::Idle);
+        let Some(editor) = self.editor.as_mut().filter(current) else { return };
         editor.error = None;
         let with_password = draft.keeps_password(&password);
         let checked = self.store.as_ref().map_err(Clone::clone).and_then(|store| editor.merge(&draft, with_password, store));
         match checked {
             Err(reason) => editor.refuse(reason),
-            Ok(_) if !with_password => {
-                self.write(&draft, false);
-            }
             Ok(profile) => {
-                self.helper.save_password(id, profile.id, password, editor.is_new);
-                editor.phase = Phase::Saving(draft);
+                let secrets = editor.secrets(&draft, &password);
+                if secrets.is_empty() {
+                    self.write(&draft, false);
+                } else {
+                    self.helper.save_secrets(id, profile.id, secrets, editor.is_new);
+                    editor.phase = Phase::Saving(draft, with_password);
+                }
             }
         }
     }
 
-    fn on_password_saved(&mut self, id: u64, result: Result<SavedPassword, String>) {
+    fn on_secrets_saved(&mut self, id: u64, result: Result<SavedSecrets, String>) {
         let Some(editor) = self.editor.as_mut().filter(|e| e.id == id) else { return };
-        let Phase::Saving(draft) = std::mem::replace(&mut editor.phase, Phase::Idle) else { return };
+        let Phase::Saving(draft, with_password) = std::mem::replace(&mut editor.phase, Phase::Idle) else { return };
         match result {
             Err(reason) => editor.refuse(reason),
             Ok(mut saved) => {
-                if !self.write(&draft, true) {
+                if !self.write(&draft, with_password) {
                     if self.profiles.is_ok() && !self.has(&saved.profile_id) {
                         saved.previous = Ok(None);
                     }
-                    self.helper.undo_password(saved);
+                    self.helper.undo_secrets(saved);
                 }
             }
         }

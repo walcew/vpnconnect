@@ -5,6 +5,7 @@ use super::*;
 /// O texto que a sheet mostra enquanto nada mudou nela.
 fn blank() -> ProfileDraft {
     ProfileDraft {
+        fills: 0,
         engine: Engine::Fortinet,
         name: "".into(),
         host: "".into(),
@@ -51,8 +52,8 @@ impl Shell {
         std::fs::read_to_string(self.dir.join(format!("vpn-{id}"))).ok()
     }
 
-    /// Os arquivos de senha, seja de que Profile for.
-    fn passwords(&self) -> usize {
+    /// Quantas senhas e chaves há no cofre, seja de que Profile for.
+    pub(super) fn secrets(&self) -> usize {
         std::fs::read_dir(&self.dir).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().starts_with("vpn-")).count()
     }
 }
@@ -67,9 +68,9 @@ pub(super) fn slow_writes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<Strin
     let (asks, asked) = mpsc::channel();
     let files = file_keychain(dir);
     let set = files.set;
-    let write = move |id: &str, password: &str| {
-        let _ = asks.send(password.to_string());
-        if answers.recv() == Ok(false) { Err("Failed to save password to Keychain: denied".into()) } else { set(id, password) }
+    let write = move |id: &str, item: Item, secret: &[u8]| {
+        let _ = asks.send(String::from_utf8_lossy(secret).into_owned());
+        if answers.recv() == Ok(false) { Err("Failed to save password to Keychain: denied".into()) } else { set(id, item, secret) }
     };
     (Keychain { set: Box::new(write), ..files }, answer, asked)
 }
@@ -78,9 +79,14 @@ pub(super) fn asked_to_save(asked: &Receiver<String>) -> String {
     asked.recv_timeout(Duration::from_secs(5)).expect("the password was not sent to the Keychain")
 }
 
+fn form(engine: Engine, auth_type: AuthType, saved_auth_type: Option<AuthType>) -> ProfileForm {
+    let editor = ProfileEditor { saved_auth_type, ..Editor::create(1).view(None, false) };
+    profile_form(editor, ProfileDraft { engine, auth_type, ..blank() })
+}
+
 #[test]
 fn the_form_follows_the_engine_and_the_sign_in() {
-    let form = |engine, auth_type| profile_form(engine, auth_type, None);
+    let form = |engine, auth_type| form(engine, auth_type, None);
     let has = |f: &ProfileForm| (f.username.is_some(), f.password.is_some(), f.otp.is_some());
     assert_eq!(has(&form(Engine::Fortinet, AuthType::Password)), (true, true, true));
     assert_eq!(has(&form(Engine::Fortinet, AuthType::Saml)), (false, false, false));
@@ -102,16 +108,16 @@ fn the_form_follows_the_engine_and_the_sign_in() {
 
 #[test]
 fn the_engine_is_a_choice_only_on_creation_and_the_password_field_says_what_empty_means() {
-    let new = profile_form(Engine::Checkpoint, AuthType::Password, None);
+    let new = form(Engine::Checkpoint, AuthType::Password, None);
     let EngineField::Choice { options } = new.engine else { panic!("{:?}", new.engine) };
-    assert_eq!(options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fortinet SSL VPN", "Check Point"]);
+    assert_eq!(options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fortinet SSL VPN", "Check Point", "OpenVPN"]);
     assert_eq!(new.password.unwrap().placeholder, per_system("Stored in the Keychain", "Stored in Windows Credential Manager"));
 
-    let edit = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Password));
+    let edit = form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Password));
     assert_eq!(edit.engine, EngineField::Fixed { text: "Check Point · fixed after creation".into() });
     assert_eq!(edit.password.unwrap().placeholder, "Leave empty to keep the current one");
     // Quem entrava pelo navegador não tem uma senha a manter.
-    let from_browser = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Saml));
+    let from_browser = form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Saml));
     assert_eq!(from_browser.password.unwrap().placeholder, per_system("Stored in the Keychain", "Stored in Windows Credential Manager"));
 }
 
@@ -183,7 +189,7 @@ fn a_new_check_point_profile_takes_its_engine_even_with_the_port_of_the_other() 
     shell.until("the sheet to close", |s| s.editor.is_none());
     let p = &shell.saved()[0];
     assert_eq!((p.engine, p.port, p.auth_type.clone(), p.username.as_deref()), (Engine::Checkpoint, 8443, AuthType::Saml, None));
-    assert_eq!(shell.passwords(), 0);
+    assert_eq!(shell.secrets(), 0);
 }
 
 #[test]
@@ -213,7 +219,7 @@ fn what_is_refused_shows_in_the_sheet_and_saves_nothing() {
         // O mesmo motivo de novo também conta: é por aqui que a casca o anuncia a cada vez.
         assert_eq!(s.editor.unwrap().error.unwrap().attempt, i as u64 + 1);
     }
-    assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
+    assert_eq!((shell.saved(), shell.secrets()), (vec![profile("alpha")], 0));
 
     // Corrigido, salva na mesma sheet; sem porta, vale a do Engine.
     let s = shell.save(&editor, ProfileDraft { port: " ".into(), ..acme() });
@@ -349,7 +355,7 @@ fn a_password_hidden_by_the_browser_sign_in_is_never_saved() {
     write(&shell.dir, &[profile("alpha")]);
     shell.facade.save_profile(editor.id, editor.draft, "s3cret".into());
     shell.until("the sheet to close", |s| s.editor.is_none());
-    assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
+    assert_eq!((shell.saved(), shell.secrets()), (vec![profile("alpha")], 0));
 }
 
 #[test]
@@ -525,7 +531,7 @@ fn a_keychain_that_refuses_keeps_the_sheet_open_and_saves_no_profile() {
     answer.send(false).unwrap();
     let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| !e.busy));
     assert_eq!((error(&s), s.editor.as_ref().unwrap().save.as_str()), ("Failed to save password to Keychain: denied", "Save"));
-    assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
+    assert_eq!((shell.saved(), shell.secrets()), (vec![profile("alpha")], 0));
 
     // A segunda tentativa vale.
     asked_to_save(&asked);
@@ -600,7 +606,7 @@ fn a_cancelled_creation_leaves_no_password_behind() {
     }
     answer.send(true).unwrap();
     shell.until("the sheet to close", |s| s.editor.is_none());
-    assert_eq!((shell.saved().len(), shell.passwords()), (1, 1));
+    assert_eq!((shell.saved().len(), shell.secrets()), (1, 1));
 }
 
 #[test]
@@ -1371,9 +1377,13 @@ fn an_openvpn_profile_shows_in_the_window_survives_a_save_and_connects_with_its_
         assert_eq!((s.profiles[0].engine, s.profiles[0].spoken_label.as_str()), (Engine::Openvpn, "alpha, OpenVPN, Not connected"));
 
         let editor = shell.edit("alpha");
-        let form = profile_form(editor.draft.engine, editor.draft.auth_type.clone(), editor.saved_auth_type.clone());
+        let form = profile_form(editor.clone(), editor.draft.clone());
         // A forma de login é a do arquivo.
         assert_eq!(form.sign_ins.iter().map(|o| &o.auth_type).collect::<Vec<_>>(), [&profile.auth_type]);
+        // Um certificado que não dá para ler não deixa o campo vazio.
+        let file = editor.from_file.as_ref().unwrap();
+        assert_eq!((file.authority.value.as_str(), &file.authority.help), ("Authority from the .ovpn file", &None));
+        assert_eq!(field(profile.clone(), "Certificate"), "Authority from the .ovpn file");
         shell.facade.save_profile(editor.id, ProfileDraft { name: "Office".into(), ..editor.draft }, "".into());
         shell.until("the sheet to close", |s| s.editor.is_none());
         assert_eq!(shell.saved(), [VpnProfile { name: "Office".into(), ..profile.clone() }]);
@@ -1410,4 +1420,63 @@ fn an_openvpn_profile_that_cannot_connect_says_why_before_asking_for_a_code() {
         assert!(s.request.is_none() && header(&s).subtitle.contains(reason), "{:?}", header(&s));
         assert!(!helper.commands().contains(&"connect".to_string()));
     }
+}
+
+/// A gravação recusa o que veio do Arquivo .ovpn, seja quem for que a peça.
+#[test]
+fn an_openvpn_profile_keeps_what_came_from_its_file_on_a_save() {
+    let remote = crate::models::Remote { host: "vpn.example.com".into(), port: 1194, proto: crate::models::Proto::Udp };
+    let saved = VpnProfile {
+        engine: Engine::Openvpn,
+        host: remote.host.clone(),
+        port: remote.port,
+        username: Some("j.doe".into()),
+        openvpn: Some(crate::models::OpenVpn { remotes: vec![remote], ..Default::default() }),
+        ..profile("alpha")
+    };
+    let shell = Shell::open(&[saved.clone()]);
+    shell.next();
+    let editor = shell.edit("alpha");
+    let draft = || editor.draft.clone();
+    for (attempt, changed) in (1..).zip([
+        ProfileDraft { host: "other.example.com".into(), ..draft() },
+        ProfileDraft { port: "443".into(), ..draft() },
+        ProfileDraft { auth_type: AuthType::Certificate, ..draft() },
+        ProfileDraft { otp_required: true, ..draft() },
+        ProfileDraft { login_option: "x".into(), ..draft() },
+        ProfileDraft { auto_trust: true, ..draft() },
+        ProfileDraft { certificate: "ab".repeat(32), ..draft() },
+    ]) {
+        shell.facade.save_profile(editor.id, ProfileDraft { name: "Office".into(), ..changed }, "".into());
+        let s = shell.until("the reason", |s| s.editor.as_ref().is_none_or(|e| e.error.as_ref().is_some_and(|e| e.attempt == attempt)));
+        let reason = s.editor.unwrap_or_else(|| panic!("change {attempt} was saved")).error.unwrap().reason;
+        assert!(reason.contains("come from its .ovpn file") && reason.contains("import it as a new Profile"), "{reason}");
+    }
+    assert_eq!(shell.saved(), [saved.clone()]);
+
+    let mine = ProfileDraft { name: "Office".into(), username: "alice".into(), dns_domains: "corp.example.com".into(), networks: "10.0.0.0/8".into(), ..draft() };
+    shell.facade.save_profile(editor.id, mine, "".into());
+    shell.until("the sheet to close", |s| s.editor.is_none());
+    assert_eq!(shell.saved(), [VpnProfile {
+        name: "Office".into(),
+        username: Some("alice".into()),
+        dns_match_domains: vec!["corp.example.com".into()],
+        tunnel_routes: vec!["10.0.0.0/8".into()],
+        ..saved
+    }]);
+}
+
+/// Sem o arquivo não há gateway nem autoridade: um Profile OpenVPN não nasce dos campos da sheet.
+#[test]
+fn an_openvpn_profile_is_not_made_from_the_fields_of_the_sheet() {
+    let shell = Shell::open(&[]);
+    shell.next();
+    shell.facade.perform(Command::NewProfile);
+    let editor = shell.until("the sheet", |s| s.editor.is_some()).editor.unwrap();
+    let draft = ProfileDraft { engine: Engine::Openvpn, name: "Office".into(), host: "vpn.example.com".into(), ..editor.draft };
+    shell.facade.save_profile(editor.id, draft, "".into());
+    let s = shell.until("the reason", |s| s.editor.as_ref().is_none_or(|e| e.error.is_some()));
+    let reason = s.editor.expect("it was saved").error.unwrap().reason;
+    assert_eq!(reason, "An OpenVPN Profile comes only from an .ovpn file: import the file to create one.");
+    assert_eq!(shell.saved(), []);
 }

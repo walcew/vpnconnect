@@ -50,7 +50,8 @@ enum Auth {
     Saml,
 }
 
-/// O que os seletores de arquivo da casca mostram e filtram.
+/// O que os seletores de arquivo da casca mostram e filtram. O de gravar usa o [`profile_file_type`]; o de importar, os
+/// [`import_file_types`].
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProfileFileType {
     pub label: String,
@@ -61,6 +62,11 @@ pub struct ProfileFileType {
 #[uniffi::export]
 pub fn profile_file_type() -> ProfileFileType {
     ProfileFileType { label: "VPN Connect Profile".into(), extension: EXTENSION.into() }
+}
+
+#[uniffi::export]
+pub fn import_file_types() -> Vec<ProfileFileType> {
+    vec![profile_file_type(), ProfileFileType { label: "OpenVPN Profile".into(), extension: "ovpn".into() }]
 }
 
 /// O nome sugerido para o arquivo do Profile `name`, que qualquer sistema aceita: quem o recebe pode estar em outro.
@@ -77,20 +83,32 @@ pub fn name(name: &str) -> String {
 }
 
 /// Um Profile OpenVPN nasce só do Arquivo .ovpn (ADR 0011), e as chaves dele nunca saem do cofre.
-const OPENVPN: &str = "An OpenVPN Profile has no Profile file: its original .ovpn file is what other people import.";
+pub const OPENVPN: &str = "An OpenVPN Profile has no Profile file: to share it, send its original .ovpn file, for the other person to import.";
+
+/// Se os Profiles deste Engine têm Arquivo de Profile; por que não, em [`OPENVPN`].
+pub fn shareable(engine: Engine) -> bool {
+    engine != Engine::Openvpn
+}
+
+/// Por que um arquivo não é de nenhum dos dois formatos que se importam, lido o texto dele ou não.
+pub const UNKNOWN: &str = "It is not a VPN Connect Profile file or an .ovpn file.";
+pub const UNREADABLE: &str = "It is not a VPN Connect Profile file or an .ovpn file: it is larger than 256 KB, or its text is not in UTF-8 or UTF-16.";
 
 /// O que vai no arquivo, ou por que quem o recebesse não o importaria. O host é digitado livre: num
 /// `https://pessoa@gateway`, o usuário iria junto.
 pub fn content(p: &VpnProfile) -> Result<Value, String> {
+    if !shareable(p.engine) {
+        return Err(OPENVPN.into());
+    }
     let profile = Shared {
         name: p.name.clone(),
         engine: p.engine,
         host: p.host.clone(),
         port: p.port,
-        auth: match (p.engine, &p.auth_type) {
-            (Engine::Openvpn, _) | (_, AuthType::Certificate) => return Err(OPENVPN.into()),
-            (_, AuthType::Password) => Auth::Password,
-            (_, AuthType::Saml) => Auth::Saml,
+        auth: match p.auth_type {
+            AuthType::Password => Auth::Password,
+            AuthType::Saml => Auth::Saml,
+            AuthType::Certificate => return Err(OPENVPN.into()),
         },
         otp_required: p.otp_required,
         realm: p.realm.clone(),
@@ -107,6 +125,11 @@ pub fn read(source: impl Read) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     source.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// O texto é o JSON de um Arquivo de Profile, e não um Arquivo .ovpn.
+pub fn is_json(text: &str) -> bool {
+    text.trim_start().starts_with(['{', '['])
 }
 
 /// O Profile que o arquivo descreve, sem id, ou por que ele não serve. O arquivo vem de fora e pode ter sido mexido:
@@ -126,7 +149,7 @@ fn checked(bytes: &[u8]) -> Result<VpnProfile, String> {
         _ => return Err(not_one()),
     }
     let File { profile: shared, .. } = serde_json::from_value(content).map_err(|_| not_one())?;
-    if shared.engine == Engine::Openvpn {
+    if !shareable(shared.engine) {
         return Err(OPENVPN.into());
     }
     if shared.port == 0 {

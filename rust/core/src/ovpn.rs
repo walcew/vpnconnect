@@ -25,9 +25,11 @@ use crate::wording::the_vault;
 /// O que `client` liga, e o Engine sempre faz.
 const IMPLIED: [&str; 3] = ["client", "tls-client", "pull"];
 
-const NO_EFFECT: [&str; 16] = [
+/// As que não mudam a conexão aqui, e as que ajustam o que o app já decide, como a espera entre as tentativas.
+const NO_EFFECT: [&str; 22] = [
     "persist-tun", "persist-key", "nobind", "resolv-retry", "verb", "mute", "float", "mssfix", "sndbuf", "rcvbuf", "auth-nocache",
-    "push-peer-info", "block-outside-dns", "register-dns", "user", "group",
+    "push-peer-info", "block-outside-dns", "register-dns", "user", "group", "connect-retry", "connect-retry-max", "connect-timeout",
+    "server-poll-timeout", "auth-retry", "topology",
 ];
 
 /// As que executam algo, e as que só mudam quando um script roda.
@@ -44,6 +46,9 @@ const DIGESTS: [&str; 4] = ["SHA1", "SHA256", "SHA384", "SHA512"];
 
 const DEFAULT_PORT: u16 = 1194;
 
+/// No lugar do que pode ser um segredo.
+pub const HIDDEN: &str = "…";
+
 /// O que sai de um arquivo aceito. Sem `Debug`, porque leva as chaves.
 pub struct Import {
     /// Sem id; o nome fica vazio se o arquivo não sugere um.
@@ -54,18 +59,37 @@ pub struct Import {
     pub skipped_scripts: Vec<String>,
 }
 
+impl Import {
+    /// Os segredos de um Profile com este usuário: a senha do arquivo é do usuário dele, e não serve a outro.
+    pub fn secrets_for(&self, username: Option<&str>) -> Vec<(Item, Vec<u8>)> {
+        let same = username == self.profile.username.as_deref();
+        self.secrets.iter().filter(|(item, _)| same || *item != Item::Password).cloned().collect()
+    }
+}
+
+/// Um Arquivo de Profile, que não traz segredo nem diretivas.
+impl From<VpnProfile> for Import {
+    fn from(profile: VpnProfile) -> Self {
+        Self { profile, secrets: Vec::new(), ignored_options: Vec::new(), skipped_scripts: Vec::new() }
+    }
+}
+
 /// Por que o arquivo não entra.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refusal {
-    /// Uma diretiva que não é atendida, ou que ninguém conhece.
-    Unsupported { option: String, line: usize },
+    /// Uma diretiva que não é atendida, ou que ninguém conhece. Sem a `option`, a palavra pode ser a senha.
+    Unsupported { option: Option<String>, line: usize },
     Invalid(String),
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Unsupported { option, line } => write!(f, "Line {line} has “{option}”, which VPN Connect does not support."),
+            Refusal::Unsupported { option: None, line } => write!(
+                f,
+                "Line {line} has a word that VPN Connect does not support. It is not shown because it comes right after “auth-user-pass” and may be the password.",
+            ),
+            Refusal::Unsupported { option: Some(option), line } => write!(f, "Line {line} has “{option}”, which VPN Connect does not support."),
             Refusal::Invalid(reason) => f.write_str(reason),
         }
     }
@@ -79,7 +103,7 @@ fn invalid<T>(reason: impl Into<String>) -> Result<T, Refusal> {
 /// dela, porque um texto qualquer pode ter uma linha que começa por `client` ou `remote`. O JSON do Arquivo de Profile
 /// pode ter a palavra sozinha numa linha, entre aspas.
 pub fn recognize(text: &str) -> bool {
-    !text.trim_start().starts_with(['{', '[']) && text.lines().filter_map(words).any(|words| {
+    !profile_file::is_json(text) && text.lines().filter_map(words).any(|words| {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match words[..] {
             ["<ca>" | "<connection>"] => true,
@@ -121,6 +145,18 @@ fn authority(der: &[u8]) -> Option<Authority> {
     });
     let name = common.unwrap_or_else(|| cert.subject().to_string_with_registry(oid_registry()).unwrap_or_default());
     rest.is_empty().then(|| Authority { name, expires_at: DateTime::from_timestamp(cert.validity().not_after.timestamp(), 0) })
+}
+
+/// O que há num arquivo de um dos dois formatos que se importam, distinguidos pelo conteúdo. `path` como no [`parse`].
+pub fn import(bytes: &[u8], path: Option<&Path>) -> Result<Import, Refusal> {
+    let Some(text) = profile_file::decoded(bytes) else { return invalid(profile_file::UNREADABLE) };
+    if recognize(&text) {
+        parse(&text, path)
+    } else if profile_file::is_json(&text) {
+        profile_file::parse(bytes).map(Into::into).map_err(Refusal::Invalid)
+    } else {
+        invalid(profile_file::UNKNOWN)
+    }
 }
 
 /// Lê o arquivo. `path` é onde ele está, para o nome sugerido e os arquivos que ele cita; `None` se veio pela stdin.
@@ -168,14 +204,14 @@ impl Directive {
 
     /// A diretiva não é atendida, com qualquer valor.
     fn unsupported<T>(&self) -> Result<T, Refusal> {
-        Err(Refusal::Unsupported { option: self.name.clone(), line: self.line })
+        Err(Refusal::Unsupported { option: Some(self.name.clone()), line: self.line })
     }
 
     /// Este valor da diretiva não é atendido.
     fn unsupported_value<T>(&self, value: &str) -> Result<T, Refusal> {
         let short = value.len() <= 30 && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
         let option = if short { format!("{} {value}", self.name).trim_end().into() } else { self.name.clone() };
-        Err(Refusal::Unsupported { option, line: self.line })
+        Err(Refusal::Unsupported { option: Some(option), line: self.line })
     }
 }
 
@@ -210,7 +246,8 @@ fn directives(text: &str, before: usize) -> Result<Vec<Directive>, Refusal> {
         }
         let args: Vec<String> = words.collect();
         // O usuário e a senha são as duas linhas seguintes.
-        let loose = args.is_empty() && found.iter().rev().take(2).any(|d| d.name == "auth-user-pass" && d.args.is_empty() && d.block.is_none());
+        let asks = |d: &Directive| d.name == "auth-user-pass" && d.block.is_none() && matches!(d.arg(0), None | Some("[inline]"));
+        let loose = args.is_empty() && found.iter().rev().take(2).any(asks);
         found.push(Directive { line, name: name.into(), args, block: None, loose });
     }
     Ok(found)
@@ -434,6 +471,10 @@ impl Reading<'_> {
             "reneg-sec" => self.openvpn.reneg_sec = Some(d.number()?),
             "ping" => self.openvpn.ping = Some(d.number()?),
             "ping-restart" => self.openvpn.ping_restart = Some(d.number()?),
+            "keepalive" => {
+                self.openvpn.ping = Some(d.number()?);
+                self.openvpn.ping_restart = Some(d.arg(1).and_then(|n| n.parse().ok()).map_or_else(|| d.bad_value(), Ok)?);
+            }
             "explicit-exit-notify" => self.openvpn.explicit_exit_notify = Some(if d.args.is_empty() { 1 } else { d.number()? }),
             "tun-mtu" => self.openvpn.tun_mtu = Some(d.number()?),
             "route" => self.route(d)?,
@@ -469,7 +510,7 @@ impl Reading<'_> {
             name if IMPLIED.contains(&name) => {}
             name if NO_EFFECT.contains(&name) => add(&mut self.ignored, name),
             name if SCRIPTS.contains(&name) => add(&mut self.scripts, name),
-            _ if d.loose => return Err(Refusal::Unsupported { option: "…".into(), line: d.line }),
+            _ if d.loose => return Err(Refusal::Unsupported { option: None, line: d.line }),
             _ => return d.unsupported(),
         }
         Ok(())
@@ -519,7 +560,7 @@ impl Reading<'_> {
         }
         // Um texto comprido, ou sem a extensão que um arquivo tem, pode ser uma chave colada na linha. A mais curta, uma
         // linha da chave estática, tem 32 caracteres.
-        let shown = if file.len() > 100 || (file.len() > 30 && !file.contains('.')) { "…".into() } else { plain(file) };
+        let shown = if file.len() > 100 || (file.len() > 30 && !file.contains('.')) { HIDDEN.into() } else { plain(file) };
         if file.is_empty() || file == "." || file == ".." || file.contains(['/', '\\', ':']) {
             return invalid(format!("Line {line} points “{name}” to “{shown}”. Only a file in the same folder is read, by its name alone."));
         }
@@ -711,7 +752,7 @@ mod tests {
     }
 
     fn unsupported(option: &str, line: usize) -> Refusal {
-        Refusal::Unsupported { option: option.into(), line }
+        Refusal::Unsupported { option: Some(option.into()), line }
     }
 
     fn gateways(text: &str) -> Vec<(String, u16, Proto)> {
@@ -722,11 +763,13 @@ mod tests {
     #[test]
     fn options_with_no_effect_and_scripts_are_listed_once_and_in_order() {
         let none = "persist-tun\npersist-key\nnobind\nresolv-retry infinite\nverb 3\nmute 20\nfloat\nmssfix 1450\nsndbuf 0\nrcvbuf 0\n\
-                    auth-nocache\npush-peer-info\nblock-outside-dns\nregister-dns\nscript-security 2\nuser nobody\ngroup nogroup\n";
+                    auth-nocache\npush-peer-info\nblock-outside-dns\nregister-dns\nscript-security 2\nuser nobody\ngroup nogroup\n\
+                    connect-retry 2 300\nconnect-retry-max 5\nconnect-timeout 30\nserver-poll-timeout 4\nauth-retry interact\ntopology subnet\n";
         let listed = import(&format!("{none}{none}"));
         assert_eq!(listed.ignored_options, [
             "persist-tun", "persist-key", "nobind", "resolv-retry", "verb", "mute", "float", "mssfix", "sndbuf", "rcvbuf", "auth-nocache",
             "push-peer-info", "block-outside-dns", "register-dns", "script-security", "user", "group",
+            "connect-retry", "connect-retry-max", "connect-timeout", "server-poll-timeout", "auth-retry", "topology",
         ]);
         assert_eq!(listed.skipped_scripts, [""; 0]);
 
@@ -758,6 +801,12 @@ mod tests {
         assert_eq!(import("dhcp-option DISABLE-NBT\ndhcp-option WINS 10.8.0.1").ignored_options, ["dhcp-option"]);
         for bad in ["dhcp-option", "dhcp-option DNS", "dhcp-option DOMAIN"] {
             assert!(matches!(refusal(bad), Refusal::Invalid(reason) if reason.contains("Line 4 has “dhcp-option”")), "{bad}");
+        }
+
+        let both = openvpn("keepalive 10 120");
+        assert_eq!((both.ping, both.ping_restart), (Some(10), Some(120)));
+        for bad in ["keepalive", "keepalive 10", "keepalive 10 x"] {
+            assert!(matches!(refusal(bad), Refusal::Invalid(reason) if reason.contains("Line 4 has “keepalive”")), "{bad}");
         }
 
         // O nome antigo da mesma diretiva, e os valores padrão.
@@ -970,8 +1019,14 @@ mod tests {
     #[test]
     fn a_word_that_may_be_the_password_is_not_repeated() {
         for (login, line) in [("hunter2", 4), ("\nhunter2", 5), ("user\nhunter2", 5), ("# john\nuser\n\nhunter2", 7)] {
-            assert_eq!(refusal(login), unsupported("…", line), "{login}");
+            assert_eq!(refusal(login), Refusal::Unsupported { option: None, line }, "{login}");
         }
+        let inline = parse(&file("hunter2").replace("auth-user-pass", "auth-user-pass [inline]"), None).err().unwrap();
+        assert_eq!(inline, Refusal::Unsupported { option: None, line: 4 });
+        assert_eq!(
+            inline.to_string(),
+            "Line 4 has a word that VPN Connect does not support. It is not shown because it comes right after “auth-user-pass” and may be the password.",
+        );
         // A conhecida, a que tem valor e a que está longe do login aparecem.
         for (option, name, line) in [("comp-lzo", "comp-lzo", 4), ("made-up 1", "made-up", 4), ("nobind\nfloat\nmade-up", "made-up", 6)] {
             assert_eq!(refusal(option), unsupported(name, line), "{option}");

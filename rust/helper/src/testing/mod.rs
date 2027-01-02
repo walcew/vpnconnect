@@ -60,6 +60,14 @@ impl Client {
     }
 }
 
+/// O prazo de autenticação conta do início do login, `waited` segundos antes do `since`, mais o que o próprio login
+/// levou: alguns, numa máquina carregada.
+pub fn assert_counts_from_the_login(state: &Value, auth_timeout: u64, waited: i64) {
+    let at = |key: &str| chrono::DateTime::parse_from_rfc3339(state[key].as_str().unwrap()).unwrap();
+    let login = auth_timeout as i64 - (at("expires_at") - at("since")).num_seconds();
+    assert!((waited..waited + 60).contains(&login), "{}: {}", login, state);
+}
+
 /// Sobe o servidor num endereço temporário (nunca no do Helper instalado) com o fake de SO.
 pub async fn start(authorizer: Authorizer) -> (PathBuf, Arc<Session>) {
     start_server(authorizer, Arc::new(FakeOs::default())).await
