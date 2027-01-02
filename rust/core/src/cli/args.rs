@@ -70,7 +70,9 @@ pub enum Cmd {
         OpenVPN Profile: signs in with the client certificate of its .ovpn file, with the password, or with both. A key \
         missing from ", the_vault!(), " fails with CREDENTIALS_MISSING: import the file again. This version connects over TCP, \
         with TLS 1.2 or newer and AES-GCM. A gateway that needs UDP, a control channel key (tls-auth, tls-crypt), another \
-        cipher, compression or a code along with the password is not supported yet, and the error says which.\n\n\
+        cipher, compression or a code along with the password is not supported yet, and the error says which. A Profile \
+        with only a certificate does not come back by itself after a drop yet: with auto-reconnect on, its session ends with \
+        cause \"expired\", and you connect again.\n\n\
         If the session comes up in full tunnel (all of this machine's traffic through the VPN), a warning \
         goes to stderr; the exit code is still 0.\n\n\
         SAML (Fortinet or Check Point): opens the login URL in the default browser and prints it on stderr. \

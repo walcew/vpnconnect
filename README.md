@@ -1,6 +1,6 @@
 # VPN Connect
 
-A lightweight, open-source client for FortiGate SSL-VPN and Check Point VPN on macOS and Windows, with a GUI and a CLI.
+A lightweight, open-source client for FortiGate SSL-VPN, Check Point VPN and OpenVPN (for now over TCP only) on macOS and Windows, with a GUI and a CLI.
 
 ![VPN Connect](docs/screenshots/vpnconnect.png)
 
@@ -8,18 +8,18 @@ A lightweight, open-source client for FortiGate SSL-VPN and Check Point VPN on m
 
 If you've ever used the official FortiClient on macOS, you know the pain: bloated, buggy, and unreliable. Constant crashes, broken updates, and features you never asked for getting in the way of the one thing you need — a VPN connection.
 
-I got tired of depending on it. So I built **VPN Connect** — a minimal, native client with its own Fortinet and Check Point engines, written in Rust, first for macOS and now for Windows too. No telemetry, no bloat, no surprises. Just a clean interface to manage your VPN profiles and connect.
+I got tired of depending on it. So I built **VPN Connect** — a minimal, native client with its own Fortinet, Check Point and OpenVPN engines, written in Rust, first for macOS and now for Windows too. No telemetry, no bloat, no surprises. Just a clean interface to manage your VPN profiles and connect.
 
 The window is native on each system, SwiftUI on macOS and WinUI 3 on Windows: simple and focused, with the profile-based approach of [OpenVPN Connect](https://openvpn.net/client/).
 
 ## Features
 
-- **Two engines** — Fortinet SSL VPN and Check Point (SSL tunnel); each Profile picks its engine when it is created
+- **Three engines** — Fortinet SSL VPN, Check Point (SSL tunnel) and OpenVPN, which [for now connects over TCP only](#openvpn); each Profile picks its engine when it is created
 - **Multiple VPN profiles** — save and switch between different VPN connections
 - **Share a Profile** — export it to a `.vpnconnect` file and send it; whoever gets it imports it, checks the gateway and fills in their own user name and password, which never go in the file
 - **SAML authentication** — full support for SSO/SAML login flows (Fortinet), and the identity provider login in the browser (Check Point)
-- **Password auth** — on both engines, with the password stored in the macOS Keychain or in Windows Credential Manager
-- **Second factor** — one-time password (OTP) on both engines, and FortiToken push on Fortinet
+- **Password auth** — on the three engines, with the password stored in the macOS Keychain or in Windows Credential Manager
+- **Second factor** — one-time password (OTP) on Fortinet and Check Point, and FortiToken push on Fortinet
 - **Networks through the VPN** — limit a Profile to the networks you choose, instead of the routes the gateway sends
 - **Full tunnel warning** — the app and the CLI tell you when all your traffic goes through the VPN
 - **Certificate trust management** — pin server certificates by SHA256 digest
@@ -69,7 +69,7 @@ You need **Windows 11, on x64 or ARM64**. Download the installer for your PC:
 - **x64 (Intel and AMD):** `VPN.Connect_x.x.x_x64.msi`
 - **ARM64 (Snapdragon):** `VPN.Connect_x.x.x_aarch64.msi`
 
-The port is new. The automated tests run on both architectures, with both engines against fake gateways, and the app has also been tried by hand on Windows, with a real gateway too. Not every gateway and sign-in method has been covered, so please [report what you find](https://github.com/walcew/vpnconnect/issues), without gateway addresses or credentials. Windows 10 is not blocked, but it is neither tested nor supported.
+The port is new. The automated tests run on both architectures, with the three engines against fake gateways, and the app has also been tried by hand on Windows, with a real gateway too. Not every gateway and sign-in method has been covered, so please [report what you find](https://github.com/walcew/vpnconnect/issues), without gateway addresses or credentials. Windows 10 is not blocked, but it is neither tested nor supported.
 
 ### The unknown publisher warning
 
