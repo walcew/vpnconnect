@@ -33,7 +33,7 @@ A conexão viva de um Profile com o seu gateway, do login até o Disconnect, ou 
 _Avoid_: Conexão, connection, túnel (o túnel é só a parte de rede da sessão)
 
 **Engine**:
-A implementação de um protocolo de VPN dentro do Helper: faz o login e o túnel e entrega a configuração à camada de rede. São três: o Fortinet SSL VPN, o Check Point (túnel SSL, com o login pelo IdP ou por senha) e o OpenVPN, por enquanto só por TCP. O Profile escolhe o seu na criação (`engine`).
+A implementação de um protocolo de VPN dentro do Helper: faz o login e o túnel e entrega a configuração à camada de rede. São três: o Fortinet SSL VPN, o Check Point (túnel SSL, com o login pelo IdP ou por senha) e o OpenVPN. O Profile escolhe o seu na criação (`engine`).
 _Avoid_: Motor externo, backend, driver
 
 **Login option**:

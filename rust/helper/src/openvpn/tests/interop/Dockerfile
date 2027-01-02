@@ -10,6 +10,8 @@ RUN apk add --no-cache build-base linux-headers openssl-dev lzo-dev lz4-dev libc
   && mkdir /tmp/openvpn && tar -xzf /tmp/openvpn.tar.gz -C /tmp/openvpn --strip-components=1 \
   && cd /tmp/openvpn && ./configure --disable-dco --disable-plugins && make -j"$(nproc)" && make install \
   && rm -r /tmp/openvpn /tmp/openvpn.tar.gz
+# Para o `RELAY` dos testes por UDP.
+RUN apk add --no-cache python3
 # O teste manda pela stdin o script que grava a configuração e sobe o servidor. O fim dela, mesmo com o
 # teste morto, encerra o shell e, com ele, o contêiner.
 ENTRYPOINT ["sh"]

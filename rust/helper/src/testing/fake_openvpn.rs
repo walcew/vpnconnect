@@ -1,10 +1,11 @@
-//! Gateway OpenVPN falso em loopback, por TCP. Fala o canal de controle, com a proteção de uma chave ou sem ela,
+//! Gateway OpenVPN falso em loopback, por TCP ou por UDP. Fala o canal de controle, com a proteção de uma chave ou sem ela,
 //! o TLS do rustls dentro dele, a troca de chaves, o `PUSH_REPLY` e o canal de dados em AES-GCM. Os pacotes são
 //! montados à mão a partir de `docs/openvpn-protocol.md`; só as chaves pela PRF usam o código do Engine,
 //! que tem testes de unidade com valores de fora. Modos novos entram como campos em `OpenVpnOptions`.
 
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,8 +21,9 @@ use rustls::sign::CertifiedKey;
 use rustls::{RootCertStore, ServerConfig, ServerConnection, SupportedProtocolVersion};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 use super::fake_gateway::PROFILE_ID;
 use crate::openvpn::keys::{self, KeySource};
@@ -36,6 +38,13 @@ pub const PUSH: &str = "PUSH_REPLY,route 10.1.0.0 255.255.0.0,dhcp-option DNS 10
                         route-gateway 10.8.0.1,topology subnet,ping 10,ping-restart 120,ifconfig 10.8.0.6 255.255.255.0,peer-id 7,cipher AES-256-GCM";
 /// O conteúdo de um pacote de sondagem.
 pub const PING: [u8; 16] = [0x2a, 0x18, 0x7b, 0xf3, 0x64, 0x1e, 0xb4, 0xcb, 0x07, 0xed, 0x2d, 0x0a, 0x98, 0x1f, 0xc7, 0x48];
+
+/// O conteúdo do aviso de saída que vai pelo canal de dados.
+pub const EXIT: [u8; 17] = [0x28, 0x7f, 0x34, 0x6b, 0xd4, 0xef, 0x7a, 0x81, 0x2d, 0x56, 0xb8, 0xd3, 0xaf, 0xc5, 0x45, 0x9c, 6];
+/// O maior datagrama que uma rede física de 1492, a do PPPoE, leva inteiro: saem os cabeçalhos do IP e do UDP.
+const MAX_DATAGRAM: usize = 1464;
+/// Espera do gateway para mandar de novo, por UDP, o que o cliente não confirmou.
+const RESEND: Duration = Duration::from_millis(200);
 
 const SESSION: [u8; 8] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8];
 
@@ -117,6 +126,8 @@ pub struct OpenVpnOptions {
     pub password: bool,
     /// Recusa a senha logo depois da mensagem de chaves, como o openvpn 2.7, e não na resposta ao `PUSH_REQUEST`, como o 2.4.
     pub refuse_at_once: bool,
+    /// Por TCP, fecha a conexão logo depois de recusar a senha, sem ler o que o cliente ainda mandar.
+    pub slam: bool,
     /// Exige o certificado do cliente.
     pub client_cert: bool,
     pub certificate: GatewayCert,
@@ -129,6 +140,9 @@ pub struct OpenVpnOptions {
     pub control_key: Option<GatewayKey>,
     /// Manda cada pacote de controle três vezes: adulterado, certo e repetido.
     pub noisy: bool,
+    pub udp: bool,
+    /// Por UDP, perde, repete e troca de ordem os pacotes de controle, sempre do mesmo jeito (`Trouble`).
+    pub lossy: bool,
 }
 
 impl Default for OpenVpnOptions {
@@ -137,6 +151,7 @@ impl Default for OpenVpnOptions {
             push: vec![PUSH.into()],
             password: false,
             refuse_at_once: false,
+            slam: false,
             client_cert: false,
             certificate: GatewayCert::Server,
             mute: None,
@@ -145,6 +160,8 @@ impl Default for OpenVpnOptions {
             hang_up: false,
             control_key: None,
             noisy: false,
+            udp: false,
+            lossy: false,
         }
     }
 }
@@ -180,7 +197,7 @@ struct Shared {
     options: OpenVpnOptions,
     tls: Arc<ServerConfig>,
     logins: Mutex<Vec<ClientLogin>>,
-    /// Conteúdos decifrados dos pacotes do cliente, as sondagens inclusive.
+    /// Conteúdos decifrados dos pacotes do cliente, as sondagens inclusive, e as mensagens de controle dele no túnel.
     from_client: mpsc::UnboundedSender<Vec<u8>>,
     orders: tokio::sync::Mutex<mpsc::UnboundedReceiver<Order>>,
     /// Conexões abertas até agora e as que já terminaram.
@@ -195,6 +212,8 @@ pub struct FakeOpenVpn {
     pub client_cert: String,
     pub client_key: String,
     shared: Arc<Shared>,
+    /// Só por UDP: o socket do gateway; None com a porta fechada.
+    socket: watch::Sender<Option<Arc<UdpSocket>>>,
     from_client: tokio::sync::Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
     orders: mpsc::UnboundedSender<Order>,
 }
@@ -268,8 +287,6 @@ impl FakeOpenVpn {
         let tls = Arc::new(builder.with_cert_resolver(Arc::new(FixedCert(Arc::new(CertifiedKey::new(vec![cert], signer))))));
         let (client_cert, client_key) = authority.issue("ana.souza", Some(ExtendedKeyUsagePurpose::ClientAuth));
 
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
         let (from_tx, from_rx) = mpsc::unbounded_channel();
         let (orders, orders_rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
@@ -281,26 +298,32 @@ impl FakeOpenVpn {
             opened: watch::channel(0).0,
             closed: watch::channel(0).0,
         });
-        let accepting = shared.clone();
-        tokio::spawn(async move {
-            loop {
-                let (tcp, _) = listener.accept().await.unwrap();
-                let shared = accepting.clone();
-                shared.opened.send_modify(|n| *n += 1);
-                tokio::spawn(async move {
-                    // Em outra task, para um assert que falhe aqui também contar como conexão encerrada.
-                    let serving = tokio::spawn(serve(tcp, shared.clone()));
-                    let _ = serving.await;
-                    shared.closed.send_modify(|n| *n += 1);
-                });
-            }
-        });
+        let socket = watch::channel(None).0;
+        let port = if shared.options.udp {
+            let bound = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let port = bound.local_addr().unwrap().port();
+            socket.send_replace(Some(Arc::new(bound)));
+            tokio::spawn(deliver(socket.subscribe(), shared.clone()));
+            port
+        } else {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let accepting = shared.clone();
+            tokio::spawn(async move {
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    spawn_serve(Wire::Tcp { stream, buf: Vec::new() }, accepting.clone());
+                }
+            });
+            port
+        };
         Self {
             port,
             authority,
             client_cert: BASE64.encode(&client_cert),
             client_key: BASE64.encode(client_key.secret_der()),
             shared,
+            socket,
             from_client: tokio::sync::Mutex::new(from_rx),
             orders,
         }
@@ -323,7 +346,7 @@ impl FakeOpenVpn {
         json!({
             "id": PROFILE_ID, "engine": "openvpn", "host": "127.0.0.1", "port": self.port, "auth": "password", "username": USERNAME,
             "openvpn": {
-                "remotes": [{"host": "127.0.0.1", "port": self.port, "proto": "tcp"}],
+                "remotes": [{"host": "127.0.0.1", "port": self.port, "proto": if self.shared.options.udp { "udp" } else { "tcp" }}],
                 "ca": [self.ca()],
                 "remote_cert_tls": true,
                 "control_key": key.map(|k| json!({"kind": k.kind, "direction": k.direction.map(|d| 1 - d)})),
@@ -350,6 +373,11 @@ impl FakeOpenVpn {
             .await
             .expect("timeout waiting for a packet from the client")
             .unwrap()
+    }
+
+    /// Quantos conteúdos do cliente ainda não foram lidos.
+    pub fn received(&self) -> usize {
+        self.from_client.try_lock().unwrap().len()
     }
 
     pub fn send_ip(&self, packet: Vec<u8>) {
@@ -379,6 +407,28 @@ impl FakeOpenVpn {
         let _ = self.orders.send(Order::RestartNumbers);
     }
 
+    /// Por UDP, fecha a porta: o sistema passa a responder ao cliente que não há ninguém nela.
+    pub async fn close_port(&self) {
+        self.socket.send_replace(None);
+        let probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        probe.connect((Ipv4Addr::LOCALHOST, self.port)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let _ = probe.send(&[0]).await;
+                if let Ok(Err(_)) = tokio::time::timeout(Duration::from_millis(20), probe.recv(&mut [0])).await {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the port is still open");
+    }
+
+    /// Abre a porta de novo, com as conexões de antes.
+    pub async fn reopen_port(&self) {
+        self.socket.send_replace(Some(Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, self.port)).await.unwrap())));
+    }
+
     /// Fecha o túnel aberto.
     pub fn hang_up(&self) {
         let _ = self.orders.send(Order::HangUp);
@@ -387,6 +437,11 @@ impl FakeOpenVpn {
     /// Espera o cliente abrir a primeira conexão.
     pub async fn opened(&self) {
         wait_for_one(&self.shared.opened).await;
+    }
+
+    /// O cliente já abriu alguma conexão.
+    pub fn was_opened(&self) -> bool {
+        *self.shared.opened.borrow() > 0
     }
 
     /// Espera o cliente encerrar a primeira conexão.
@@ -399,6 +454,151 @@ async fn wait_for_one(count: &watch::Sender<usize>) {
     tokio::time::timeout(Duration::from_secs(5), count.subscribe().wait_for(|n| *n > 0)).await.expect("timeout waiting for the connection").unwrap();
 }
 
+fn spawn_serve(wire: Wire, shared: Arc<Shared>) {
+    shared.opened.send_modify(|n| *n += 1);
+    tokio::spawn(async move {
+        // Em outra task, para um assert que falhe aqui também contar como conexão encerrada.
+        let _ = tokio::spawn(serve(wire, shared.clone())).await;
+        shared.closed.send_modify(|n| *n += 1);
+    });
+}
+
+/// Por UDP, entrega cada datagrama à conexão do endereço de onde ele veio; um endereço novo abre outra.
+async fn deliver(mut socket: watch::Receiver<Option<Arc<UdpSocket>>>, shared: Arc<Shared>) {
+    let mut clients: HashMap<SocketAddr, mpsc::UnboundedSender<Vec<u8>>> = HashMap::new();
+    let mut buf = vec![0; 65536];
+    loop {
+        let current = socket.borrow_and_update().clone();
+        let received = async {
+            match &current {
+                Some(socket) => socket.recv_from(&mut buf).await,
+                None => std::future::pending().await,
+            }
+        };
+        let (len, from) = tokio::select! {
+            changed = socket.changed() => match changed {
+                Ok(()) => continue,
+                Err(_) => return,
+            },
+            // No Windows, o erro é de um cliente que já fechou a porta dele.
+            received = received => match received {
+                Ok(received) => received,
+                Err(_) => continue,
+            },
+        };
+        let client = clients.entry(from).or_insert_with(|| {
+            let (tx, packets) = mpsc::unbounded_channel();
+            let trouble = || shared.options.lossy.then(Trouble::default);
+            let wire = Wire::Udp { socket: socket.clone(), client: from, packets, arrived: VecDeque::new(), inbound: trouble(), outbound: trouble() };
+            spawn_serve(wire, shared.clone());
+            tx
+        });
+        let _ = client.send(buf[..len].to_vec());
+    }
+}
+
+/// Uma rede ruim sem sorteio: de cada cinco pacotes de controle, perde o primeiro, repete o segundo e entrega o
+/// terceiro depois do quarto.
+#[derive(Default)]
+struct Trouble {
+    count: usize,
+    held: Option<Vec<u8>>,
+}
+
+impl Trouble {
+    fn pass(&mut self, packet: Vec<u8>) -> Vec<Vec<u8>> {
+        self.count += 1;
+        match self.count % 5 {
+            1 => Vec::new(),
+            2 => vec![packet.clone(), packet],
+            3 => {
+                self.held = Some(packet);
+                Vec::new()
+            }
+            _ => [Some(packet), self.held.take()].into_iter().flatten().collect(),
+        }
+    }
+}
+
+/// Por onde os pacotes passam.
+enum Wire {
+    Tcp { stream: TcpStream, buf: Vec<u8> },
+    Udp {
+        socket: watch::Receiver<Option<Arc<UdpSocket>>>,
+        client: SocketAddr,
+        packets: mpsc::UnboundedReceiver<Vec<u8>>,
+        /// Os que já passaram pela rede ruim.
+        arrived: VecDeque<Vec<u8>>,
+        inbound: Option<Trouble>,
+        outbound: Option<Trouble>,
+    },
+}
+
+fn is_data(packet: &[u8]) -> bool {
+    matches!(packet[0] >> 3, 6 | 9)
+}
+
+impl Wire {
+    fn is_udp(&self) -> bool {
+        matches!(self, Wire::Udp { .. })
+    }
+
+    /// O próximo pacote; None quando o cliente fecha a conexão, o que por UDP não se vê. Pode ser cancelado.
+    async fn recv(&mut self) -> Option<Vec<u8>> {
+        match self {
+            Wire::Tcp { stream, buf } => loop {
+                if buf.len() >= 2 {
+                    let end = 2 + usize::from(u16::from_be_bytes([buf[0], buf[1]]));
+                    if buf.len() >= end {
+                        return Some(buf.drain(..end).skip(2).collect());
+                    }
+                }
+                if stream.read_buf(buf).await.ok()? == 0 {
+                    return None;
+                }
+            },
+            Wire::Udp { packets, arrived, inbound, .. } => loop {
+                if let Some(packet) = arrived.pop_front() {
+                    return Some(packet);
+                }
+                let packet = packets.recv().await?;
+                assert!(packet.len() <= MAX_DATAGRAM, "datagram of {} bytes", packet.len());
+                match inbound {
+                    Some(trouble) if !is_data(&packet) => arrived.extend(trouble.pass(packet)),
+                    _ => arrived.push_back(packet),
+                }
+            },
+        }
+    }
+
+    async fn send(&mut self, packet: &[u8]) {
+        match self {
+            Wire::Tcp { stream, .. } => {
+                let _ = stream.write_all(&[&(packet.len() as u16).to_be_bytes()[..], packet].concat()).await;
+            }
+            Wire::Udp { socket, client, outbound, .. } => {
+                let packets = match outbound {
+                    Some(trouble) if !is_data(packet) => trouble.pass(packet.to_vec()),
+                    _ => vec![packet.to_vec()],
+                };
+                let socket = socket.borrow().clone();
+                for packet in packets {
+                    if let Some(socket) = &socket {
+                        let _ = socket.send_to(&packet, *client).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fecha só o lado que escreve: fechar com bytes por ler viraria um reset, e não um fim.
+    async fn hang_up(&mut self) {
+        if let Wire::Tcp { stream, .. } = self {
+            let _ = stream.shutdown().await;
+        }
+    }
+}
+
 /// O mesmo pacote com o último bit trocado.
 fn forged(packet: &[u8]) -> Vec<u8> {
     let mut packet = packet.to_vec();
@@ -406,7 +606,8 @@ fn forged(packet: &[u8]) -> Vec<u8> {
     packet
 }
 
-/// A proteção do canal de controle do lado do gateway, com os números como os de um openvpn por TCP: em sequência.
+/// A proteção do canal de controle do lado do gateway, com os números em sequência, como num openvpn por TCP.
+/// Por UDP eles podem faltar e vir fora de ordem, e o repetido é descartado.
 struct Guard {
     key: GatewayKey,
     /// Os 256 bytes em uso; no `tls-crypt-v2`, só depois do primeiro pacote.
@@ -415,11 +616,13 @@ struct Guard {
     time: u32,
     /// O número e o horário do último pacote do cliente.
     received: Option<(u32, [u8; 4])>,
+    udp: bool,
+    seen: HashSet<u32>,
 }
 
 impl Guard {
-    fn new(key: GatewayKey) -> Self {
-        Self { key, secret: static_key(), sent: 0, time: 0x6a00_0000, received: None }
+    fn new(key: GatewayKey, udp: bool) -> Self {
+        Self { key, secret: static_key(), sent: 0, time: 0x6a00_0000, received: None, udp, seen: HashSet::new() }
     }
 
     /// A metade da chave que cada lado usa para mandar: a do gateway e a do cliente.
@@ -490,7 +693,14 @@ impl Guard {
             None if self.key.kind == "tls-crypt-v2" => 0x0f00_0000,
             None => 1,
         };
-        assert_eq!(id, next, "replay number out of order");
+        if self.udp {
+            assert!(self.key.kind != "tls-crypt-v2" || id >> 8 == 0x0f_0000, "the reset lost the mark of its number");
+            if !self.seen.insert(id) {
+                return None;
+            }
+        } else {
+            assert_eq!(id, next, "replay number out of order");
+        }
         assert!(self.received.is_none_or(|(_, before)| before == time), "the time of the numbers changed");
         self.received = Some((id, time));
         Some([header, &body].concat())
@@ -499,13 +709,20 @@ impl Guard {
 
 /// O lado do gateway numa conexão.
 struct Peer {
-    tcp: TcpStream,
-    buf: Vec<u8>,
+    wire: Wire,
     tls: ServerConnection,
     client: [u8; 8],
     next_id: u32,
     /// O próximo número que o cliente deve mandar.
     expected: u32,
+    /// Os números que já chegaram, do mais novo para o mais velho.
+    received: VecDeque<u32>,
+    owes_ack: bool,
+    /// Por UDP, os que chegaram antes da vez.
+    early: BTreeMap<u32, Vec<u8>>,
+    /// Por UDP, os pacotes que o cliente ainda não confirmou, com o número de cada um.
+    unacked: Vec<(u32, Vec<u8>)>,
+    resend_at: Instant,
     guard: Option<Guard>,
     noisy: bool,
     /// O último pacote de controle mandado, como saiu.
@@ -513,23 +730,29 @@ struct Peer {
 }
 
 impl Peer {
-    /// O próximo pacote; None quando o cliente fecha. Pode ser cancelado.
+    /// O próximo pacote; None quando o cliente fecha. Pode ser cancelado. Por UDP, enquanto espera, manda de novo
+    /// o que falta confirmar.
     async fn recv(&mut self) -> Option<Vec<u8>> {
         loop {
-            if self.buf.len() >= 2 {
-                let end = 2 + usize::from(u16::from_be_bytes([self.buf[0], self.buf[1]]));
-                if self.buf.len() >= end {
-                    return Some(self.buf.drain(..end).skip(2).collect());
+            tokio::select! {
+                packet = self.wire.recv() => return packet,
+                _ = tokio::time::sleep_until(self.resend_at), if !self.unacked.is_empty() => {
+                    self.resend_at = Instant::now() + RESEND;
+                    for (_, packet) in self.unacked.clone() {
+                        self.send_control(packet).await;
+                    }
                 }
-            }
-            if self.tcp.read_buf(&mut self.buf).await.ok()? == 0 {
-                return None;
             }
         }
     }
 
-    async fn send(&mut self, packet: &[u8]) {
-        let _ = self.tcp.write_all(&[&(packet.len() as u16).to_be_bytes()[..], packet].concat()).await;
+    /// Manda um pacote numerado, que por UDP é repetido até o cliente o confirmar.
+    async fn send_reliable(&mut self, id: u32, packet: Vec<u8>) {
+        if self.wire.is_udp() {
+            self.resend_at = Instant::now() + RESEND;
+            self.unacked.push((id, packet.clone()));
+        }
+        self.send_control(packet).await;
     }
 
     /// Protege e manda um pacote de controle.
@@ -537,10 +760,10 @@ impl Peer {
         self.last = self.guard.as_mut().map_or(packet.clone(), |g| g.seal(&packet));
         let packet = self.last.clone();
         if self.noisy {
-            self.send(&forged(&packet)).await;
-            self.send(&packet).await;
+            self.wire.send(&forged(&packet)).await;
+            self.wire.send(&packet).await;
         }
-        self.send(&packet).await;
+        self.wire.send(&packet).await;
     }
 
     /// Tira a proteção de um pacote de controle; None se ele não confere.
@@ -555,8 +778,9 @@ impl Peer {
     async fn control(&mut self, tls: &[u8]) {
         for payload in tls.chunks(1000) {
             let packet = [&[4 << 3][..], &SESSION, &[0], &self.next_id.to_be_bytes(), payload].concat();
+            let id = self.next_id;
             self.next_id += 1;
-            self.send_control(packet).await;
+            self.send_reliable(id, packet).await;
         }
     }
 
@@ -573,14 +797,26 @@ impl Peer {
         self.flush().await;
     }
 
-    /// Lê um pacote de controle do cliente, confirma e devolve os bytes do TLS; vazio se é só confirmação.
-    async fn accept(&mut self, packet: Vec<u8>) -> Vec<u8> {
+    /// Confirma o que chegou.
+    async fn acknowledge(&mut self) {
+        if std::mem::take(&mut self.owes_ack) {
+            // O openvpn 2.7 repete as confirmações anteriores, da mais nova para a mais velha; o número 0 é o do reset.
+            let numbers: Vec<u8> = self.received.iter().flat_map(|id| id.to_be_bytes()).collect();
+            let client = self.client;
+            self.send_control([&[5 << 3][..], &SESSION, &[self.received.len() as u8], &numbers, &client].concat()).await;
+        }
+    }
+
+    /// Lê um pacote de controle do cliente, a confirmar por `acknowledge`, e devolve os bytes do TLS; vazio se é só confirmação.
+    fn accept(&mut self, packet: Vec<u8>) -> Vec<u8> {
         assert!(packet.len() <= 1250, "control packet of {} bytes", packet.len());
         let Some(packet) = self.open(packet) else { return Vec::new() };
         assert_eq!(packet[1..9], self.client, "packet from another session");
         let acks = usize::from(packet[9]);
         assert!(acks <= 8, "{} acks in a packet", acks);
         let mut at = 10 + 4 * acks;
+        let numbers: Vec<u32> = packet[10..at].chunks(4).map(|n| u32::from_be_bytes(n.try_into().unwrap())).collect();
+        self.unacked.retain(|(id, _)| !numbers.contains(id));
         if acks > 0 {
             assert_eq!(packet[at..at + 8], SESSION, "acks for another session");
             at += 8;
@@ -593,37 +829,67 @@ impl Peer {
             }
             // CONTROL_V1, ou CONTROL_WKC_V1 no lugar do primeiro, se o gateway o pediu
             32 | 88 => {
-                let resend = self.expected == 1 && self.guard.as_ref().is_some_and(|g| g.key.resend);
+                let id = u32::from_be_bytes(packet[at..at + 4].try_into().unwrap());
+                let resend = id == 1 && self.guard.as_ref().is_some_and(|g| g.key.resend);
                 assert_eq!(packet[0] == 88, resend, "wrapped key not asked for, or missing");
-                assert!(!resend || acks > 0, "the wrapped key came without the ack");
-                let id: [u8; 4] = packet[at..at + 4].try_into().unwrap();
-                assert_eq!(u32::from_be_bytes(id), self.expected, "packet out of order");
-                self.expected += 1;
-                // O openvpn 2.7 repete as confirmações anteriores, da mais nova para a mais velha; o número 0 é o do reset.
-                let acks: Vec<u32> = (0..self.expected).rev().take(8).collect();
-                let numbers: Vec<u8> = acks.iter().flat_map(|id| id.to_be_bytes()).collect();
-                let client = self.client;
-                self.send_control([&[5 << 3][..], &SESSION, &[acks.len() as u8], &numbers, &client].concat()).await;
-                packet[at + 4..].to_vec()
+                // Por UDP, o openvpn só cria a sessão com a prova de que o cliente recebeu o reset dele.
+                if self.expected == 1 && self.wire.is_udp() && !(id == 1 && numbers.contains(&0)) {
+                    return Vec::new();
+                }
+                assert!(!resend || numbers.contains(&0), "the wrapped key came without the ack");
+                if self.wire.is_udp() {
+                    assert!(id < self.expected + 4, "more than 4 packets without an ack");
+                } else {
+                    assert_eq!(id, self.expected, "packet out of order");
+                }
+                if id >= self.expected {
+                    self.early.insert(id, packet[at + 4..].to_vec());
+                }
+                let mut tls = Vec::new();
+                while let Some(payload) = self.early.remove(&self.expected) {
+                    tls.extend(payload);
+                    self.expected += 1;
+                }
+                self.received.retain(|seen| *seen != id);
+                self.received.push_front(id);
+                self.received.truncate(8);
+                self.owes_ack = true;
+                tls
             }
+            // O reset de novo, por UDP: a resposta a ele já é repetida até a confirmação.
+            56 | 80 if self.wire.is_udp() => Vec::new(),
             other => panic!("unexpected packet type {}", other >> 3),
         }
+    }
+
+    /// Lê um pacote de controle e devolve a mensagem que ele completou, vazia se nenhuma; None se o TLS falhou. Aí,
+    /// como no openvpn, o pacote não ganha uma confirmação à parte: por TCP vai só o alerta; por UDP, nada.
+    async fn read(&mut self, packet: Vec<u8>) -> Option<Vec<u8>> {
+        let bytes = self.accept(packet);
+        let mut unread = &bytes[..];
+        let mut message = Vec::new();
+        while !unread.is_empty() {
+            self.tls.read_tls(&mut unread).unwrap();
+            let processed = self.tls.process_new_packets();
+            if processed.is_err() {
+                if !self.wire.is_udp() {
+                    self.flush().await;
+                }
+                return None;
+            }
+            self.acknowledge().await;
+            self.flush().await;
+            let _ = self.tls.reader().read_to_end(&mut message);
+        }
+        self.acknowledge().await;
+        Some(message)
     }
 
     /// Espera a próxima mensagem do cliente no canal de controle.
     async fn message(&mut self) -> Option<Vec<u8>> {
         loop {
             let packet = self.recv().await?;
-            let bytes = self.accept(packet).await;
-            let mut unread = &bytes[..];
-            let mut message = Vec::new();
-            while !unread.is_empty() {
-                self.tls.read_tls(&mut unread).unwrap();
-                let processed = self.tls.process_new_packets();
-                self.flush().await;
-                processed.ok()?;
-                let _ = self.tls.reader().read_to_end(&mut message);
-            }
+            let message = self.read(packet).await?;
             if !message.is_empty() {
                 return Some(message);
             }
@@ -632,7 +898,7 @@ impl Peer {
 
     /// Lê sem responder até o cliente fechar.
     async fn stay_mute(&mut self) -> Option<()> {
-        while self.recv().await.is_some() {}
+        while self.wire.recv().await.is_some() {}
         None
     }
 }
@@ -646,16 +912,20 @@ fn take_text(rest: &mut &[u8]) -> String {
     String::from_utf8(text.strip_suffix(b"\0").unwrap_or_default().to_vec()).unwrap()
 }
 
-async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
+async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
     let options = &shared.options;
     let mut peer = Peer {
-        tcp,
-        buf: Vec::new(),
         tls: ServerConnection::new(shared.tls.clone()).unwrap(),
         client: [0; 8],
         next_id: 1,
         expected: 1,
-        guard: options.control_key.clone().map(Guard::new),
+        received: VecDeque::from([0]),
+        owes_ack: false,
+        early: BTreeMap::new(),
+        unacked: Vec::new(),
+        resend_at: Instant::now(),
+        guard: options.control_key.clone().map(|key| Guard::new(key, wire.is_udp())),
+        wire,
         noisy: options.noisy,
         last: Vec::new(),
     };
@@ -663,7 +933,7 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
     let reset = peer.recv().await?;
     let Some(reset) = peer.open(reset) else {
         // Com a chave errada, o openvpn fecha a conexão por TCP; por UDP, ele se cala.
-        return if options.mute == Some(Mute::Reset) { peer.stay_mute().await } else { None };
+        return if options.udp || options.mute == Some(Mute::Reset) { peer.stay_mute().await } else { None };
     };
     let key = options.control_key.as_ref();
     let op = if key.is_some_and(|k| k.kind == "tls-crypt-v2") { 10 } else { 7 };
@@ -676,14 +946,16 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
     // A resposta, tipo 8, confirma o pedido e é a de número 0.
     // O conteúdo, só no `tls-crypt-v2`: tipo 1, 2 bytes, e o bit que pede a chave de novo.
     let flags: &[u8] = if key.is_some_and(|k| k.resend) { &[0, 1, 0, 2, 0, 1] } else { &[] };
-    peer.send_control([&[8 << 3][..], &SESSION, &[1], &[0; 4], &client, &[0; 4], flags].concat()).await;
+    peer.send_reliable(0, [&[8 << 3][..], &SESSION, &[1], &[0; 4], &client, &[0; 4], flags].concat()).await;
     if options.mute == Some(Mute::Tls) {
         return peer.stay_mute().await;
     }
     if let Some(answer) = options.raw_tls {
         loop {
             let packet = peer.recv().await?;
-            if !peer.accept(packet).await.is_empty() {
+            let tls = peer.accept(packet);
+            peer.acknowledge().await;
+            if !tls.is_empty() {
                 peer.control(answer).await;
             }
         }
@@ -708,8 +980,7 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
     let accepted = !options.password || (login.username == USERNAME && login.password == PASSWORD);
     shared.logins.lock().unwrap().push(login);
     if options.hang_up {
-        // Fecha só o lado que escreve: fechar com bytes por ler viraria um reset, e não um fim.
-        let _ = peer.tcp.shutdown().await;
+        peer.wire.hang_up().await;
         return peer.stay_mute().await;
     }
     if options.mute == Some(Mute::Keys) {
@@ -726,6 +997,9 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
     }
     if !accepted {
         peer.say(b"AUTH_FAILED\0").await;
+        if options.slam {
+            return None;
+        }
         return peer.stay_mute().await;
     }
     for part in &options.push {
@@ -744,31 +1018,35 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
         tokio::select! {
             packet = peer.recv() => {
                 let packet = packet?;
-                if matches!(packet[0] >> 3, 6 | 9) {
-                    let _ = shared.from_client.send(data.open(packet));
-                } else {
-                    let _ = peer.accept(packet).await;
+                if is_data(&packet) {
+                    let _ = shared.from_client.send(data.open(packet, options.udp));
+                    continue;
+                }
+                let message = peer.read(packet).await?;
+                // O `PUSH_REQUEST` repetido antes da resposta ainda pode chegar.
+                if !message.is_empty() && message != b"PUSH_REQUEST\0" {
+                    let _ = shared.from_client.send(message);
                 }
             }
             Some(order) = orders.recv() => match order {
-                Order::Ip(ip) => peer.send(&data.seal(&ip)).await,
+                Order::Ip(ip) => peer.wire.send(&data.seal(&ip)).await,
                 Order::Twice(ip) => {
                     let packet = data.seal(&ip);
-                    peer.send(&packet).await;
-                    peer.send(&packet).await;
+                    peer.wire.send(&packet).await;
+                    peer.wire.send(&packet).await;
                 }
                 Order::Say(message) => peer.say(&[message.as_bytes(), b"\0"].concat()).await,
                 Order::Control(packet) => peer.send_control(packet).await,
                 Order::Stale => {
                     let (forged, sent) = (forged(&peer.last), peer.last.clone());
-                    peer.send(&forged).await;
-                    peer.send(&sent).await;
+                    peer.wire.send(&forged).await;
+                    peer.wire.send(&sent).await;
                     if let Some(guard) = &mut peer.guard {
                         // Uma confirmação do reset, com número que o cliente ainda não viu.
                         guard.time -= 1;
                         let old = guard.seal(&[&[5 << 3][..], &SESSION, &[1], &[0; 4], &peer.client].concat());
                         guard.time += 1;
-                        peer.send(&old).await;
+                        peer.wire.send(&old).await;
                     }
                 },
                 Order::RestartNumbers => {
@@ -776,7 +1054,7 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
                     (guard.time, guard.sent) = (guard.time + 1, 0);
                 }
                 Order::HangUp => {
-                    let _ = peer.tcp.shutdown().await;
+                    peer.wire.hang_up().await;
                     return peer.stay_mute().await;
                 }
             }
@@ -814,11 +1092,12 @@ impl Data {
     }
 
     /// Cabeçalho, número, autenticação e o conteúdo cifrado, nesta ordem.
-    fn open(&mut self, packet: Vec<u8>) -> Vec<u8> {
+    fn open(&mut self, packet: Vec<u8>, may_lose: bool) -> Vec<u8> {
         let rest = packet.strip_prefix(&self.header[..]).expect("unexpected data header");
         let id: [u8; 4] = rest[..4].try_into().unwrap();
-        self.received += 1;
-        assert_eq!(u32::from_be_bytes(id), self.received, "packet number out of order");
+        let number = u32::from_be_bytes(id);
+        assert!(if may_lose { number > self.received } else { number == self.received + 1 }, "packet number out of order");
+        self.received = number;
         // O ring espera a autenticação no fim.
         let mut sealed = [&rest[20..], &rest[4..20]].concat();
         self.from_client.0.open_in_place(Self::nonce(id, &self.from_client.1), self.aad(id), &mut sealed).expect("forged packet").to_vec()
