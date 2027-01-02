@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use crate::engine::clean;
 use crate::net::{Route, TunnelConfig};
-use crate::profile::OpenVpn;
+use crate::profile::{Framing, OpenVpn};
 use crate::validation::is_valid_hostname;
 use crate::LogFn;
 
@@ -30,6 +30,8 @@ pub struct Settings {
     pub peer_id: Option<u32>,
     /// A cifra que o gateway escolheu; None se ele não negocia.
     pub cipher: Option<String>,
+    /// O enquadramento de compressão do gateway ou, se ele não diz, o do arquivo.
+    pub framing: Option<Framing>,
     /// As chaves saem do exportador do TLS, e não da PRF.
     pub exporter: bool,
     /// O aviso de saída vai pelo canal de controle, e não pelo de dados.
@@ -75,14 +77,20 @@ impl Settings {
                 Some(g) == address("route-gateway", 0) || network(g, own.mask) == Some(own)
             }),
         };
+        let framing = match options.iter().rev().find(|o| matches!(o.first(), Some(&("compress" | "comp-lzo")))).map(Vec::as_slice) {
+            None => file.compress,
+            Some(["comp-lzo", "no"]) => Some(Framing::Lzo),
+            Some(["compress"] | ["compress", "stub"]) => Some(Framing::Stub),
+            Some(["compress", "stub-v2"]) => Some(Framing::StubV2),
+            Some(real) => return Err(format!("The gateway requires compression ({}), which is not supported", clean(&real.join(" ")))),
+        };
         // Uma linha no log por motivo, com tudo o que ele deixou de fora.
         let mut ignored: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut ignore = |what, option: &[&str]| ignored.entry(what).or_default().push(clean(&option.join(" ")));
         for option in &options {
             match option.as_slice() {
                 ["ifconfig" | "topology" | "route-gateway" | "tun-mtu" | "ping" | "ping-restart" | "peer-id" | "cipher", ..] => {}
-                ["key-derivation" | "protocol-flags" | "explicit-exit-notify", ..] => {}
-                ["compress" | "comp-lzo", ..] => return Err("The gateway asked for compression, which is not supported yet".into()),
+                ["key-derivation" | "protocol-flags" | "explicit-exit-notify" | "compress" | "comp-lzo", ..] => {}
                 ["route" | "route-ipv6" | "redirect-gateway" | "dhcp-option", ..] if file.route_nopull => {
                     ignore("routes and DNS, because the .ovpn file has route-nopull", option);
                 }
@@ -135,6 +143,7 @@ impl Settings {
             ping_restart: number("ping-restart").or(file.ping_restart).or(Some(DEFAULT_PING_RESTART)).filter(|s| *s > 0),
             peer_id: number("peer-id"),
             cipher: pushed("cipher").and_then(|c| c.first()).map(|c| c.to_ascii_uppercase()),
+            framing,
             exporter: has_flag("key-derivation", "tls-ekm") || has_flag("protocol-flags", "tls-ekm"),
             exit_by_control: has_flag("protocol-flags", "cc-exit"),
             exit_notices: number("explicit-exit-notify").or(file.explicit_exit_notify).unwrap_or(1).min(MAX_EXIT_NOTICES),

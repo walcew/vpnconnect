@@ -134,9 +134,6 @@ impl OpenVpn {
         if file.static_challenge.is_some() {
             return Err("This gateway asks for a code along with the password, which is not supported yet".into());
         }
-        if file.compress.is_some() {
-            return Err("This gateway uses compression framing, which is not supported yet".into());
-        }
         if file.remotes.is_empty() {
             return Err("The Profile has no gateway".into());
         }
@@ -196,7 +193,14 @@ impl OpenVpn {
         let both = ["AES-256-GCM", "AES-128-GCM"].iter().all(|name| self.ciphers.iter().any(|c| c.is_called(name)));
         let both = if both { "IV_NCP=2\n" } else { "" };
         let ciphers: Vec<_> = self.ciphers.iter().map(|c| c.name).collect();
-        format!("IV_GUI_VER=VPN Connect {}\nIV_PROTO={}\n{}IV_CIPHERS={}\n", env!("CARGO_PKG_VERSION"), PROTOCOL_FLAGS, both, ciphers.join(":"))
+        // Os `STUB` dizem que o enquadramento de compressão é entendido; comprimir, nunca.
+        format!(
+            "IV_GUI_VER=VPN Connect {}\nIV_PROTO={}\n{}IV_CIPHERS={}\nIV_LZO_STUB=1\nIV_COMP_STUB=1\nIV_COMP_STUBv2=1\n",
+            env!("CARGO_PKG_VERSION"),
+            PROTOCOL_FLAGS,
+            both,
+            ciphers.join(":")
+        )
     }
 
     /// A mensagem de chaves do cliente, que leva também o usuário, a senha e as informações dele.
@@ -205,11 +209,13 @@ impl OpenVpn {
         // O gateway compara a linha com a dele e só registra as diferenças.
         let cipher = fallback(&self.file).and_then(|name| data::cipher(name)).unwrap_or(self.ciphers[0]);
         let options = format!(
-            "V4,dev-type tun,tun-mtu 1500,proto {},cipher {},auth {},keysize {},key-method 2,tls-client",
+            "V4,dev-type tun,tun-mtu 1500,proto {}{},cipher {},auth {},keysize {},key-method 2,tls-client",
             match proto {
                 Proto::Udp => "UDPv4",
                 Proto::Tcp => "TCPv4_CLIENT",
             },
+            // Assim a linha anuncia qualquer enquadramento de compressão, e não só o deste nome.
+            if self.file.compress.is_some() { ",comp-lzo" } else { "" },
             cipher.name,
             if cipher.is_cbc() { self.file.auth.as_deref().unwrap_or("SHA1") } else { "[null-digest]" },
             cipher.key_bits
@@ -300,7 +306,7 @@ impl OpenVpn {
             let peer = channel.control.peer.ok_or_else(|| Failure::end("The gateway has no session"))?;
             keys::from_sources(&ours, &theirs, &channel.control.session, &peer)
         };
-        let data = DataChannel::new(cipher, self.digest, &keys, settings.peer_id);
+        let data = DataChannel::new(cipher, self.digest, settings.framing, &keys, settings.peer_id);
         let max_packet = match channel.link.proto() {
             Proto::Udp => MAX_PACKET_UDP,
             Proto::Tcp => MAX_PACKET_TCP,
@@ -547,6 +553,7 @@ async fn run(
     let interval = |seconds: Option<u32>| Duration::from_secs(seconds.unwrap_or(NEVER).into());
     let (ping, silence) = (interval(settings.ping), interval(settings.ping_restart));
     let (mut sent, mut heard) = (Instant::now(), Instant::now());
+    let mut warned = false;
     loop {
         let out = tokio::select! {
             packet = channel.next() => {
@@ -555,8 +562,14 @@ async fn run(
                     Err(e) => return format!("Tunnel dropped: {}", e),
                 };
                 if control::is_data(&packet) {
-                    let Some(ip) = data.open(&packet) else { continue };
+                    let Some(content) = data.open(&packet) else { continue };
                     heard = Instant::now();
+                    let Some(ip) = data.unframe(content) else {
+                        if !std::mem::replace(&mut warned, true) {
+                            log("dropping packets from the gateway that are compressed or have another compression framing".into());
+                        }
+                        continue;
+                    };
                     // Só IPv4 vai para a interface. A sondagem e os outros avisos do protocolo não são pacotes IP.
                     if ip.first().is_some_and(|b| b >> 4 == 4) {
                         // A interface já pode ter sido desfeita no teardown.

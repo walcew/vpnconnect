@@ -174,6 +174,89 @@ async fn forged_malformed_and_repeated_aes_cbc_packets_are_dropped() {
     assert_eq!(inbound(&mut iface).await, ip_packet(b"last"));
 }
 
+#[tokio::test]
+async fn compression_framing_comes_from_the_gateway_or_else_from_the_file() {
+    for (pushed, file, framing) in [
+        ("comp-lzo no", Value::Null, "lzo"),
+        ("compress", Value::Null, "stub"),
+        ("compress stub", Value::Null, "stub"),
+        ("compress stub-v2", Value::Null, "stub-v2"),
+        // O gateway não diz: vale o do arquivo.
+        ("", json!("lzo"), "lzo"),
+        ("", json!("stub"), "stub"),
+        ("", json!("stub-v2"), "stub-v2"),
+        // Ele diz outro: vale o dele.
+        ("compress stub-v2", json!("lzo"), "stub-v2"),
+        ("comp-lzo no", json!("stub"), "lzo"),
+    ] {
+        for cipher in ["AES-256-GCM", "AES-128-CBC"] {
+            let push = vec![format!("{},cipher {},{}", PUSH_NO_CIPHER, cipher, pushed)];
+            let gw = FakeOpenVpn::start(OpenVpnOptions { push, framing, ..Default::default() }).await;
+            let (path, _session, os) = start_with_os(FakeOs::default()).await;
+            let mut c = client(&path).await;
+            let mut profile = gw.profile_with("compress", file.clone());
+            profile["openvpn"]["data_ciphers"] = json!([cipher]);
+            let (state, _) = connect(&mut c, connect_cmd(profile, PASSWORD, "")).await;
+            assert_eq!(state["state"], "connected", "{} {}: {}", pushed, file, state);
+            // Na linha de opções, `comp-lzo` quer dizer qualquer enquadramento.
+            assert_eq!(gw.logins()[0].options.contains(",comp-lzo,"), !file.is_null());
+            let mut iface = os.take_packets();
+            for content in [&b""[..], b"first", b"second"] {
+                iface.tx.send(ip_packet(content)).await.unwrap();
+                assert_eq!(gw.recv().await, ip_packet(content), "{} {}", pushed, file);
+                gw.send_ip(ip_packet(content));
+                assert_eq!(inbound(&mut iface).await, ip_packet(content), "{} {}", pushed, file);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn compressed_packets_are_dropped_with_one_log_line() {
+    for (framing, compressed) in [
+        // O LZO e o LZ4 do `comp-lzo`, o LZ4 do `compress`, o do formato 2 e, sem enquadramento, um pacote com ele.
+        ("lzo", &[0x66, 0x45, 1, 2][..]),
+        ("lzo", &[0x69, 0x45, 1, 2]),
+        ("stub", &[0x69, 0x45, 1, 2]),
+        ("stub", &[0xfb]),
+        ("stub-v2", &[0x50, 1, 0x45, 1]),
+        ("stub-v2", &[0x50]),
+        ("", &[0xfa, 0x45, 1, 2]),
+        ("", &[0xfb, 1, 2, 0x45]),
+    ] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions { framing, ..Default::default() }).await;
+        let (path, _session, os) = start_with_os(FakeOs::default()).await;
+        let mut c = client(&path).await;
+        let (state, _) = connect(&mut c, connect_cmd(gw.profile_with("compress", if framing.is_empty() { Value::Null } else { json!(framing) }), PASSWORD, "")).await;
+        assert_eq!(state["state"], "connected", "{}", state);
+        let mut iface = os.take_packets();
+        for _ in 0..3 {
+            gw.send_unframed(compressed.to_vec());
+        }
+        gw.send_ip(ip_packet(b"plain"));
+        assert_eq!(inbound(&mut iface).await, ip_packet(b"plain"));
+        gw.say("RESTART,later");
+        let mut log = Vec::new();
+        while log.last().is_none_or(|line| line != "gateway message: RESTART") {
+            log.extend(c.recv().await.expect("server closed the connection")["line"].as_str().map(String::from));
+        }
+        let warnings = log.iter().filter(|l| *l == "dropping packets from the gateway that are compressed or have another compression framing").count();
+        assert_eq!(warnings, 1, "{} {:?}: {:?}", framing, compressed, log);
+    }
+}
+
+#[tokio::test]
+async fn real_compression_imposed_by_the_gateway_ends_the_login() {
+    for option in ["comp-lzo", "comp-lzo yes", "comp-lzo adaptive", "compress lzo", "compress lz4", "compress lz4-v2"] {
+        for file in [Value::Null, json!("stub")] {
+            let options = OpenVpnOptions { push: vec![format!("{},{}", PUSH, option)], ..Default::default() };
+            let state = failed_login(options, |gw| connect_cmd(gw.profile_with("compress", file), PASSWORD, "")).await;
+            let reason = format!("The gateway requires compression ({}), which is not supported", option);
+            assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
+        }
+    }
+}
+
 /// A camada de rede só leva IPv4, e o sistema põe na frente o IPv6 de um nome que tem os dois.
 #[tokio::test]
 async fn gateway_name_with_both_addresses_is_reached_by_ipv4() {
@@ -210,7 +293,7 @@ async fn certificate_login_sends_no_user_or_password_and_identifies_as_vpn_conne
     assert!(login.certificate);
     assert_eq!((login.username.as_str(), login.password.as_str()), ("", ""));
     assert!(login.options.starts_with("V4,dev-type tun,tun-mtu 1500,proto TCPv4_CLIENT,cipher AES-256-GCM,"), "{}", login.options);
-    assert_eq!(login.peer_info, format!("IV_GUI_VER=VPN Connect {}\nIV_PROTO=138\nIV_NCP=2\nIV_CIPHERS=AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(login.peer_info, format!("IV_GUI_VER=VPN Connect {}\nIV_PROTO=138\nIV_NCP=2\nIV_CIPHERS=AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305\nIV_LZO_STUB=1\nIV_COMP_STUB=1\nIV_COMP_STUBv2=1\n", env!("CARGO_PKG_VERSION")));
     assert_eq!(disconnect(&mut c).await["reason"], Value::Null);
 }
 
@@ -738,20 +821,36 @@ async fn interface_mtu_is_the_smaller_of_the_configured_one_and_what_fits_the_ph
 
 /// O gateway falso recusa um datagrama maior que os 1464 bytes que uma rede de 1492, a do PPPoE, leva sem fragmentar.
 #[tokio::test]
-async fn interface_mtu_by_udp_fills_the_physical_network_without_fragments() {
-    for (file, mtu) in [(Value::Null, 1440), (json!(1300), 1300)] {
-        let gw = FakeOpenVpn::start(OpenVpnOptions { udp: true, ..Default::default() }).await;
-        let (path, _session, os) = start_with_os(FakeOs::default()).await;
-        let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile_with("tun_mtu", file), PASSWORD, "")).await;
-        assert_eq!(state["state"], "connected", "{}", state);
-        assert_eq!(tunnel(&os.calls()).2, mtu);
-        let largest = ip_packet(&vec![7; usize::from(mtu) - 20]);
-        let mut iface = os.take_packets();
-        for _ in 0..200 {
-            iface.tx.send(largest.clone()).await.unwrap();
-            assert_eq!(gw.recv().await, largest);
-            gw.send_ip(largest.clone());
-            assert_eq!(inbound(&mut iface).await, largest);
+async fn interface_mtu_fills_the_physical_network_with_each_cipher_and_framing() {
+    for (cipher, digest, framing, udp_mtu, tcp_mtu) in [
+        ("AES-256-GCM", "SHA512", "", 1440, 1422),
+        ("CHACHA20-POLY1305", "SHA1", "stub-v2", 1440, 1422),
+        ("AES-192-GCM", "SHA1", "lzo", 1439, 1421),
+        // Em CBC, 4 do cabeçalho, 16 do vetor inicial e o HMAC. Do resto valem os blocos inteiros, menos os 4 do número
+        // e 1 de preenchimento: 1464 - 40 = 1424, e 1424 - 5 = 1419.
+        ("AES-256-CBC", "SHA1", "", 1419, 1387),
+        ("AES-128-CBC", "SHA256", "", 1403, 1387),
+        ("AES-192-CBC", "SHA384", "stub-v2", 1387, 1371),
+        ("AES-256-CBC", "SHA512", "stub", 1370, 1354),
+    ] {
+        for (udp, file, mtu) in [(true, Value::Null, udp_mtu), (false, Value::Null, tcp_mtu), (true, json!(1300), 1300)] {
+            let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![PUSH_NO_CIPHER.into()], udp, cipher, digest, framing, ..Default::default() }).await;
+            let (path, _session, os) = start_with_os(FakeOs::default()).await;
+            let mut profile = gw.profile_with("tun_mtu", file);
+            profile["openvpn"]["cipher"] = json!(cipher);
+            profile["openvpn"]["auth"] = json!(digest);
+            profile["openvpn"]["compress"] = if framing.is_empty() { Value::Null } else { json!(framing) };
+            let (state, _) = connect(&mut client(&path).await, connect_cmd(profile, PASSWORD, "")).await;
+            assert_eq!(state["state"], "connected", "{}", state);
+            assert_eq!(tunnel(&os.calls()).2, mtu, "{} {} {}", cipher, digest, framing);
+            let largest = ip_packet(&vec![7; usize::from(mtu) - 20]);
+            let mut iface = os.take_packets();
+            for _ in 0..50 {
+                iface.tx.send(largest.clone()).await.unwrap();
+                assert_eq!(gw.recv().await, largest);
+                gw.send_ip(largest.clone());
+                assert_eq!(inbound(&mut iface).await, largest);
+            }
         }
     }
 }
@@ -1262,7 +1361,6 @@ async fn what_the_engine_does_not_do_yet_is_refused_before_any_connection() {
         ("remotes", json!([{"host": "127.0.0.1", "port": gw.port, "proto": "tcp"}, {"host": "bad host", "port": 1, "proto": "udp"}]), "Invalid host: bad host"),
         ("data_ciphers", json!(["BF-CBC", "CAMELLIA-256-GCM"]), "None of the Profile's ciphers is supported: BF-CBC, CAMELLIA-256-GCM"),
         ("auth", json!("MD5"), "The digest MD5 is not supported"),
-        ("compress", json!("stub-v2"), "This gateway uses compression framing, which is not supported yet"),
         ("static_challenge", json!({"text": "Code", "echo": true}), "This gateway asks for a code along with the password, which is not supported yet"),
         ("ca", json!([]), "The Profile has no certificate authority to check the gateway with"),
         // O importador já confere estes; um Profile editado à mão não passou por ele.
@@ -1326,11 +1424,10 @@ async fn bad_certificates_and_keys_are_refused_without_showing_them() {
 }
 
 #[tokio::test]
-async fn gateway_cipher_outside_the_file_and_compression_end_the_login() {
+async fn gateway_cipher_outside_the_file_ends_the_login() {
     for (push, reason) in [
         (PUSH.replace("AES-256-GCM", "AES-128-GCM"), "The gateway picked the cipher AES-128-GCM, which is not one of the Profile's"),
         (PUSH.replace(",cipher AES-256-GCM", ""), "The gateway picked no cipher and the .ovpn file has no fallback one"),
-        (format!("{},comp-lzo no", PUSH), "The gateway asked for compression, which is not supported yet"),
     ] {
         let options = OpenVpnOptions { push: vec![push], ..Default::default() };
         let state = failed_login(options, |gw| connect_cmd(gw.profile_with("data_ciphers", json!(["AES-256-GCM"])), PASSWORD, "")).await;

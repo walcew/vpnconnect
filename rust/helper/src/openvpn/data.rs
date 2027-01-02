@@ -12,6 +12,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use super::control::{opcode, DATA_V1, DATA_V2};
 use super::keys::KeyMaterial;
+use crate::profile::Framing;
 
 pub struct Cipher {
     /// O nome no protocolo.
@@ -92,6 +93,22 @@ const TAG_LEN: usize = 16;
 /// O bloco do AES, que é também o tamanho do vetor inicial do CBC.
 const BLOCK_LEN: usize = 16;
 
+/// O byte que diz "sem compressão": na frente do pacote com o `comp-lzo`, e no lugar do primeiro com o `compress`.
+const PLAIN: u8 = 0xfa;
+const PLAIN_SWAPPED: u8 = 0xfb;
+/// O começo de um pacote com o `compress stub-v2`, seguido do algoritmo. Nos outros pacotes ele não põe nada.
+const V2_MARK: u8 = 0x50;
+
+/// Põe o enquadramento, sem comprimir.
+fn frame(framing: Option<Framing>, ip: &[u8]) -> Vec<u8> {
+    match (framing, ip) {
+        (Some(Framing::Lzo), _) => [&[PLAIN], ip].concat(),
+        (Some(Framing::Stub), [first, rest @ ..]) => [&[PLAIN_SWAPPED], rest, &[*first]].concat(),
+        // No formato 2, só o que começa com a marca dele precisaria de algo na frente, e nem IPv4 nem aviso começa assim.
+        _ => ip.to_vec(),
+    }
+}
+
 /// A chave de um sentido.
 enum Direction {
     /// A autenticação é da própria cifra; `iv` é a parte fixa do nonce.
@@ -153,19 +170,20 @@ pub struct DataChannel {
     from_gateway: Direction,
     /// O cabeçalho dos pacotes que saem: com o id que o gateway deu a este cliente, ou o formato antigo.
     header: Vec<u8>,
+    framing: Option<Framing>,
     sent: u32,
     replay: Replay,
 }
 
 impl DataChannel {
-    pub fn new(cipher: &Cipher, digest: hmac::Algorithm, keys: &KeyMaterial, peer_id: Option<u32>) -> Self {
+    pub fn new(cipher: &Cipher, digest: hmac::Algorithm, framing: Option<Framing>, keys: &KeyMaterial, peer_id: Option<u32>) -> Self {
         let header = match peer_id {
             Some(id) => vec![DATA_V2 << 3, (id >> 16) as u8, (id >> 8) as u8, id as u8],
             None => vec![DATA_V1 << 3],
         };
         let (out, back) = keys.split_at(keys.len() / 2);
         let direction = |material| Direction::new(cipher, digest, material);
-        Self { to_gateway: direction(out), from_gateway: direction(back), header, sent: 0, replay: Replay::default() }
+        Self { to_gateway: direction(out), from_gateway: direction(back), header, framing, sent: 0, replay: Replay::default() }
     }
 
     /// O maior pacote IP que, cifrado, cabe em `packet` bytes.
@@ -179,17 +197,19 @@ impl DataChannel {
                 text / BLOCK_LEN * BLOCK_LEN - 1 - ID_LEN
             }
         };
-        room as u16
+        let framing = if matches!(self.framing, Some(Framing::Lzo | Framing::Stub)) { 1 } else { 0 };
+        (room - framing) as u16
     }
 
     /// Cifra um pacote; None quando os números acabaram, porque repetir um quebraria a cifra.
     pub fn seal(&mut self, ip: &[u8]) -> Option<Vec<u8>> {
         self.sent = self.sent.checked_add(1)?;
         let id = self.sent.to_be_bytes();
+        let content = &frame(self.framing, ip)[..];
         match &self.to_gateway {
             Direction::Aead { key, iv } => {
                 let start = self.header.len() + ID_LEN + TAG_LEN;
-                let mut packet = [&self.header, &id[..], &[0; TAG_LEN], ip].concat();
+                let mut packet = [&self.header, &id[..], &[0; TAG_LEN], content].concat();
                 let aad = authenticated(&packet)?;
                 let tag = key.seal(nonce(id, iv), &aad, &mut packet[start..])?;
                 packet[start - TAG_LEN..start].copy_from_slice(&tag);
@@ -198,16 +218,16 @@ impl DataChannel {
             Direction::Cbc { cipher, key, mac } => {
                 let mut iv = [0; BLOCK_LEN];
                 SystemRandom::new().fill(&mut iv).ok()?;
-                let body = [&iv, &(cipher.encrypt)(key, &iv, &[&id, ip].concat())[..]].concat();
+                let body = [&iv, &(cipher.encrypt)(key, &iv, &[&id, content].concat())[..]].concat();
                 Some([&self.header, hmac::sign(mac, &body).as_ref(), &body].concat())
             }
         }
     }
 
-    /// Decifra um pacote; None se ele não é autêntico, é repetido ou velho demais.
+    /// Decifra um pacote, que ainda tem o enquadramento; None se ele não é autêntico, é repetido ou velho demais.
     pub fn open(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
         let body = packet.get(if opcode(packet) == DATA_V2 { HEADER_LEN } else { 1 }..)?;
-        let (id, ip) = match &self.from_gateway {
+        let (id, content) = match &self.from_gateway {
             Direction::Aead { key, iv } => {
                 let (id, rest) = body.split_first_chunk()?;
                 let (tag, text) = rest.split_first_chunk()?;
@@ -221,11 +241,25 @@ impl DataChannel {
                 hmac::verify(mac, body, tag).ok()?;
                 let (iv, text) = body.split_at_checked(BLOCK_LEN)?;
                 let text = (cipher.decrypt)(key, iv, text)?;
-                let (id, ip) = text.split_first_chunk()?;
-                (*id, ip.to_vec())
+                let (id, content) = text.split_first_chunk()?;
+                (*id, content.to_vec())
             }
         };
-        self.replay.accept(u32::from_be_bytes(id)).then_some(ip)
+        self.replay.accept(u32::from_be_bytes(id)).then_some(content)
+    }
+
+    /// Tira o enquadramento de compressão do que `open` devolve; None se o pacote está comprimido ou tem outro.
+    pub fn unframe(&self, mut content: Vec<u8>) -> Option<Vec<u8>> {
+        match (self.framing, content.as_slice()) {
+            (Some(Framing::Lzo), [PLAIN, ..]) => drop(content.remove(0)),
+            // O último byte volta para o começo.
+            (Some(Framing::Stub), [PLAIN_SWAPPED, _, ..]) => drop(content.swap_remove(0)),
+            (Some(Framing::StubV2), [V2_MARK, 0, ..]) => drop(content.drain(..2)),
+            (Some(Framing::Lzo | Framing::Stub), _) | (Some(Framing::StubV2), [V2_MARK, ..]) => return None,
+            (None, [PLAIN | PLAIN_SWAPPED, ..]) => return None,
+            _ => {}
+        }
+        Some(content)
     }
 }
 

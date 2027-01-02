@@ -42,11 +42,11 @@ pub struct OpenVpn {
     /// A proteção do canal de controle; a chave vai no corpo do `connect`.
     pub control_key: Option<ControlKey>,
     pub cipher: Option<String>,
-    /// As que o gateway pode escolher; vazia, valem as que o Engine fala.
+    /// As que o gateway pode escolher; vazia, valem as do protocolo e a de reserva.
     pub data_ciphers: Vec<String>,
     /// A de um gateway que não negocia.
     pub data_ciphers_fallback: Option<String>,
-    /// O digest do `tls-auth`; sem ele, vale o SHA-1.
+    /// O digest do `tls-auth` e dos pacotes em CBC; sem ele, vale o SHA-1.
     pub auth: Option<String>,
     pub static_challenge: Option<IgnoredAny>,
     /// O certificado do gateway precisa dizer que é de servidor.
@@ -66,8 +66,19 @@ pub struct OpenVpn {
     pub redirect_gateway: bool,
     pub dns_servers: Vec<Ipv4Addr>,
     pub dns_domains: Vec<String>,
-    /// O enquadramento de compressão.
-    pub compress: Option<IgnoredAny>,
+    /// Vale se o gateway não mandar o dele.
+    pub compress: Option<Framing>,
+}
+
+/// O enquadramento de compressão dos pacotes, que vão sempre sem comprimir.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Framing {
+    /// O do `comp-lzo no`.
+    Lzo,
+    /// O do `compress` sem valor.
+    Stub,
+    StubV2,
 }
 
 #[derive(Debug, Clone, Deserialize)]
