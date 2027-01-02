@@ -39,16 +39,26 @@ static class EngineTile
     public static UIElement Create(Engine engine, bool connected) => new Border
     {
         Style = Styles.Get(connected ? "ConnectedTileStyle" : "EngineTileStyle"),
-        Child = new Path
+        Child = Mark(engine, connected ? "ConnectedMarkStyle" : "EngineMarkStyle"),
+    };
+
+    /// O dos estados vazios.
+    public static FrameworkElement Large(Engine engine)
+    {
+        var mark = Mark(engine, "EngineMarkStyle");
+        (mark.Width, mark.Height) = (28, 28);
+        return new Border { Style = Styles.Get("EngineTileStyle"), Width = 56, Height = 56, CornerRadius = new CornerRadius(8), Child = mark };
+    }
+
+    static Path Mark(Engine engine, string style) => new()
+    {
+        Style = Styles.Get(style),
+        Data = XamlBindingHelper.ConvertValue(typeof(Geometry), engine switch
         {
-            Style = Styles.Get(connected ? "ConnectedMarkStyle" : "EngineMarkStyle"),
-            Data = XamlBindingHelper.ConvertValue(typeof(Geometry), engine switch
-            {
-                Engine.Fortinet => Fortinet,
-                Engine.Checkpoint => CheckPoint,
-                Engine.Openvpn => OpenVpn,
-                _ => throw new ArgumentOutOfRangeException(nameof(engine)),
-            }).As<Geometry>(),
-        },
+            Engine.Fortinet => Fortinet,
+            Engine.Checkpoint => CheckPoint,
+            Engine.Openvpn => OpenVpn,
+            _ => throw new ArgumentOutOfRangeException(nameof(engine)),
+        }).As<Geometry>(),
     };
 }

@@ -99,9 +99,12 @@ fn the_form_follows_the_engine_and_the_sign_in() {
     let sign_ins = |f: &ProfileForm| f.sign_ins.iter().map(|o| o.label.clone()).collect::<Vec<_>>();
     assert_eq!(sign_ins(&fortinet), ["Password", "Browser (SAML)"]);
     assert_eq!(sign_ins(&checkpoint), ["Password", "Browser (identity provider)"]);
-    assert_eq!((fortinet.port.placeholder.as_str(), checkpoint.port.placeholder.as_str()), ("8443", "443"));
-    assert_eq!((fortinet.login_option.label.as_str(), checkpoint.login_option.label.as_str()), ("Realm", "Login option"));
-    assert_eq!(checkpoint.login_option.help.as_deref(), Some("Leave empty: the app asks if the gateway offers several."));
+    let port = |f: &ProfileForm| f.port.as_ref().unwrap().placeholder.clone();
+    assert_eq!((port(&fortinet), port(&checkpoint)), ("8443".into(), "443".into()));
+    let login_option = |f: &ProfileForm| f.login_option.clone().unwrap();
+    assert_eq!((login_option(&fortinet).label, login_option(&checkpoint).label), ("Realm".into(), "Login option".into()));
+    assert_eq!(login_option(&checkpoint).help.as_deref(), Some("Leave empty: the app asks if the gateway offers several."));
+    assert!([&fortinet, &checkpoint].iter().all(|f| f.host.is_some() && f.certificate.is_some() && f.auto_trust.is_some()));
     assert_eq!(checkpoint.sign_in_help.as_deref(), Some("If the gateway asks for a code (for example, sent by e-mail), the app asks for it while connecting."));
     assert_eq!(fortinet.sign_in_help, None);
 }
@@ -1381,8 +1384,8 @@ fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save
 
         let editor = shell.edit("alpha");
         let form = profile_form(editor.clone(), editor.draft.clone());
-        // A forma de login é a do arquivo.
-        assert_eq!(form.sign_ins.iter().map(|o| &o.auth_type).collect::<Vec<_>>(), [&profile.auth_type]);
+        // O que vem do arquivo não tem campo, e a forma de login não se escolhe.
+        assert_eq!((form.host, form.port, form.sign_ins, form.login_option, form.certificate, form.auto_trust), (None, None, vec![], None, None, None));
         // Um certificado que não dá para ler não deixa o campo vazio.
         let file = editor.from_file.as_ref().unwrap();
         assert_eq!((file.authority.value.as_str(), &file.authority.help), ("Authority from the .ovpn file", &None));
