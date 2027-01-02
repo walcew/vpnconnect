@@ -151,8 +151,10 @@ async fn failed_login(options: OpenVpnOptions, cmd: impl FnOnce(&FakeOpenVpn) ->
 #[tokio::test]
 async fn refused_login_ends_with_login_failed_and_the_gateway_reason() {
     let wrong = |gw: &FakeOpenVpn| connect_cmd(gw.profile(), "wrong", "");
-    let state = failed_login(OpenVpnOptions { password: true, ..Default::default() }, wrong).await;
-    assert_eq!((&state["cause"], &state["reason"]), (&json!("login-failed"), &json!("The gateway refused the login")));
+    for refuse_at_once in [false, true] {
+        let state = failed_login(OpenVpnOptions { password: true, refuse_at_once, ..Default::default() }, wrong).await;
+        assert_eq!((&state["cause"], &state["reason"]), (&json!("login-failed"), &json!("The gateway refused the login")));
+    }
 
     let locked = OpenVpnOptions { push: vec!["AUTH_FAILED,Account\u{1b} locked".into()], ..Default::default() };
     let state = failed_login(locked, |gw| connect_cmd(gw.profile(), PASSWORD, "")).await;

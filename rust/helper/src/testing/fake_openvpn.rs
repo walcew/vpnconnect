@@ -68,6 +68,8 @@ pub struct OpenVpnOptions {
     pub push: Vec<String>,
     /// Confere usuário e senha; com outros, a resposta é `AUTH_FAILED`.
     pub password: bool,
+    /// Recusa a senha logo depois da mensagem de chaves, como o openvpn 2.7, e não na resposta ao `PUSH_REQUEST`, como o 2.4.
+    pub refuse_at_once: bool,
     /// Exige o certificado do cliente.
     pub client_cert: bool,
     pub certificate: GatewayCert,
@@ -84,6 +86,7 @@ impl Default for OpenVpnOptions {
         Self {
             push: vec![PUSH.into()],
             password: false,
+            refuse_at_once: false,
             client_cert: false,
             certificate: GatewayCert::Server,
             mute: None,
@@ -141,13 +144,13 @@ pub struct FakeOpenVpn {
 }
 
 /// Uma autoridade de certificados de teste.
-struct Authority {
-    cert: Certificate,
+pub struct Authority {
+    pub cert: Certificate,
     key: KeyPair,
 }
 
 impl Authority {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(Vec::new()).unwrap();
         params.distinguished_name.push(DnType::CommonName, "Example VPN CA");
@@ -156,7 +159,7 @@ impl Authority {
         Self { cert: params.self_signed(&key).unwrap(), key }
     }
 
-    fn issue(&self, name: &str, usage: Option<ExtendedKeyUsagePurpose>) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+    pub fn issue(&self, name: &str, usage: Option<ExtendedKeyUsagePurpose>) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
         self.issue_with(name, usage, |_| {})
     }
 
@@ -396,8 +399,11 @@ impl Peer {
                 let id: [u8; 4] = packet[at..at + 4].try_into().unwrap();
                 assert_eq!(u32::from_be_bytes(id), self.expected, "packet out of order");
                 self.expected += 1;
+                // O openvpn 2.7 repete as confirmações anteriores, da mais nova para a mais velha; o número 0 é o do reset.
+                let acks: Vec<u32> = (0..self.expected).rev().take(8).collect();
+                let numbers: Vec<u8> = acks.iter().flat_map(|id| id.to_be_bytes()).collect();
                 let client = self.client;
-                self.send(&[&[5 << 3][..], &SESSION, &[1], &id, &client].concat()).await;
+                self.send(&[&[5 << 3][..], &SESSION, &[acks.len() as u8], &numbers, &client].concat()).await;
                 packet[at + 4..].to_vec()
             }
             other => panic!("unexpected packet type {}", other >> 3),
@@ -496,7 +502,8 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
     let occ = b"V4,dev-type tun\0";
     peer.say(&[&[0, 0, 0, 0, 2][..], &ours.random1, &ours.random2, &[0, occ.len() as u8], occ].concat()).await;
 
-    while peer.message().await? != b"PUSH_REQUEST\0" {}
+    let refused_at_once = !accepted && options.refuse_at_once;
+    while !refused_at_once && peer.message().await? != b"PUSH_REQUEST\0" {}
     if options.mute == Some(Mute::Push) {
         return peer.stay_mute().await;
     }
