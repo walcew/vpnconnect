@@ -3,18 +3,17 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using uniffi.vpnconnect_core;
-using Panel = uniffi.vpnconnect_core.Panel;
 
 namespace VPNConnect;
 
-/// O painel sem Profile para mostrar: por que, e o que fazer.
+/// Um lugar sem nada para mostrar: por que, e o que fazer.
 sealed partial class MessagePanel : StackPanel
 {
     readonly TextBlock title = new() { Style = Styles.Get("SubtitleTextBlockStyle"), TextAlignment = TextAlignment.Center };
     readonly TextBlock text = new() { Style = Styles.Get("SecondaryBodyStyle"), TextAlignment = TextAlignment.Center };
     readonly CommandButton button;
 
-    public MessagePanel(Action<Command> perform)
+    public MessagePanel(Action<Command> perform, FrameworkElement icon)
     {
         button = new CommandButton(perform)
         {
@@ -25,18 +24,19 @@ sealed partial class MessagePanel : StackPanel
         MaxWidth = 360;
         Spacing = 4;
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2);
-        Children.Add(new FontIcon { Style = Styles.Get("EmptyIconStyle"), Glyph = "\uEA18", Margin = new Thickness(0, 0, 0, 8) });
+        icon.Margin = new Thickness(0, 0, 0, 8);
+        Children.Add(icon);
         Children.Add(title);
         Children.Add(text);
         Children.Add(button);
     }
 
-    public void Render(Panel.Message message)
+    public void Render(string title, string text, PanelButton? button)
     {
-        title.Text = message.Title;
-        text.Text = message.Text;
-        button.Visibility = message.Button is null ? Visibility.Collapsed : Visibility.Visible;
-        if (message.Button is not null)
-            button.Render(message.Button);
+        this.title.Text = title;
+        this.text.Text = text;
+        this.button.Visibility = button is null ? Visibility.Collapsed : Visibility.Visible;
+        if (button is not null)
+            this.button.Render(button);
     }
 }

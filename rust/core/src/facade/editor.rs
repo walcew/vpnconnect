@@ -8,7 +8,7 @@ use crate::profile_store::{normalize_cert_digest, normalize_dns_domains, normali
 use crate::wording::the_vault;
 
 use super::from_file::FromFile;
-use super::snapshot::{browser_label, button, engine_label, fingerprint, Command, PanelButton, CERTIFICATE_SIGN_IN};
+use super::snapshot::{browser_label, button, engine_label, fingerprint, Command, PanelButton};
 
 /// O que a pessoa digita, do jeito que está nos campos. Fica na casca até o Save. A senha vai à parte,
 /// em `Facade::save_profile`, para nunca passar por um snapshot.
@@ -162,8 +162,8 @@ pub struct FilePrompt {
     pub button: PanelButton,
 }
 
-/// Os campos da sheet, com os textos. Os que são `None` não valem para o Engine e a forma de login. Com um
-/// [`ProfileEditor::from_file`], o que ele traz vai no lugar do gateway, do sign-in, da login option e dos certificados.
+/// Os campos da sheet, com os textos. Os que são `None` não valem para o Engine e a forma de login. O que vem de um
+/// arquivo está em [`ProfileEditor::from_file`], e não tem campo.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProfileForm {
     pub engine_label: String,
@@ -171,25 +171,26 @@ pub struct ProfileForm {
     /// No lugar de todos os campos, menos o Engine: sem o arquivo não há o que salvar, e o Save fica desligado.
     pub file_prompt: Option<FilePrompt>,
     pub name: FormField,
-    pub host: FormField,
-    pub port: FormField,
+    pub host: Option<FormField>,
+    pub port: Option<FormField>,
     pub sign_in_label: String,
+    /// Vazio se a forma de login não se escolhe.
     pub sign_ins: Vec<SignInOption>,
     pub sign_in_help: Option<String>,
     pub username: Option<FormField>,
     pub password: Option<FormField>,
     pub otp: Option<String>,
     pub advanced: String,
-    pub login_option: FormField,
+    pub login_option: Option<FormField>,
     pub dns_domains: FormField,
     pub networks: FormField,
     pub certificates_label: String,
     pub no_certificates: String,
     pub remove_certificate: String,
-    /// O campo de um certificado novo.
-    pub certificate: FormField,
+    /// O campo de um certificado novo. Sem ele, o Profile não tem certificados confiados.
+    pub certificate: Option<FormField>,
     pub add_certificate: String,
-    pub auto_trust: FormField,
+    pub auto_trust: Option<FormField>,
 }
 
 /// A casca chama a cada desenho da sheet: é uma conta barata, sem estado. `draft` é o que está digitado em `editor`.
@@ -203,6 +204,7 @@ pub fn profile_form(editor: ProfileEditor, draft: ProfileDraft) -> ProfileForm {
         help: help.map(Into::into),
     };
     let by_password = auth_type == AuthType::Password;
+    let by_hand = engine != Engine::Openvpn;
     let option = |engine| EngineOption { engine, label: engine_label(engine).into() };
     // A senha do arquivo é do usuário dele.
     let in_file = from_file.as_ref().is_some_and(|f| f.has_password) && username.trim() == editor.draft.username.trim();
@@ -224,14 +226,12 @@ pub fn profile_form(editor: ProfileEditor, draft: ProfileDraft) -> ProfileForm {
             button: PanelButton { prominent: true, ..button("Choose File…", Command::ImportProfile) },
         }),
         name: field("Name", "My VPN", None),
-        host: field("Gateway", "vpn.example.com", None),
-        port: field("Port", &engine.default_port().to_string(), None),
+        host: by_hand.then(|| field("Gateway", "vpn.example.com", None)),
+        port: by_hand.then(|| field("Port", &engine.default_port().to_string(), None)),
         sign_in_label: "Sign-in".into(),
-        sign_ins: match (engine, &auth_type) {
-            // A do Arquivo .ovpn, que não se troca.
-            (Engine::Openvpn, AuthType::Certificate) => vec![SignInOption { auth_type: AuthType::Certificate, label: CERTIFICATE_SIGN_IN.into() }],
-            (Engine::Openvpn, _) => vec![SignInOption { auth_type: AuthType::Password, label: "Password".into() }],
-            _ => vec![
+        sign_ins: match engine {
+            Engine::Openvpn => vec![],
+            Engine::Fortinet | Engine::Checkpoint => vec![
                 SignInOption { auth_type: AuthType::Password, label: "Password".into() },
                 SignInOption { auth_type: AuthType::Saml, label: browser_label(engine).into() },
             ],
@@ -248,8 +248,9 @@ pub fn profile_form(editor: ProfileEditor, draft: ProfileDraft) -> ProfileForm {
         otp: (by_password && engine == Engine::Fortinet).then(|| "Ask for a one-time password (OTP) on connect".into()),
         advanced: if from_file.is_some() { "Advanced: DNS, networks" } else { "Advanced: DNS, networks, certificates" }.into(),
         login_option: match engine {
-            Engine::Fortinet | Engine::Openvpn => field("Realm", "Optional", Some("Enter the gateway’s realm name. For a gateway URL ending in /example, enter example.")),
-            Engine::Checkpoint => field("Login option", "Optional", Some("Leave empty: the app asks if the gateway offers several.")),
+            Engine::Fortinet => Some(field("Realm", "Optional", Some("Enter the gateway’s realm name. For a gateway URL ending in /example, enter example."))),
+            Engine::Checkpoint => Some(field("Login option", "Optional", Some("Leave empty: the app asks if the gateway offers several."))),
+            Engine::Openvpn => None,
         },
         dns_domains: field(
             "DNS domains",
@@ -270,13 +271,11 @@ pub fn profile_form(editor: ProfileEditor, draft: ProfileDraft) -> ProfileForm {
         certificates_label: "Certificates".into(),
         no_certificates: "No trusted certificates".into(),
         remove_certificate: "Remove".into(),
-        certificate: field("SHA-256 digest", "SHA-256 digest (64 hex characters)", None),
+        certificate: by_hand.then(|| field("SHA-256 digest", "SHA-256 digest (64 hex characters)", None)),
         add_certificate: "Add".into(),
-        auto_trust: field(
-            "Auto-trust",
-            "",
-            Some("Trusts whatever certificate the gateway presents. Only use on gateways you control."),
-        ),
+        auto_trust: by_hand.then(|| {
+            field("Auto-trust", "", Some("Trusts whatever certificate the gateway presents. Only use on gateways you control."))
+        }),
     }
 }
 
