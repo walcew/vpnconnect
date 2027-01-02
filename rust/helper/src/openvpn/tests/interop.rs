@@ -2,13 +2,16 @@
 //! os servidores dele em contêineres, com certificados feitos na hora, e fala com eles pela sessão do Helper, com o
 //! `FakeOs`. Pede só um docker; `interop/Dockerfile` tem a receita da imagem.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use rcgen::ExtendedKeyUsagePurpose;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UdpSocket;
 
 use super::*;
 use crate::net::Packets;
@@ -19,7 +22,24 @@ const SERVER_IP: Ipv4Addr = Ipv4Addr::new(10, 8, 0, 1);
 /// O que o contêiner põe no log se o servidor sair, como numa configuração inválida.
 const EXITED: &str = "openvpn-exited";
 /// O que toda configuração tem; o `verb 6` põe no log cada pacote, com o tipo dele.
-const BASE: &str = "port 1194\nproto tcp-server\ndev tun\nserver 10.8.0.0 255.255.255.0\ndh none\nkeepalive 10 60\nverb 6\n";
+const BASE: &str = "port 1194\ndev tun\nserver 10.8.0.0 255.255.255.0\ndh none\nkeepalive 10 60\nverb 6\n";
+
+/// O maior datagrama que uma rede física de 1500 leva inteiro.
+const MAX_DATAGRAM: usize = 1472;
+/// O lado de dentro do contêiner do `relay`: datagramas pela stdin e pela stdout, cada um atrás do tamanho dele.
+const RELAY: &str = r#"
+import socket, sys, threading
+server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+server.connect(("127.0.0.1", 1194))
+def back():
+    while True:
+        packet = server.recv(65535)
+        sys.stdout.buffer.write(len(packet).to_bytes(2, "big") + packet)
+        sys.stdout.buffer.flush()
+threading.Thread(target=back, daemon=True).start()
+while size := sys.stdin.buffer.read(2):
+    server.send(sys.stdin.buffer.read(int.from_bytes(size, "big")))
+"#;
 
 /// Uma versão do servidor.
 struct Version {
@@ -84,6 +104,13 @@ struct Scenario {
     client: fn(&mut Value),
 }
 
+impl Scenario {
+    /// Cada versão por TCP e por UDP.
+    fn runs(&self) -> impl Iterator<Item = (&'static Version, bool)> {
+        self.versions.iter().flat_map(|version| [(*version, false), (*version, true)])
+    }
+}
+
 const PLAIN: Scenario = Scenario { name: "certificate", versions: &[&STABLE, &OLD], login: Login::Certificate, server: "", client: |_| {} };
 
 /// Os cenários em que só importa conectar, trocar pacotes e desconectar. Os que conferem mais têm um teste próprio.
@@ -134,6 +161,13 @@ fn control_key_scenarios() -> Vec<Scenario> {
         scenario("tls-auth with SHA-512", "tls-auth", "key-direction 0\nauth SHA512", |cmd| set_key(cmd, "tls-auth", Some(1), Some("SHA512"))),
         scenario("tls-crypt", "tls-crypt", "auth SHA512", |cmd| set_key(cmd, "tls-crypt", None, Some("SHA512"))),
         Scenario { versions: ONLY_STABLE, ..scenario("tls-crypt-v2", "tls-crypt-v2", "", |cmd| set_key(cmd, "tls-crypt-v2", None, None)) },
+        Scenario {
+            name: "tls-crypt-v2 with force-cookie",
+            versions: ONLY_STABLE,
+            server: "tls-crypt-v2 /run/tls-crypt-v2.key force-cookie",
+            client: |cmd| set_key(cmd, "tls-crypt-v2", None, None),
+            ..PLAIN
+        },
     ]
 }
 
@@ -149,20 +183,63 @@ fn pem(kind: &str, der: &[u8]) -> String {
     format!("-----BEGIN {0}-----\n{1}\n-----END {0}-----\n", kind, lines.join("\n"))
 }
 
+/// Abre em loopback uma porta UDP que leva ao servidor deste contêiner. Os datagramas vão pela stdin e pela stdout de
+/// um processo dentro dele, um por cliente, porque o docker que roda numa VM nem sempre encaminha UDP. `largest`
+/// guarda o tamanho do maior.
+async fn relay(container: String, largest: Arc<AtomicUsize>) -> u16 {
+    let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+    let port = socket.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut clients = HashMap::new();
+        let mut buf = vec![0; 65536];
+        loop {
+            // No Windows, o erro é de um cliente que já fechou a porta dele.
+            let Ok((len, from)) = socket.recv_from(&mut buf).await else { continue };
+            largest.fetch_max(len, Ordering::Relaxed);
+            let child = clients.entry(from).or_insert_with(|| {
+                let mut child = tokio::process::Command::new("docker")
+                    .args(["exec", "--interactive", &container, "python3", "-c", RELAY])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .expect("docker is needed");
+                let (mut replies, socket, largest) = (child.stdout.take().unwrap(), socket.clone(), largest.clone());
+                tokio::spawn(async move {
+                    while let Ok(len) = replies.read_u16().await {
+                        let mut packet = vec![0; len.into()];
+                        replies.read_exact(&mut packet).await.unwrap();
+                        largest.fetch_max(packet.len(), Ordering::Relaxed);
+                        let _ = socket.send_to(&packet, from).await;
+                    }
+                });
+                child
+            });
+            let _ = child.stdin.as_mut().unwrap().write_all(&[&(len as u16).to_be_bytes()[..], &buf[..len]].concat()).await;
+        }
+    });
+    port
+}
+
 /// Um servidor num contêiner próprio, que some com ele.
 struct Server {
     /// O `docker run`, preso ao contêiner. A stdin aberta é o que o mantém de pé: se este processo morrer, ele some.
     container: Child,
     name: String,
+    /// O que o servidor registra quando o cliente sai: por TCP, a conexão fechada; por UDP, o aviso de saída, que o 2.7
+    /// recebe pelo canal de controle e o 2.4, pelo de dados.
+    goodbye: &'static str,
+    /// O tamanho do maior datagrama, nos dois sentidos.
+    largest: Arc<AtomicUsize>,
     log: Arc<Mutex<String>>,
     /// O `connect` deste cenário.
     cmd: Value,
 }
 
 impl Server {
-    async fn start(scenario: &Scenario, version: &Version) -> Self {
+    async fn start(scenario: &Scenario, version: &Version, udp: bool) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        println!("{} on openvpn {}", scenario.name, version.number);
+        println!("{} on openvpn {} by {}", scenario.name, version.number, if udp { "UDP" } else { "TCP" });
         let name = format!("vpnconnect-openvpn-interop-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let image = version.image();
         // Só IPv4 em loopback, numa porta livre. O NET_ADMIN e o tun valem dentro do contêiner.
@@ -181,12 +258,15 @@ impl Server {
             Login::Both => "script-security 2\nauth-user-pass-verify \"/usr/bin/cmp -s /run/login\" via-file\n",
             Login::Password => "script-security 2\nauth-user-pass-verify \"/usr/bin/cmp -s /run/login\" via-file\nverify-client-cert none\nusername-as-common-name\n",
         };
+        // Com `force-cookie`, a chave do `tls-crypt-v2` não pode vir embutida na configuração.
         let script = format!(
-            "cat > /run/login <<'EOF'\n{}\n{}\nEOF\ncat > /run/server.conf <<'EOF'\n{}{}{}\n<ca>\n{}</ca>\n<cert>\n{}</cert>\n<key>\n{}</key>\nEOF\n\
+            "cat > /run/login <<'EOF'\n{}\n{}\nEOF\ncat > /run/tls-crypt-v2.key <<'EOF'\n{}EOF\ncat > /run/server.conf <<'EOF'\n{}proto {}\n{}{}\n<ca>\n{}</ca>\n<cert>\n{}</cert>\n<key>\n{}</key>\nEOF\n\
              (openvpn --config /run/server.conf 2>&1 </dev/null; echo {}) &\n",
             USERNAME,
             PASSWORD,
+            pem("OpenVPN tls-crypt-v2 server key", &server_key()),
             BASE,
+            if udp { "udp" } else { "tcp-server" },
             login,
             scenario.server,
             pem("CERTIFICATE", authority.cert.der()),
@@ -199,14 +279,19 @@ impl Server {
         let log = Arc::new(Mutex::new(String::new()));
         let (lines, writing) = (BufReader::new(container.stdout.take().unwrap()).lines(), log.clone());
         std::thread::spawn(move || lines.map_while(Result::ok).for_each(|line| *writing.lock().unwrap() += &format!("{}\n", line)));
-        let mut server = Self { container, name, log, cmd: Value::Null };
+        let goodbye = match (udp, version.exporter) {
+            (false, _) => "client-instance restarting",
+            (true, true) => "exit message received by peer",
+            (true, false) => "SIGTERM[soft,remote-exit] received",
+        };
+        let mut server = Self { container, name, goodbye, largest: Arc::default(), log, cmd: Value::Null };
         server.logged(&["Initialization Sequence Completed"]).await;
-        let port = server.port().await;
+        let port = if udp { relay(server.name.clone(), server.largest.clone()).await } else { server.port().await };
 
         let mut profile = json!({
             "id": PROFILE_ID, "engine": "openvpn", "host": "127.0.0.1", "port": port, "auth": "password", "username": USERNAME,
             "openvpn": {
-                "remotes": [{"host": "127.0.0.1", "port": port, "proto": "tcp"}],
+                "remotes": [{"host": "127.0.0.1", "port": port, "proto": if udp { "udp" } else { "tcp" }}],
                 "ca": [BASE64.encode(authority.cert.der())],
                 "remote_cert_tls": true,
             }
@@ -276,8 +361,8 @@ struct Tunnel {
 }
 
 impl Tunnel {
-    async fn open(scenario: &Scenario, version: &Version) -> Self {
-        let server = Server::start(scenario, version).await;
+    async fn open(scenario: &Scenario, version: &Version, udp: bool) -> Self {
+        let server = Server::start(scenario, version, udp).await;
         let (path, _session, os) = start_with_os(FakeOs::default()).await;
         let mut client = client(&path).await;
         let (state, frames) = connect(&mut client, server.cmd.clone()).await;
@@ -298,7 +383,7 @@ impl Tunnel {
         assert_eq!(disconnect(&mut self.client).await["reason"], Value::Null);
         assert!(self.os.applied().is_empty(), "{:?}", self.os.applied());
         // O nome do cliente na linha separa esta conexão da que só conferiu a porta.
-        self.server.logged(&[&format!("{}/", USERNAME), "client-instance restarting"]).await;
+        self.server.logged(&[&format!("{}/", USERNAME), self.server.goodbye]).await;
         self.server.log()
     }
 }
@@ -324,12 +409,17 @@ fn icmp(kind: u8, from: Ipv4Addr, to: Ipv4Addr, content: &[u8]) -> Vec<u8> {
 #[ignore = "runs the openvpn server in docker"]
 async fn every_scenario_connects_and_exchanges_packets_both_ways() {
     for scenario in SCENARIOS.iter().copied().chain(control_key_scenarios()) {
-        for version in scenario.versions {
-            let mut tunnel = Tunnel::open(&scenario, version).await;
+        for (version, udp) in scenario.runs() {
+            let mut tunnel = Tunnel::open(&scenario, version, udp).await;
             tunnel.echo(b"first").await;
-            // O maior pacote que o MTU de 1422 deixa passar.
-            tunnel.echo(&[7; 1422 - 28]).await;
+            // O maior pacote que o MTU deixa passar, e que por UDP enche um datagrama sem passar da rede de 1500.
+            let mtu = if udp { 1448 } else { 1422 };
+            tunnel.echo(&vec![7; mtu - 28]).await;
+            let largest = tunnel.server.largest.clone();
             let log = tunnel.close().await;
+            assert_eq!(largest.load(Ordering::Relaxed), if udp { MAX_DATAGRAM } else { 0 });
+            // Por UDP, o 2.7 pede a chave embrulhada de novo mesmo sem o `force-cookie`.
+            assert_eq!(log.contains("P_CONTROL_WKC_V1"), udp && scenario.name.starts_with("tls-crypt-v2"));
             assert_eq!(log.contains("tls-ekm"), version.exporter);
             let tls = if scenario.server.contains("tls-version-max 1.2") { "TLSv1.2" } else { "TLSv1.3" };
             assert!(log.lines().any(|l| l.contains(&format!("Control Channel: {}", tls))), "not {}", tls);
@@ -349,8 +439,8 @@ async fn configuration_in_several_parts_reaches_the_network() {
     let push: String = (100..160).map(|n| format!("push \"route 10.{}.0.0 255.255.0.0\"\n", n)).collect();
     let scenario = Scenario { name: "60 routes", server: format!("topology subnet\n{}", push).leak(), ..PLAIN };
     let expected: Vec<Route> = [route(TUNNEL_NET)].into_iter().chain((100..160).map(|n| route(&format!("10.{}.0.0/16", n)))).collect();
-    for version in scenario.versions {
-        let tunnel = Tunnel::open(&scenario, version).await;
+    for (version, udp) in scenario.runs() {
+        let tunnel = Tunnel::open(&scenario, version, udp).await;
         assert_eq!(routes(&tunnel.os.calls()), expected);
         assert!(tunnel.close().await.contains("push-continuation 2"));
     }
@@ -361,8 +451,8 @@ async fn configuration_in_several_parts_reaches_the_network() {
 #[ignore = "runs the openvpn server in docker"]
 async fn idle_session_stays_up_by_the_pings_of_both_sides() {
     let scenario = Scenario { name: "keepalive", server: "keepalive 1 4\nverb 7", ..PLAIN };
-    for version in scenario.versions {
-        let mut tunnel = Tunnel::open(&scenario, version).await;
+    for (version, udp) in scenario.runs() {
+        let mut tunnel = Tunnel::open(&scenario, version, udp).await;
         tokio::time::sleep(Duration::from_secs(10)).await;
         tunnel.echo(b"still up").await;
         // Qualquer pacote conta como vida; o servidor diz se reconheceu a sondagem.
@@ -375,8 +465,8 @@ async fn idle_session_stays_up_by_the_pings_of_both_sides() {
 async fn wrong_password_ends_with_login_failed() {
     for login in [Login::Password, Login::Both] {
         let scenario = Scenario { name: "wrong password", login, client: |cmd| cmd["password"] = json!("wrong"), ..PLAIN };
-        for version in scenario.versions {
-            let server = Server::start(&scenario, version).await;
+        for (version, udp) in scenario.runs() {
+            let server = Server::start(&scenario, version, udp).await;
             let (path, _session, os) = start_with_os(FakeOs::default()).await;
             let (state, _) = connect(&mut client(&path).await, server.cmd.clone()).await;
             assert_eq!((&state["state"], &state["cause"]), (&json!("disconnected"), &json!("login-failed")), "{}", state);
@@ -386,7 +476,31 @@ async fn wrong_password_ends_with_login_failed() {
     }
 }
 
-/// O servidor não diz nada sobre a chave: por TCP, só fecha a conexão.
+/// Só o 2.7 por TCP diz que recusou o certificado. O 2.4 fecha a conexão, e por UDP os dois se calam, o que não se
+/// distingue de uma falha de rede.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn client_certificate_of_another_authority_ends_the_login() {
+    let other_certificate: fn(&mut Value) = |cmd| {
+        let (cert, key) = Authority::new().issue(USERNAME, Some(ExtendedKeyUsagePurpose::ClientAuth));
+        cmd["profile"]["openvpn"]["cert"] = json!([BASE64.encode(&cert)]);
+        cmd["private_key"] = json!(BASE64.encode(key.secret_der()));
+    };
+    let scenario = Scenario { name: "client certificate of another authority", client: other_certificate, ..PLAIN };
+    for (version, udp) in scenario.runs() {
+        let server = Server::start(&scenario, version, udp).await;
+        let (state, _, _) = connect_soon(server.cmd.clone()).await;
+        let reason = match (udp, version.exporter) {
+            (true, _) => "The gateway did not answer in time: it may have refused the certificate in the .ovpn file",
+            // A outra autoridade tem o mesmo nome: é a assinatura que não confere.
+            (false, true) => "The gateway refused the TLS session (DecryptError)",
+            (false, false) => "Connection closed by the gateway",
+        };
+        assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
+    }
+}
+
+/// O servidor não diz nada sobre a chave: por TCP, só fecha a conexão; por UDP, se cala.
 #[tokio::test]
 #[ignore = "runs the openvpn server in docker"]
 async fn wrong_control_key_is_refused_by_the_server_and_mentioned_in_the_reason() {
@@ -402,17 +516,17 @@ async fn wrong_control_key_is_refused_by_the_server_and_mentioned_in_the_reason(
             "tls-crypt" | "tls-crypt-v2" => &[other_key],
             _ => continue,
         };
-        for version in scenario.versions {
-            let server = Server::start(&scenario, version).await;
+        for (version, udp) in scenario.runs() {
+            let server = Server::start(&scenario, version, udp).await;
             for change in changes {
                 let mut cmd = server.cmd.clone();
                 change(&mut cmd);
-                let (path, _session, _os) = start_with_os(FakeOs::default()).await;
-                let (state, _) = connect(&mut client(&path).await, cmd).await;
+                let (state, _, _) = connect_soon(cmd).await;
                 let reason = state["reason"].as_str().unwrap();
-                assert!(reason.starts_with("Connection closed by the gateway: the tls-") && reason.ends_with("may be wrong"), "{}", reason);
+                let end = if udp { "The gateway did not answer in time" } else { "Connection closed by the gateway" };
+                assert!(reason.starts_with(&format!("{}: the tls-", end)) && reason.ends_with("may be wrong"), "{}", reason);
             }
-            server.logged(&["Fatal TLS error"]).await;
+            server.logged(&[if udp { "TLS Error: " } else { "Fatal TLS error" }]).await;
         }
     }
 }
