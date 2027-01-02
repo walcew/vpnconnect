@@ -11,7 +11,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::ParsedCertificate;
 use rustls::version::{TLS12, TLS13};
 use rustls::{AlertDescription, CertificateError, ClientConfig, DigitallySignedStruct, Error, PeerIncompatible, RootCertStore, SignatureScheme};
-use x509_parser::oid_registry::{asn1_rs::oid, OID_PKCS1_MD5WITHRSAENC, OID_PKCS1_SHA1WITHRSA, OID_PKCS9_EMAIL_ADDRESS};
+use x509_parser::oid_registry::{asn1_rs::oid, OID_PKCS1_MD5WITHRSAENC, OID_PKCS1_SHA1WITHRSA};
 use x509_parser::objects::{oid2abbrev, oid_registry};
 use x509_parser::parse_x509_certificate;
 use x509_parser::public_key::PublicKey;
@@ -40,7 +40,12 @@ pub fn config(file: &OpenVpn, key: Option<&str>) -> Result<Arc<ClientConfig>, St
         server_usage: file.remote_cert_tls,
         name: file.verify_x509_name.clone(),
     };
-    let versions = if file.tls_version_min.as_deref() == Some("1.3") { vec![&TLS13] } else { vec![&TLS13, &TLS12] };
+    let versions = match file.tls_version_min.as_deref() {
+        Some("1.3") => vec![&TLS13],
+        // Abaixo da 1.2 o Engine não vai, ainda que o arquivo aceite.
+        None | Some("1.0" | "1.1" | "1.2") => vec![&TLS13, &TLS12],
+        Some(other) => return Err(format!("Unknown TLS version: {}", clean(other))),
+    };
     let builder = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&versions)
         .map_err(|e| e.to_string())?
@@ -127,15 +132,18 @@ impl ServerCertVerifier for Verifier {
 
 impl Verifier {
     fn verify(&self, end_entity: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>], now: UnixTime) -> Result<(), String> {
-        let (Ok((_, cert)), Ok(parsed)) = (parse_x509_certificate(end_entity), ParsedCertificate::try_from(end_entity)) else {
-            return Err("The gateway's certificate cannot be read".into());
-        };
+        let (_, cert) = parse_x509_certificate(end_entity).map_err(|_| "The gateway's certificate cannot be read")?;
         for der in std::iter::once(end_entity).chain(intermediates) {
             if let Some(weak) = weak_key(der).or_else(|| weak_signature(der)) {
                 return Err(format!("The gateway's certificate has {}", weak));
             }
         }
-        verify_server_cert_signed_by_trust_anchor(&parsed, &self.roots, intermediates, now, self.algorithms.all).map_err(|e| self.refusal(e))?;
+        if cert.is_ca() {
+            return Err("The gateway's certificate is one of a certificate authority (CA:TRUE), not of a gateway".into());
+        }
+        ParsedCertificate::try_from(end_entity)
+            .and_then(|cert| verify_server_cert_signed_by_trust_anchor(&cert, &self.roots, intermediates, now, self.algorithms.all))
+            .map_err(|e| self.refusal(e))?;
         if self.server_usage && !cert.extended_key_usage().ok().flatten().is_some_and(|usage| usage.value.server_auth) {
             return Err(NOT_A_SERVER.into());
         }
@@ -147,16 +155,23 @@ impl Verifier {
         }
     }
 
-    /// Por que a cadeia não fecha. Uma autoridade de chave curta aparece como assinatura inválida.
+    /// Por que o certificado ou a cadeia dele não serve.
     fn refusal(&self, error: Error) -> String {
-        match error {
-            Error::InvalidCertificate(CertificateError::InvalidPurpose | CertificateError::InvalidPurposeContext { .. }) => NOT_A_SERVER.into(),
-            Error::InvalidCertificate(CertificateError::Expired | CertificateError::ExpiredContext { .. }) => "The gateway's certificate has expired".into(),
-            Error::InvalidCertificate(CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. }) => "The gateway's certificate is not valid yet".into(),
-            _ => match self.ca.iter().find_map(|ca| weak_key(ca)) {
-                Some(weak) => format!("The certificate authority in the .ovpn file has {}", weak),
-                None => "The gateway's certificate was not issued by the certificate authority in the .ovpn file".into(),
-            },
+        let reason = match error {
+            Error::InvalidCertificate(CertificateError::InvalidPurpose | CertificateError::InvalidPurposeContext { .. }) => return NOT_A_SERVER.into(),
+            Error::InvalidCertificate(CertificateError::Expired | CertificateError::ExpiredContext { .. }) => return "The gateway's certificate has expired".into(),
+            Error::InvalidCertificate(CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. }) => return "The gateway's certificate is not valid yet".into(),
+            Error::InvalidCertificate(CertificateError::UnknownIssuer | CertificateError::BadSignature) => None,
+            Error::InvalidCertificate(CertificateError::Other(reason)) => Some(reason.to_string()),
+            other => Some(other.to_string()),
+        };
+        // Uma autoridade de chave curta aparece como assinatura inválida.
+        if let Some(weak) = self.ca.iter().find_map(|ca| weak_key(ca)) {
+            return format!("The certificate authority in the .ovpn file has {}", weak);
+        }
+        match reason {
+            Some(reason) => format!("The gateway's certificate is not accepted: {}", clean(&reason)),
+            None => "The gateway's certificate was not issued by the certificate authority in the .ovpn file".into(),
         }
     }
 }
@@ -201,9 +216,17 @@ fn matches(expected: &VerifyName, name: &X509Name) -> bool {
 /// O sujeito no formato que o `verify-x509-name` usa: `C=BR, O=Example, CN=vpn.example`.
 fn subject(name: &X509Name) -> String {
     let attribute = |a: &x509_parser::x509::AttributeTypeAndValue| {
-        // O único nome curto em que a biblioteca difere do formato do protocolo entre os comuns.
-        let kind = if *a.attr_type() == OID_PKCS9_EMAIL_ADDRESS { Ok("emailAddress") } else { oid2abbrev(a.attr_type(), oid_registry()) };
-        format!("{}={}", kind.map_or_else(|_| a.attr_type().to_id_string(), String::from), a.as_str().unwrap_or_default())
+        // Os nomes curtos do formato do protocolo, que é o do openssl, nos que a biblioteca chama de outro jeito.
+        let kind = match oid2abbrev(a.attr_type(), oid_registry()) {
+            Ok("Email") => "emailAddress".into(),
+            Ok("givenName") => "GN".into(),
+            Ok("surname") => "SN".into(),
+            Ok("uid") => "UID".into(),
+            Ok("streetAddress") => "street".into(),
+            Ok(kind) => kind.into(),
+            Err(_) => a.attr_type().to_id_string(),
+        };
+        format!("{}={}", kind, a.as_str().unwrap_or_default())
     };
     let parts = name.iter().map(|rdn| rdn.iter().map(attribute).collect::<Vec<_>>().join(" + "));
     parts.collect::<Vec<_>>().join(", ")

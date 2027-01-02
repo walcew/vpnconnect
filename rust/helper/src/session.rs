@@ -365,10 +365,6 @@ impl Session {
             let _ = events.send(Event::Log { line });
         });
         let tls = Arc::new(GatewayTls::new(&profile, &self.trust, log.clone())?);
-        // Os outros Engines não têm esse login, e tratam o que passar daqui como senha.
-        if profile.auth == Auth::Certificate && profile.engine != EngineKind::Openvpn {
-            return Err("Only the OpenVPN Engine logs in with a certificate alone".into());
-        }
         match profile.engine {
             EngineKind::Fortinet => {
                 let engine = Fortinet::new(&profile, tls.clone(), log, self.tuning)?;

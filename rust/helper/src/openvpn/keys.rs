@@ -3,7 +3,7 @@
 
 use hmac::{Hmac, Mac};
 use md5::Md5;
-use sha1::Sha1;
+use ring::hmac::{sign, Key, HMAC_SHA1_FOR_LEGACY_USE_ONLY};
 
 /// Rótulo do exportador do TLS.
 pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-OpenVPN-datakeys";
@@ -24,27 +24,24 @@ pub struct KeySource {
 fn prf(secret: &[u8], label: &[u8], seed: &[&[u8]], out: &mut [u8]) {
     let half = secret.len().div_ceil(2);
     let seed = [&[label], seed].concat().concat();
+    let md5 = Hmac::<Md5>::new_from_slice(&secret[..half]).expect("HMAC takes a key of any size");
+    let sha1 = Key::new(HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret[secret.len() - half..]);
     out.fill(0);
-    xor_hash::<Hmac<Md5>>(&secret[..half], &seed, out);
-    xor_hash::<Hmac<Sha1>>(&secret[secret.len() - half..], &seed, out);
+    xor_hash(|text| md5.clone().chain_update(text).finalize().into_bytes().to_vec(), &seed, out);
+    xor_hash(|text| sign(&sha1, text).as_ref().to_vec(), &seed, out);
 }
 
-/// O `P_hash` da RFC 2246, somado por XOR a `out`.
-fn xor_hash<M: Mac + hmac::digest::KeyInit>(secret: &[u8], seed: &[u8], out: &mut [u8]) {
-    let mac = |parts: &[&[u8]]| {
-        let mut mac = <M as Mac>::new_from_slice(secret).expect("HMAC takes a key of any size");
-        parts.iter().for_each(|p| mac.update(p));
-        mac.finalize().into_bytes()
-    };
-    let mut a = mac(&[seed]);
+/// O `P_hash` da RFC 2246 com este HMAC, somado por XOR a `out`.
+fn xor_hash(mac: impl Fn(&[u8]) -> Vec<u8>, seed: &[u8], out: &mut [u8]) {
+    let mut a = mac(seed);
     let mut done = 0;
     while done < out.len() {
-        let block = mac(&[&a, seed]);
+        let block = mac(&[&a, seed].concat());
         for (o, b) in out[done..].iter_mut().zip(&block) {
             *o ^= b;
         }
         done += block.len();
-        a = mac(&[&a]);
+        a = mac(&a);
     }
 }
 

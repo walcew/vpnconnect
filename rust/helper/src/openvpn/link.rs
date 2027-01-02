@@ -1,10 +1,10 @@
 //! A ligação com o gateway, que entrega e leva pacotes inteiros do protocolo. Por TCP, cada um vai
 //! atrás do tamanho dele, em 16 bits.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{lookup_host, TcpStream};
 
 const READ_CHUNK: usize = 65536;
 
@@ -15,7 +15,13 @@ pub struct Link {
 
 impl Link {
     pub async fn connect(host: &str, port: u16) -> Result<Self, String> {
-        let stream = TcpStream::connect((host, port)).await.map_err(|e| format!("Cannot reach {}:{}: {}", host, port, e))?;
+        let unreachable = |e| format!("Cannot reach {}:{}: {}", host, port, e);
+        // A camada de rede só leva IPv4 por fora do túnel: pelo IPv6 do mesmo nome, o login iria até o fim para nada.
+        let addresses: Vec<SocketAddr> = lookup_host((host, port)).await.map_err(unreachable)?.filter(SocketAddr::is_ipv4).collect();
+        if addresses.is_empty() {
+            return Err(format!("The gateway {} has no IPv4 address, and IPv6 is not supported", host));
+        }
+        let stream = TcpStream::connect(&addresses[..]).await.map_err(unreachable)?;
         // Cada pacote é uma escrita: sem isto, o sistema segura os pequenos à espera do ACK do anterior.
         let _ = stream.set_nodelay(true);
         Ok(Self { stream, buf: Vec::new() })

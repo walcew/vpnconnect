@@ -2,26 +2,29 @@
 
 use ring::aead::{Aad, Algorithm, LessSafeKey, Nonce, Tag, UnboundKey, AES_128_GCM, AES_256_GCM};
 
+use super::control::{opcode, DATA_V1, DATA_V2};
 use super::keys::KeyMaterial;
 
-/// As cifras que o Engine fala, na ordem em que as oferece.
-pub const CIPHERS: [&str; 2] = ["AES-256-GCM", "AES-128-GCM"];
+pub struct Cipher {
+    /// O nome no protocolo.
+    pub name: &'static str,
+    algorithm: &'static Algorithm,
+}
 
-const DATA_V1: u8 = 6 << 3;
-const DATA_V2: u8 = 9 << 3;
+impl Cipher {
+    pub fn key_bits(&self) -> usize {
+        self.algorithm.key_len() * 8
+    }
+}
+
+/// As cifras que o Engine fala, na ordem em que as oferece.
+pub static CIPHERS: [Cipher; 2] = [Cipher { name: "AES-256-GCM", algorithm: &AES_256_GCM }, Cipher { name: "AES-128-GCM", algorithm: &AES_128_GCM }];
+
 const TAG_LEN: usize = 16;
 /// O que o pacote cifrado acrescenta ao IP: tipo e par, número e autenticação.
 pub const OVERHEAD: u16 = 4 + 4 + TAG_LEN as u16;
 /// Tamanho da parte fixa do nonce, que vem do material de autenticação.
 const IV_LEN: usize = 8;
-
-fn algorithm(cipher: &str) -> Option<&'static Algorithm> {
-    match cipher {
-        "AES-256-GCM" => Some(&AES_256_GCM),
-        "AES-128-GCM" => Some(&AES_128_GCM),
-        _ => None,
-    }
-}
 
 /// A chave de um sentido e a parte fixa do nonce dela.
 struct Direction {
@@ -54,15 +57,14 @@ pub struct DataChannel {
 }
 
 impl DataChannel {
-    /// `cipher` é uma das `CIPHERS`.
-    pub fn new(cipher: &str, keys: &KeyMaterial, peer_id: Option<u32>) -> Result<Self, String> {
-        let algorithm = algorithm(cipher).ok_or_else(|| format!("The cipher {} is not supported yet", cipher))?;
+    pub fn new(cipher: &Cipher, keys: &KeyMaterial, peer_id: Option<u32>) -> Self {
         let header = match peer_id {
-            Some(id) => vec![DATA_V2, (id >> 16) as u8, (id >> 8) as u8, id as u8],
-            None => vec![DATA_V1],
+            Some(id) => vec![DATA_V2 << 3, (id >> 16) as u8, (id >> 8) as u8, id as u8],
+            None => vec![DATA_V1 << 3],
         };
         let (out, back) = keys.split_at(keys.len() / 2);
-        Ok(Self { to_gateway: Direction::new(algorithm, out), from_gateway: Direction::new(algorithm, back), header, sent: 0, replay: Replay::default() })
+        let direction = |material| Direction::new(cipher.algorithm, material);
+        Self { to_gateway: direction(out), from_gateway: direction(back), header, sent: 0, replay: Replay::default() }
     }
 
     /// Cifra um pacote; None quando os números acabaram, porque repetir um quebraria a cifra.
@@ -84,7 +86,7 @@ impl DataChannel {
     /// Decifra um pacote; None se ele não é autêntico, é repetido ou velho demais.
     pub fn open(&mut self, mut packet: Vec<u8>) -> Option<Vec<u8>> {
         let aad = authenticated(&packet)?;
-        let header = if packet[0] & 0xf8 == DATA_V2 { 4 } else { 1 };
+        let header = if opcode(&packet) == DATA_V2 { 4 } else { 1 };
         let start = header + 4 + TAG_LEN;
         let id: [u8; 4] = packet.get(header..header + 4)?.try_into().ok()?;
         let tag: [u8; TAG_LEN] = packet.get(header + 4..start)?.try_into().ok()?;
@@ -105,7 +107,7 @@ impl DataChannel {
 
 /// O que a cifra autentica além do conteúdo: o número e, no formato com id do par, o cabeçalho inteiro.
 fn authenticated(packet: &[u8]) -> Option<Vec<u8>> {
-    let range = if packet.first()? & 0xf8 == DATA_V2 { 0..8 } else { 1..5 };
+    let range = if opcode(packet) == DATA_V2 { 0..8 } else { 1..5 };
     packet.get(range).map(<[u8]>::to_vec)
 }
 

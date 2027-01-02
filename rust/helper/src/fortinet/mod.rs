@@ -96,6 +96,9 @@ pub struct Fortinet {
 
 impl Fortinet {
     pub fn new(profile: &Profile, tls: Arc<GatewayTls>, log: LogFn, tuning: Tuning) -> Result<Self, String> {
+        if profile.auth == Auth::Certificate {
+            return Err("The Fortinet Engine has no certificate login".into());
+        }
         let realm = profile.realm.clone().unwrap_or_default();
         if realm.len() > MAX_REALM_LEN || realm.chars().any(char::is_control) {
             return Err("Invalid realm".into());

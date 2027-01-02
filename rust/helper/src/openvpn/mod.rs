@@ -29,7 +29,7 @@ use crate::profile::{self, Auth, Profile, Proto, Remote};
 use crate::validation::is_valid_hostname;
 use crate::LogFn;
 use control::Control;
-use data::{DataChannel, CIPHERS};
+use data::{Cipher, DataChannel, CIPHERS};
 use keys::KeySource;
 use link::Link;
 use push::Settings;
@@ -42,7 +42,7 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 /// O gateway só responde ao pedido de configuração depois de aceitar o login, e o cliente o repete.
 const PUSH_REQUEST_INTERVAL: Duration = Duration::from_secs(5);
 /// Teto da configuração somada de todas as partes, para um gateway não crescer a memória sem limite.
-const MAX_PUSH: usize = 64 * 1024;
+const MAX_PUSH: usize = 256 * 1024;
 /// O conteúdo de um pacote de sondagem, que não é um pacote IP.
 const PING: [u8; 16] = [0x2a, 0x18, 0x7b, 0xf3, 0x64, 0x1e, 0xb4, 0xcb, 0x07, 0xed, 0x2d, 0x0a, 0x98, 0x1f, 0xc7, 0x48];
 /// O `IV_PROTO` que o Engine anuncia: dados com o id do par (bit 1) e chaves pelo exportador do TLS (bit 3).
@@ -55,7 +55,7 @@ pub struct OpenVpn {
     auth: Auth,
     username: String,
     /// As cifras oferecidas ao gateway: as do arquivo que o Engine fala.
-    ciphers: Vec<&'static str>,
+    ciphers: Vec<&'static Cipher>,
     tls: Arc<ClientConfig>,
     step_timeout: Duration,
     login_timeout: Duration,
@@ -94,16 +94,19 @@ impl OpenVpn {
         if !is_valid_hostname(&remote.host) {
             return Err(format!("Invalid host: {}", remote.host));
         }
-        let allowed = |cipher: &str| file.data_ciphers.is_empty() || file.data_ciphers.iter().any(|c| c.eq_ignore_ascii_case(cipher));
-        let ciphers: Vec<_> = CIPHERS.into_iter().filter(|c| allowed(c)).collect();
+        // O importador já confere estes; num Profile mudado por fora, o erro vem antes de a senha sair.
+        for route in &file.routes {
+            push::file_route(route)?;
+        }
+        if let Some(domain) = file.dns_domains.iter().find(|d| !is_valid_hostname(d)) {
+            return Err(format!("Invalid DNS domain: {}", domain));
+        }
+        let allowed = |cipher: &Cipher| file.data_ciphers.is_empty() || file.data_ciphers.iter().any(|c| c.eq_ignore_ascii_case(cipher.name));
+        let ciphers: Vec<_> = CIPHERS.iter().filter(|c| allowed(c)).collect();
         if ciphers.is_empty() {
             return Err(format!("None of the Profile's ciphers is supported yet: {}", file.data_ciphers.join(", ")));
         }
         let tls = tls::config(&file, key)?;
-        // O Profile mostra o primeiro gateway do arquivo, que pode ser o do UDP.
-        if (&remote.host, remote.port) != (&profile.host, profile.port) {
-            log(format!("using the TCP gateway {}:{}", remote.host, remote.port));
-        }
         Ok(Self {
             tls,
             remote,
@@ -120,21 +123,10 @@ impl OpenVpn {
 
     /// As informações deste cliente. O endereço físico da placa, que outros clientes mandam, não vai.
     fn peer_info(&self) -> String {
-        let platform = match std::env::consts::OS {
-            "macos" => "mac",
-            "windows" => "win",
-            other => other,
-        };
         // O `IV_NCP=2` promete as duas cifras AES-GCM a um gateway antigo, que não lê a lista.
         let both = if self.ciphers.len() == CIPHERS.len() { "IV_NCP=2\n" } else { "" };
-        format!(
-            "IV_GUI_VER=VPN Connect {}\nIV_PLAT={}\nIV_PROTO={}\n{}IV_CIPHERS={}\n",
-            env!("CARGO_PKG_VERSION"),
-            platform,
-            PROTOCOL_FLAGS,
-            both,
-            self.ciphers.join(":")
-        )
+        let ciphers: Vec<_> = self.ciphers.iter().map(|c| c.name).collect();
+        format!("IV_GUI_VER=VPN Connect {}\nIV_PROTO={}\n{}IV_CIPHERS={}\n", env!("CARGO_PKG_VERSION"), PROTOCOL_FLAGS, both, ciphers.join(":"))
     }
 
     /// A mensagem de chaves do cliente, que leva também o usuário, a senha e as informações dele.
@@ -142,8 +134,11 @@ impl OpenVpn {
         let (username, password) = if self.auth == Auth::Password { (self.username.as_str(), password) } else { ("", "") };
         // O gateway compara a linha com a dele e só registra as diferenças.
         let cipher = self.ciphers[0];
-        let bits = if cipher.contains("128") { 128 } else { 256 };
-        let options = format!("V4,dev-type tun,tun-mtu 1500,proto TCPv4_CLIENT,cipher {cipher},auth [null-digest],keysize {bits},key-method 2,tls-client");
+        let options = format!(
+            "V4,dev-type tun,tun-mtu 1500,proto TCPv4_CLIENT,cipher {},auth [null-digest],keysize {},key-method 2,tls-client",
+            cipher.name,
+            cipher.key_bits()
+        );
         let mut message = [&[0, 0, 0, 0, 2][..], &source.pre_master, &source.random1, &source.random2].concat();
         for text in [&options, username, password, &self.peer_info()] {
             // Cada texto vai com o tamanho e um NUL no fim, que entra na conta; o vazio é só o tamanho zero.
@@ -169,15 +164,20 @@ impl OpenVpn {
         check_refusal(&message)?;
         let theirs = server_source(&message).ok_or_else(|| Failed("Invalid key message from the gateway".into()))?;
         let options = self.request_settings(&mut channel).await?;
-        let settings = Settings::new(&options, &self.file, &self.log).map_err(Failed)?;
+        let gateway = channel.link.gateway().map_err(Failed)?;
+        let settings = Settings::new(gateway, &options, &self.file, &self.log).map_err(Failed)?;
 
         let cipher = match &settings.cipher {
-            Some(cipher) if self.ciphers.iter().any(|c| c == cipher) => cipher.clone(),
-            Some(cipher) => return Err(Failed(format!("The gateway picked the cipher {}, which is not one of the Profile's", clean(cipher)))),
-            // Sem negociação vale a do arquivo.
-            None => self.file.data_ciphers_fallback.as_ref().or(self.file.cipher.as_ref()).map(|c| c.to_ascii_uppercase()).ok_or_else(|| {
-                Failed("The gateway picked no cipher and the .ovpn file has no fallback one".into())
+            Some(name) => *self.ciphers.iter().find(|c| c.name == name).ok_or_else(|| {
+                Failed(format!("The gateway picked the cipher {}, which is not one of the Profile's", clean(name)))
             })?,
+            // Sem negociação vale a do arquivo.
+            None => {
+                let name = self.file.data_ciphers_fallback.as_ref().or(self.file.cipher.as_ref()).ok_or_else(|| {
+                    Failed("The gateway picked no cipher and the .ovpn file has no fallback one".into())
+                })?;
+                CIPHERS.iter().find(|c| c.name.eq_ignore_ascii_case(name)).ok_or_else(|| Failed(format!("The cipher {} is not supported yet", clean(name))))?
+            }
         };
         let keys = if settings.exporter {
             channel.tls.export_keying_material([0; keys::KEYS_LEN], keys::EXPORTER_LABEL, None).map_err(|e| Failed(e.to_string()))?
@@ -185,7 +185,7 @@ impl OpenVpn {
             let peer = channel.control.peer.ok_or_else(|| Failed("The gateway has no session".into()))?;
             keys::from_sources(&ours, &theirs, &channel.control.session, &peer)
         };
-        let data = DataChannel::new(&cipher, &keys, settings.peer_id).map_err(Failed)?;
+        let data = DataChannel::new(cipher, &keys, settings.peer_id);
         Ok(Established { channel, data, settings })
     }
 
@@ -200,8 +200,7 @@ impl OpenVpn {
                 check_refusal(&message)?;
                 let text: String = String::from_utf8_lossy(&message).chars().filter(|c| !c.is_control()).collect();
                 let Some(part) = text.strip_prefix("PUSH_REPLY") else {
-                    // Só o tipo: o resto pode levar segredo.
-                    (self.log)(format!("gateway message: {}", clean(text.split(',').next().unwrap_or_default())));
+                    (self.log)(message_line(&message));
                     continue;
                 };
                 size += part.len();
@@ -232,6 +231,12 @@ fn random<const N: usize>() -> Result<[u8; N], LoginError> {
     let mut bytes = [0; N];
     SystemRandom::new().fill(&mut bytes).map_err(|_| LoginError::Failed("No random numbers from the system".into()))?;
     Ok(bytes)
+}
+
+/// A linha do log de uma mensagem do gateway: só o tipo, porque o resto pode levar segredo.
+fn message_line(message: &[u8]) -> String {
+    let text = String::from_utf8_lossy(message);
+    format!("gateway message: {}", clean(text.split(',').next().unwrap_or_default()))
 }
 
 /// Erro se a mensagem diz que o login não foi aceito ou precisa de mais um passo.
@@ -348,6 +353,12 @@ impl Channel {
     }
 }
 
+/// Uma escrita na conexão, até `deadline`: num TCP meio aberto ela travaria quem espera. O erro é o motivo da queda.
+async fn write_by(deadline: Instant, write: impl Future<Output = Result<(), String>>) -> Result<(), String> {
+    let written = tokio::time::timeout_at(deadline, write).await.unwrap_or_else(|_| Err("Write timed out".into()));
+    written.map_err(|e| format!("Tunnel dropped: {}", e))
+}
+
 /// Conduz o túnel até ele cair e devolve o motivo. Uma sondagem sai depois de `ping` sem nada mandar e a
 /// cada `probe`; `ping-restart` sem ouvir o gateway derruba o túnel.
 async fn run(
@@ -380,15 +391,11 @@ async fn run(
                     }
                     continue;
                 }
-                match tokio::time::timeout_at(heard + silence, channel.handle(&packet)).await {
-                    Ok(Ok(())) => heard = Instant::now(),
-                    Ok(Err(e)) => return format!("Tunnel dropped: {}", e),
-                    Err(_) => return "Tunnel dropped: Write timed out".into(),
+                if let Err(reason) = write_by(heard + silence, channel.handle(&packet)).await {
+                    return reason;
                 }
-                for message in channel.messages.drain(..) {
-                    let text = String::from_utf8_lossy(&message);
-                    log(format!("gateway message: {}", clean(text.split(',').next().unwrap_or_default())));
-                }
+                heard = Instant::now();
+                channel.messages.drain(..).for_each(|message| log(message_line(&message)));
                 continue;
             }
             Some(packet) = from_iface.recv() => packet,
@@ -399,17 +406,18 @@ async fn run(
         let Some(packet) = data.seal(&out) else {
             return "Tunnel dropped: The keys need to be renewed, which is not supported yet".into();
         };
-        // Num TCP meio aberto a escrita travaria o laço: ela tem o mesmo prazo do silêncio do gateway.
-        match tokio::time::timeout_at(heard + silence, channel.link.send(&packet)).await {
-            Ok(Ok(())) => sent = Instant::now(),
-            Ok(Err(e)) => return format!("Tunnel dropped: {}", e),
-            Err(_) => return "Tunnel dropped: Write timed out".into(),
+        // O prazo é o mesmo do silêncio do gateway.
+        if let Err(reason) = write_by(heard + silence, channel.link.send(&packet)).await {
+            return reason;
         }
+        sent = Instant::now();
     }
 }
 
 impl engine::Engine for OpenVpn {
     async fn login(&mut self, credentials: &Credentials, _: &(dyn Fn(Waiting) + Sync)) -> Result<(), LoginError> {
+        // O Profile mostra o primeiro gateway do arquivo, que pode ser o do UDP.
+        (self.log)(format!("using the TCP gateway {}:{}", self.remote.host, self.remote.port));
         let channel = within(self.step_timeout, Channel::open(&self.remote, self.tls.clone())).await?;
         let established = within(self.login_timeout, self.negotiate(channel, &credentials.password)).await?;
         *self.established.lock().unwrap() = Some(established);
@@ -419,18 +427,7 @@ impl engine::Engine for OpenVpn {
     /// Usa a conexão do login. Depois que ela cai, só outro login abre outra.
     async fn open_tunnel(&self, _: DateTime<Utc>) -> Result<(TunnelConfig, Packets, Tunnel), TunnelError> {
         let established = self.established.lock().unwrap().take().ok_or_else(|| TunnelError::Refused("The connection with the gateway is over".into()))?;
-        let settings = &established.settings;
-        let config = TunnelConfig {
-            gateway: established.channel.link.gateway().map_err(TunnelError::Failed)?,
-            ip: settings.ip,
-            peer: settings.peer,
-            dns_servers: settings.dns_servers.clone(),
-            dns_suffixes: settings.dns_suffixes.clone(),
-            routes: settings.routes.clone(),
-            full_tunnel: settings.full_tunnel,
-            mtu: settings.mtu,
-            expires_at: None,
-        };
+        let config = established.settings.tunnel.clone();
         let (to_iface, rx) = mpsc::channel(256);
         let (tx, from_iface) = mpsc::channel(256);
         let probe = Arc::new(Notify::new());

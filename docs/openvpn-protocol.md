@@ -10,7 +10,7 @@ Os números são big-endian. O login e o túnel são a mesma conexão: não há 
 
 O Profile traz o que a importação entendeu do Arquivo .ovpn, e o `connect` leva no corpo esse bloco (`profile.openvpn`), a senha (`password`) e as duas chaves em base64: `private_key`, a do certificado, e `control_key`, a do canal de controle, que o Helper ainda não lê.
 
-O gateway é o primeiro `remote` do arquivo com TCP. Se não for o que o Profile mostra, o log diz qual é. O que ainda não é atendido é recusado na resposta do `connect`, sem nenhuma conexão:
+O gateway é o primeiro `remote` do arquivo com TCP, que pode não ser o que o Profile mostra; o log diz qual é. O que ainda não é atendido é recusado na resposta do `connect`, sem nenhuma conexão, e também um bloco com rota, domínio, certificado ou versão de TLS inválidos:
 
 | O arquivo pede | Motivo |
 |---|---|
@@ -20,9 +20,13 @@ O gateway é o primeiro `remote` do arquivo com TCP. Se não for o que o Profile
 | compressão, mesmo vazia | `This gateway uses compression framing, which is not supported yet` |
 | nenhuma cifra AES-GCM de 128 ou 256 bits em `data-ciphers` | `None of the Profile's ciphers is supported yet: <lista>` |
 
+O `static-challenge` o app e a CLI já recusam antes, com o mesmo texto, para não pedir um código à toa.
+
 ## Ligação por TCP
 
 Cada pacote do protocolo vai atrás do tamanho dele, em 16 bits, que não conta os próprios 2 bytes (**rfc**). A ligação sai sem o algoritmo de Nagle, porque cada pacote é uma escrita.
+
+Só por IPv4: a rota até o gateway por fora do túnel não leva IPv6. De um nome com os dois endereços, o Engine usa o IPv4; sem nenhum, é erro.
 
 ## Canal de controle
 
@@ -62,7 +66,9 @@ O certificado do gateway passa por estas conferências, e cada recusa tem a sua 
 - A cadeia tem de chegar à autoridade do arquivo, a única que vale, dentro da validade. O nome do host não conta.
 - Um certificado que se declara só de cliente é sempre recusado. Um que não declara o uso passa, salvo com `remote-cert-tls server` no arquivo, que exige o de servidor (**doc**).
 - `verify-x509-name` compara o sujeito inteiro (`C=BR, O=Example, CN=vpn.example`), o CN ou o começo do CN (**doc**).
+- O sujeito leva os nomes curtos do `openssl` (`GN`, `SN`, `UID`, `street`, `emailAddress`), conferidos com o comando dele.
 - RSA abaixo de 2048 bits e assinatura com SHA-1 ou MD5 são recusados. Um gateway que só fala TLS anterior ao 1.2, também.
+- Um certificado de autoridade (`CA:TRUE`) não serve de certificado do gateway, nem um com extensão crítica desconhecida.
 
 ## Troca de chaves e login
 
@@ -89,12 +95,11 @@ As informações do cliente são linhas `NOME=valor`:
 | Nome | Valor |
 |---|---|
 | `IV_GUI_VER` | `VPN Connect <versão>` |
-| `IV_PLAT` | `mac` ou `win` |
 | `IV_PROTO` | `10`: dados com o id do par (bit 1) e chaves pelo exportador do TLS (bit 3) |
 | `IV_NCP` | `2`, só se as duas cifras AES-GCM são oferecidas; é como um gateway antigo sabe que pode escolher entre elas |
 | `IV_CIPHERS` | as cifras oferecidas, na ordem: `AES-256-GCM:AES-128-GCM` |
 
-O endereço físico da placa (`IV_HWADDR`) nunca vai. `IV_VER` também não, porque diria a versão do openvpn, que não é o que roda aqui.
+O endereço físico da placa (`IV_HWADDR`) nunca vai. `IV_VER` também não, porque diria a versão do openvpn, que não é o que roda aqui, nem `IV_PLAT`, o sistema, de que o login não precisa (**inf**).
 
 A resposta do gateway tem a mesma forma, sem o segredo inicial; o Engine só usa os dois `random`. Depois dela o cliente manda `PUSH_REQUEST` e repete a cada 5 s, até a configuração chegar. Toda mensagem de texto termina em NUL.
 
@@ -125,7 +130,7 @@ O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids 
 
 ## Configuração
 
-`PUSH_REPLY` traz as opções separadas por vírgula. Uma configuração grande vem em várias mensagens: `push-continuation 2` diz que falta parte, e `push-continuation 1`, que é a última (**doc**). O total é limitado a 64 KiB.
+`PUSH_REPLY` traz as opções separadas por vírgula. Uma configuração grande vem em várias mensagens: `push-continuation 2` diz que falta parte, e `push-continuation 1`, que é a última (**doc**). O total é limitado a 256 KiB, o que dá para milhares de rotas.
 
 | Opção | Efeito |
 |---|---|
@@ -147,7 +152,7 @@ O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids 
 - **O arquivo soma.** As rotas, o DNS e os sufixos dele entram depois dos do gateway. `tun-mtu`, `ping` e `ping-restart` dele só valem se o gateway não mandar os seus. Com `route-nopull`, as rotas, o DNS e o `redirect-gateway` do gateway são ignorados.
 - **O Profile prevalece.** As Redes pela VPN substituem as rotas, e os domínios, os sufixos; isso é da camada de rede, igual nos três Engines.
 - **Cifra.** Se o gateway não mandar nenhuma, vale a `data-ciphers-fallback` do arquivo ou, sem ela, a `cipher`. Se não for AES-GCM, é erro.
-- **O que fica de fora** vai para o log numa linha por motivo: IPv6, rota por fora da VPN, DNS que não é IPv4, domínio inválido. De uma opção sem uso aqui só o nome aparece, porque o valor pode ser segredo, como o de `auth-token`.
+- **O que fica de fora** vai para o log numa linha por motivo: IPv6, rota por fora da VPN, DNS que não é IPv4, domínio inválido. A linha mostra até 20 opções e quantas mais houve. De uma opção sem uso aqui só o nome aparece, porque o valor pode ser segredo, como o de `auth-token`.
 - O MTU de 1422 faz o pacote cifrado caber num segmento TCP de uma rede de 1500 (**inf**).
 
 ## Canal de dados
@@ -172,7 +177,7 @@ Só AES-GCM, com a chave do sentido (16 ou 32 dos 64 bytes de cifra) e um nonce 
 A sondagem é um pacote de dados com este conteúdo no lugar do IP (**rfc**): `2a 18 7b f3 64 1e b4 cb 07 ed 2d 0a 98 1f c7 48`. Não tem resposta: cada lado manda a sua.
 
 - O Engine manda uma depois de `ping` segundos sem nada enviar, e uma logo que a rede muda ou o sistema acorda.
-- Sem nenhum pacote válido do gateway por `ping-restart` segundos, o túnel cai com `Tunnel dropped: No response from the gateway`. Uma escrita travada tem o mesmo prazo. Sem `ping-restart` não há esse limite.
+- Sem nenhum pacote válido do gateway por `ping-restart` segundos, o túnel cai com `Tunnel dropped: No response from the gateway`. Uma escrita travada tem o mesmo prazo. Se nem o gateway nem o arquivo o disserem, são 120 s; `0` o desliga (**doc**).
 - Conexão fechada pelo gateway e pedido de chaves novas também derrubam o túnel, com o motivo. As mensagens `RESTART`, `HALT` e `EXIT` só vão para o log.
 
 `disconnect` e `cancel` fecham a conexão. Por TCP não há despedida.

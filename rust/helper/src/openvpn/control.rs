@@ -6,10 +6,10 @@ use std::collections::VecDeque;
 const SOFT_RESET_V1: u8 = 3;
 const CONTROL_V1: u8 = 4;
 const ACK_V1: u8 = 5;
-const DATA_V1: u8 = 6;
+pub const DATA_V1: u8 = 6;
 const HARD_RESET_CLIENT_V2: u8 = 7;
 const HARD_RESET_SERVER_V2: u8 = 8;
-const DATA_V2: u8 = 9;
+pub const DATA_V2: u8 = 9;
 
 /// TLS por pacote: com os cabeçalhos e a folga do IP, cabe nos 1250 bytes que o protocolo usa.
 const MAX_PAYLOAD: usize = 1100;
@@ -21,7 +21,7 @@ const MAX_ACKS: usize = 8;
 pub type SessionId = [u8; 8];
 
 /// Os 5 bits altos do primeiro byte; os 3 baixos são o id da chave.
-fn opcode(packet: &[u8]) -> u8 {
+pub fn opcode(packet: &[u8]) -> u8 {
     packet.first().map_or(0, |b| b >> 3)
 }
 

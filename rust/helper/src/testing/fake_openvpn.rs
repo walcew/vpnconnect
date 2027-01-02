@@ -38,7 +38,7 @@ pub const PING: [u8; 16] = [0x2a, 0x18, 0x7b, 0xf3, 0x64, 0x1e, 0xb4, 0xcb, 0x07
 const SESSION: [u8; 8] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8];
 
 /// O certificado que o gateway apresenta.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub enum GatewayCert {
     Server,
     /// De servidor, mas de outra autoridade com o mesmo nome.
@@ -47,6 +47,8 @@ pub enum GatewayCert {
     Client,
     /// Da mesma autoridade, sem dizer o uso.
     NoUsage,
+    /// De servidor, com o que o teste muda nele.
+    Changed(fn(&mut CertificateParams)),
     /// Um certificado pronto, em base64. A chave do TLS não é a dele: o cliente tem de recusar antes de chegar nela.
     Ready(&'static str),
 }
@@ -155,6 +157,10 @@ impl Authority {
     }
 
     fn issue(&self, name: &str, usage: Option<ExtendedKeyUsagePurpose>) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+        self.issue_with(name, usage, |_| {})
+    }
+
+    fn issue_with(&self, name: &str, usage: Option<ExtendedKeyUsagePurpose>, change: fn(&mut CertificateParams)) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
         let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(Vec::new()).unwrap();
         params.distinguished_name = DistinguishedName::new();
@@ -162,6 +168,7 @@ impl Authority {
         params.distinguished_name.push(DnType::OrganizationName, "Example");
         params.distinguished_name.push(DnType::CommonName, name);
         params.extended_key_usages = usage.into_iter().collect();
+        change(&mut params);
         let cert = params.signed_by(&key, &self.cert, &self.key).unwrap();
         (cert.der().clone(), PrivatePkcs8KeyDer::from(key.serialize_der()).into())
     }
@@ -185,6 +192,7 @@ impl FakeOpenVpn {
             GatewayCert::OtherAuthority => Authority::new().issue(GATEWAY_NAME, server),
             GatewayCert::Client => authority.issue(GATEWAY_NAME, Some(ExtendedKeyUsagePurpose::ClientAuth)),
             GatewayCert::NoUsage => authority.issue(GATEWAY_NAME, None),
+            GatewayCert::Changed(change) => authority.issue_with(GATEWAY_NAME, server, change),
             _ => authority.issue(GATEWAY_NAME, server),
         };
         let cert = if let GatewayCert::Ready(der) = options.certificate { BASE64.decode(der.as_bytes()).unwrap().into() } else { cert };

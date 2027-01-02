@@ -101,6 +101,9 @@ impl CheckPoint {
         if profile.auth == Auth::Password && profile.username.trim().is_empty() {
             return Err("A Check Point password Profile needs a user name".into());
         }
+        if profile.auth == Auth::Certificate {
+            return Err("The Check Point Engine has no certificate login".into());
+        }
         let login_option = profile.realm.clone().unwrap_or_default();
         if !login_option.is_empty() && !valid_login_option(&login_option) {
             return Err("Invalid login option".into());
