@@ -56,6 +56,8 @@ pub struct OpenVpn {
     /// Em segundos; valem se o gateway não mandar os dele.
     pub ping: Option<u32>,
     pub ping_restart: Option<u32>,
+    /// De quanto em quanto tempo renovar as chaves; 0 deixa só com o gateway.
+    pub reneg_sec: Option<u32>,
     /// Quantos avisos de saída mandar por UDP; 0 não avisa.
     pub explicit_exit_notify: Option<u32>,
     pub tun_mtu: Option<u32>,

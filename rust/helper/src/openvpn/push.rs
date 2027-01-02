@@ -17,6 +17,9 @@ const MAX_LOGGED: usize = 20;
 /// O `ping-restart` do protocolo para quem não diz outro, em segundos.
 const DEFAULT_PING_RESTART: u32 = 120;
 
+/// O prazo de uma chave, o `reneg-sec` do protocolo, para quem não diz outro, em segundos.
+const DEFAULT_RENEG: u32 = 3600;
+
 /// Teto dos avisos de saída pelo canal de dados.
 const MAX_EXIT_NOTICES: u32 = 5;
 
@@ -27,6 +30,8 @@ pub struct Settings {
     /// Em segundos; None desliga.
     pub ping: Option<u32>,
     pub ping_restart: Option<u32>,
+    /// De quanto em quanto tempo o Engine renova as chaves.
+    pub reneg_sec: Option<u32>,
     pub peer_id: Option<u32>,
     /// A cifra que o gateway escolheu; None se ele não negocia.
     pub cipher: Option<String>,
@@ -90,7 +95,9 @@ impl Settings {
         for option in &options {
             match option.as_slice() {
                 ["ifconfig" | "topology" | "route-gateway" | "tun-mtu" | "ping" | "ping-restart" | "peer-id" | "cipher", ..] => {}
-                ["key-derivation" | "protocol-flags" | "explicit-exit-notify" | "compress" | "comp-lzo", ..] => {}
+                ["key-derivation" | "protocol-flags" | "explicit-exit-notify" | "compress" | "comp-lzo" | "reneg-sec", ..] => {}
+                // O token é da renovação de chaves (`Renewal`).
+                ["auth-token" | "auth-token-user", ..] => {}
                 ["route" | "route-ipv6" | "redirect-gateway" | "dhcp-option", ..] if file.route_nopull => {
                     ignore("routes and DNS, because the .ovpn file has route-nopull", option);
                 }
@@ -112,7 +119,7 @@ impl Settings {
                     domain if is_valid_hostname(domain) => add(&mut tunnel.dns_suffixes, domain.to_string()),
                     _ => ignore("invalid DNS domains", option),
                 },
-                // Só o nome: o valor pode ser segredo, como o do `auth-token`.
+                // Só o nome: o valor pode ser segredo.
                 [name, ..] => ignore("options with no use here", &[name]),
                 [] => {}
             }
@@ -141,6 +148,7 @@ impl Settings {
             tunnel,
             ping: number("ping").or(file.ping).filter(|s| *s > 0),
             ping_restart: number("ping-restart").or(file.ping_restart).or(Some(DEFAULT_PING_RESTART)).filter(|s| *s > 0),
+            reneg_sec: number("reneg-sec").or(file.reneg_sec).or(Some(DEFAULT_RENEG)).filter(|s| *s > 0),
             peer_id: number("peer-id"),
             cipher: pushed("cipher").and_then(|c| c.first()).map(|c| c.to_ascii_uppercase()),
             framing,

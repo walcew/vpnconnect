@@ -17,7 +17,7 @@ use std::future::Future;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -28,14 +28,14 @@ use rustls::{ClientConfig, ClientConnection};
 use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 
-use crate::engine::{self, ask_otp, clean, Credentials, LoginError, Tuning, Tunnel, TunnelError, Waiting, OTP_TIMEOUT};
+use crate::engine::{self, ask_otp, clean, Credentials, Hopeless, LoginError, Tuning, Tunnel, TunnelError, Waiting, OTP_TIMEOUT};
 use crate::net::{Packets, TunnelConfig};
 use crate::profile::{self, Auth, Profile, Proto, Remote};
 use crate::validation::is_valid_hostname;
 use crate::LogFn;
 use control::Control;
 use data::{Cipher, DataChannel, CIPHERS, DEFAULT_CIPHER_COUNT};
-use keys::KeySource;
+use keys::{KeyMaterial, KeySource};
 use link::Link;
 use push::Settings;
 use wrap::{ControlKey, Wrap};
@@ -48,6 +48,13 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 /// O gateway só responde ao pedido de configuração depois de aceitar o login, e o cliente o repete. O que consulta outro
 /// servidor ignora os de antes da resposta dele: o intervalo é o que o login ainda espera depois dela.
 const PUSH_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
+/// Por quanto tempo a chave que sai ainda vale depois que a renovação começa; o padrão do protocolo.
+const TRANSITION: Duration = Duration::from_secs(3600);
+/// Com o mesmo prazo nos dois lados, quem pede as chaves novas é o gateway.
+const RENEW_MARGIN: Duration = Duration::from_secs(1);
+/// Depois de quantos pacotes uma chave se renova antes do prazo: bem longe do fim dos números e, com os maiores pacotes,
+/// abaixo dos 2^36 blocos em que o AES-GCM ainda tem folga.
+const MAX_PACKETS: u32 = 1 << 29;
 /// Quantos códigos seguidos o gateway pode pedir num login.
 const MAX_CHALLENGES: usize = 5;
 /// Teto da configuração somada de todas as partes, para um gateway não crescer a memória sem limite.
@@ -85,6 +92,7 @@ pub struct OpenVpn {
     step_timeout: Duration,
     login_timeout: Duration,
     otp_timeout: Duration,
+    max_packets: u32,
     established: Mutex<Option<Established>>,
     /// O túnel anterior caiu sem resposta de um gateway que pode estar com outra cifra (`other_cipher`).
     doubted: Arc<AtomicBool>,
@@ -92,12 +100,27 @@ pub struct OpenVpn {
 }
 
 /// O que a mensagem de chaves leva para o gateway conferir; vazio no login só por certificado.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Login {
     username: String,
     password: String,
     /// A senha leva um código de uso único, que não pode ir a mais nenhum gateway.
     with_code: bool,
+}
+
+impl Login {
+    /// Guarda o token que o gateway manda para valer no lugar da senha enquanto a Sessão durar.
+    fn take_token<'a>(&mut self, options: impl Iterator<Item = &'a str> + Clone) {
+        let value = |name| options.clone().filter_map(|o| o.split_once(' ')).filter(|(n, _)| *n == name).last().map(|(_, value)| value.trim());
+        let user = value("auth-token-user").and_then(|user| BASE64.decode(user.as_bytes()).ok()).and_then(|user| String::from_utf8(user).ok());
+        if let Some(token) = value("auth-token").filter(|token| !token.is_empty()) {
+            self.username = user.unwrap_or_else(|| std::mem::take(&mut self.username));
+            // Sem um usuário, o login é só por certificado, e o token não tem onde entrar.
+            if !self.username.is_empty() {
+                (self.password, self.with_code) = (token.into(), false);
+            }
+        }
+    }
 }
 
 /// O pedido de um código no meio do login (CRV1).
@@ -167,22 +190,6 @@ impl Failure {
     }
 }
 
-/// Uma conexão com o login aceito e a configuração recebida.
-struct Established {
-    channel: Channel,
-    data: DataChannel,
-    settings: Settings,
-    /// O que dizer se o gateway não responder: ele pode estar com outra cifra, sem ter como saber antes dos pacotes dele.
-    other_cipher: Option<String>,
-}
-
-impl Established {
-    /// Por TCP, fechar a conexão já encerra a sessão no gateway.
-    fn says_goodbye(&self) -> bool {
-        self.channel.link.proto() == Proto::Udp && self.settings.exit_notices > 0
-    }
-}
-
 impl OpenVpn {
     /// De `credentials`, aqui só contam as chaves.
     pub fn new(profile: &Profile, credentials: &Credentials, log: LogFn, tuning: Tuning) -> Result<Self, String> {
@@ -230,6 +237,7 @@ impl OpenVpn {
             step_timeout: tuning.login_timeout.unwrap_or(STEP_TIMEOUT),
             login_timeout: tuning.login_timeout.unwrap_or(LOGIN_TIMEOUT),
             otp_timeout: tuning.login_timeout.unwrap_or(OTP_TIMEOUT),
+            max_packets: tuning.max_packets.unwrap_or(MAX_PACKETS),
             established: Mutex::new(None),
             doubted: Arc::default(),
             log,
@@ -249,35 +257,14 @@ impl OpenVpn {
         }
     }
 
-    /// Se o `IV_NCP=2` vai. Ele fala a um gateway antigo, que não lê a lista.
-    fn offers_both_gcm(&self) -> bool {
-        NCP_CIPHERS.iter().all(|name| self.ciphers.iter().any(|c| c.is_called(name)))
-    }
-
     /// A cifra da nossa linha de opções, a que um gateway 2.4 pode passar sem avisar.
     fn line_cipher(&self) -> &'static Cipher {
         fallback(&self.file).and_then(|name| data::cipher(name)).unwrap_or(self.ciphers[0])
     }
 
-    /// As informações deste cliente. O endereço físico da placa, que outros clientes mandam, não vai.
-    fn peer_info(&self) -> String {
-        let both = if self.offers_both_gcm() { "IV_NCP=2\n" } else { "" };
-        let ciphers: Vec<_> = self.ciphers.iter().map(|c| c.name).collect();
-        // Os `STUB` dizem que o enquadramento de compressão é entendido; comprimir, nunca.
+    /// A linha de opções, que o gateway compara com a dele e de que só registra as diferenças.
+    fn options(&self, cipher: &Cipher, proto: Proto) -> String {
         format!(
-            "IV_GUI_VER=VPN Connect {}\nIV_PROTO={}\n{}IV_CIPHERS={}\nIV_LZO_STUB=1\nIV_COMP_STUB=1\nIV_COMP_STUBv2=1\n",
-            env!("CARGO_PKG_VERSION"),
-            PROTOCOL_FLAGS,
-            both,
-            ciphers.join(":")
-        )
-    }
-
-    /// A mensagem de chaves do cliente, que leva também o usuário, a senha e as informações dele.
-    fn key_message(&self, source: &KeySource, login: &Login, proto: Proto) -> Result<Vec<u8>, LoginError> {
-        // O gateway compara a linha com a dele e só registra as diferenças.
-        let cipher = self.line_cipher();
-        let options = format!(
             "V4,dev-type tun,tun-mtu 1500,proto {}{},cipher {},auth {},keysize {},key-method 2,tls-client",
             match proto {
                 Proto::Udp => "UDPv4",
@@ -288,16 +275,7 @@ impl OpenVpn {
             cipher.name,
             if cipher.is_cbc() { self.file.auth.as_deref().unwrap_or("SHA1") } else { "[null-digest]" },
             cipher.key_bits
-        );
-        let mut message = [&[0, 0, 0, 0, 2][..], &source.pre_master, &source.random1, &source.random2].concat();
-        for text in [&options, &login.username, &login.password, &self.peer_info()] {
-            // Cada texto vai com o tamanho e um NUL no fim, que entra na conta; o vazio é só o tamanho zero.
-            let text = if text.is_empty() { Vec::new() } else { [text.as_bytes(), b"\0"].concat() };
-            let len = u16::try_from(text.len()).map_err(|_| LoginError::Failed("User name or password too long".into()))?;
-            message.extend(len.to_be_bytes());
-            message.extend(text);
-        }
-        Ok(message)
+        )
     }
 
     /// O primeiro login, com o código do `static-challenge` se o arquivo o pede.
@@ -355,7 +333,7 @@ impl OpenVpn {
         within(deadline, channel.handshake()).await.map_err(|failure| match failure {
             // O openvpn que recusa o certificado do cliente por UDP se cala, sem confirmar o pacote que o levou.
             Failure::Network(reason)
-                if remote.proto == Proto::Udp && channel.tls.peer_certificates().is_some() && !self.file.cert.is_empty() =>
+                if remote.proto == Proto::Udp && channel.key.tls.peer_certificates().is_some() && !self.file.cert.is_empty() =>
             {
                 Failure::Network(format!("{}: it may have refused the certificate in the .ovpn file", reason))
             }
@@ -379,10 +357,12 @@ impl OpenVpn {
 
     /// Troca as chaves, com as credenciais, e espera a configuração.
     async fn negotiate(&self, mut channel: Channel, login: &Login) -> Result<Established, Failure> {
-        let ours = KeySource { pre_master: random()?, random1: random()?, random2: random()? };
-        channel.say(&self.key_message(&ours, login, channel.link.proto())?).await.map_err(Failure::Network)?;
+        let ours = key_source()?;
+        let proto = channel.link.proto();
+        let message = key_message(&ours, &self.options(self.line_cipher(), proto), login, &peer_info(&self.ciphers))?;
+        channel.say(&message).await.map_err(Failure::Network)?;
         let message = loop {
-            match channel.messages.pop_front() {
+            match channel.key.messages.pop_front() {
                 Some(message) => break message,
                 None => channel.receive().await.map(drop)?,
             }
@@ -398,7 +378,7 @@ impl OpenVpn {
         let reserve = fallback(&self.file).and_then(|name| data::cipher(name));
         // Quem negocia manda a cifra a um cliente com o `IV_NCP=2`; quem não manda usa a da linha de opções dele. Sem o
         // `IV_NCP=2`, essa linha não basta: um 2.4 pode ter passado à cifra da nossa sem avisar.
-        let picked = settings.cipher.as_ref().or(gateway_cipher.as_ref().filter(|_| self.offers_both_gcm()));
+        let picked = settings.cipher.as_ref().or(gateway_cipher.as_ref().filter(|_| offers_both_gcm(&self.ciphers)));
         let cipher = match picked {
             Some(name) => self.ciphers.iter().copied().chain(reserve).find(|c| c.is_called(name)).ok_or_else(|| {
                 let problem = if data::cipher(name).is_some() { "not one of the Profile's" } else { "weak or not supported" };
@@ -415,22 +395,35 @@ impl OpenVpn {
             }
         };
         // Quem não disse a cifra está com a da linha dele ou com a da nossa: falta dizer a que não escolhemos.
-        let unsure = settings.cipher.is_none() && !self.offers_both_gcm();
+        let unsure = settings.cipher.is_none() && !offers_both_gcm(&self.ciphers);
         let other_cipher = gateway_cipher.as_deref().into_iter().chain([announced.name]).find(|name| unsure && !cipher.is_called(name));
         let other_cipher = other_cipher.map(|name| format!("it may use the cipher {} instead of {}", name, cipher.name));
-        let keys = if settings.exporter {
-            channel.tls.export_keying_material([0; keys::KEYS_LEN], keys::EXPORTER_LABEL, None).map_err(|e| Failure::end(e.to_string()))?
-        } else {
-            let peer = channel.control.peer.ok_or_else(|| Failure::end("The gateway has no session"))?;
-            keys::from_sources(&ours, &theirs, &channel.control.session, &peer)
-        };
-        let data = DataChannel::new(cipher, self.digest, settings.framing, &keys, settings.peer_id);
-        let max_packet = match channel.link.proto() {
+        let keys = channel.key.material(&ours, &theirs, settings.exporter)?;
+        let data = DataChannel::new(cipher, self.digest, settings.framing, &keys, settings.peer_id, 0);
+        let max_packet = match proto {
             Proto::Udp => MAX_PACKET_UDP,
             Proto::Tcp => MAX_PACKET_TCP,
         };
         settings.tunnel.mtu = settings.tunnel.mtu.min(data.max_ip(max_packet));
-        Ok(Established { channel, data, settings, other_cipher })
+        channel.key.data = Some(data);
+        let mut login = login.clone();
+        login.take_token(options.iter().map(String::as_str));
+        let renewal = Renewal {
+            login,
+            // A cifra não muda mais: as renovações só anunciam a que está em uso.
+            options: self.options(cipher, proto),
+            peer_info: peer_info(&[cipher]),
+            cipher,
+            digest: self.digest,
+            timeout: self.login_timeout,
+            max_packets: self.max_packets,
+            due: renew_due(&settings),
+            attempt_ends: Instant::now(),
+            switch_at: None,
+            late_at: None,
+            unused: false,
+        };
+        Ok(Established { channel, settings, renewal, other_cipher, log: self.log.clone() })
     }
 
     /// Pede a configuração até o gateway mandar todas as partes, e devolve as opções. `gateway_cipher` só entra no motivo
@@ -440,7 +433,7 @@ impl OpenVpn {
         let mut size = 0;
         let mut ask = tokio::time::interval(PUSH_REQUEST_INTERVAL);
         loop {
-            while let Some(message) = channel.messages.pop_front() {
+            while let Some(message) = channel.key.messages.pop_front() {
                 if message.starts_with(CIPHERS_REFUSED) {
                     let ours: Vec<_> = self.ciphers.iter().map(|c| c.name).collect();
                     // O 2.7 pode dizer na linha uma cifra que não está na lista dele.
@@ -470,6 +463,42 @@ impl OpenVpn {
             }
         }
     }
+}
+
+/// Se o `IV_NCP=2` vai. Ele fala a um gateway antigo, que não lê a lista.
+fn offers_both_gcm(ciphers: &[&Cipher]) -> bool {
+    NCP_CIPHERS.iter().all(|name| ciphers.iter().any(|c| c.is_called(name)))
+}
+
+/// As informações deste cliente, que oferece estas cifras. O endereço físico da placa, que outros clientes mandam, não vai.
+fn peer_info(ciphers: &[&Cipher]) -> String {
+    let both = if offers_both_gcm(ciphers) { "IV_NCP=2\n" } else { "" };
+    let ciphers: Vec<_> = ciphers.iter().map(|c| c.name).collect();
+    // Os `STUB` dizem que o enquadramento de compressão é entendido; comprimir, nunca.
+    format!(
+        "IV_GUI_VER=VPN Connect {}\nIV_PROTO={}\n{}IV_CIPHERS={}\nIV_LZO_STUB=1\nIV_COMP_STUB=1\nIV_COMP_STUBv2=1\n",
+        env!("CARGO_PKG_VERSION"),
+        PROTOCOL_FLAGS,
+        both,
+        ciphers.join(":")
+    )
+}
+
+/// A mensagem de chaves do cliente, que leva também o usuário, a senha e as informações dele.
+fn key_message(source: &KeySource, options: &str, login: &Login, peer_info: &str) -> Result<Vec<u8>, LoginError> {
+    let mut message = [&[0, 0, 0, 0, 2][..], &source.pre_master, &source.random1, &source.random2].concat();
+    for text in [options, &login.username, &login.password, peer_info] {
+        // Cada texto vai com o tamanho e um NUL no fim, que entra na conta; o vazio é só o tamanho zero.
+        let text = if text.is_empty() { Vec::new() } else { [text.as_bytes(), b"\0"].concat() };
+        let len = u16::try_from(text.len()).map_err(|_| LoginError::Failed("User name or password too long".into()))?;
+        message.extend(len.to_be_bytes());
+        message.extend(text);
+    }
+    Ok(message)
+}
+
+fn key_source() -> Result<KeySource, LoginError> {
+    Ok(KeySource { pre_master: random()?, random1: random()?, random2: random()? })
 }
 
 /// A cifra que o arquivo manda usar com um gateway que não negocia.
@@ -543,71 +572,32 @@ fn server_source(message: &[u8]) -> Option<KeySource> {
     Some(KeySource { pre_master: [0; 48], random1: *random1, random2: *rest.first_chunk()? })
 }
 
-/// A conversa com o gateway: a ligação, o canal de controle e o TLS dentro dele.
-struct Channel {
-    link: Link,
+/// Uma chave negociada ou em negociação: o canal de controle dela, o TLS dentro dele e, no fim, os pacotes de dados.
+struct Key {
     control: Control,
     tls: ClientConnection,
     /// Bytes do TLS que ainda não formam um registro.
     records: Vec<u8>,
     /// Mensagens do gateway ainda não lidas. Cada uma vem num registro do TLS.
     messages: VecDeque<Vec<u8>>,
+    /// Numa renovação, a nossa parte, depois que a mensagem de chaves saiu e até a do gateway chegar.
+    source: Option<KeySource>,
+    data: Option<DataChannel>,
+    /// Quando ela deixa de valer, decidido no começo da renovação que a troca.
+    ends: Option<Instant>,
 }
 
-impl Channel {
-    /// Conecta, sem mandar nada ainda. A sessão, as chaves e o socket são só desta conexão.
-    async fn open(remote: &Remote, address: SocketAddr, tls: Arc<ClientConfig>, key: Option<ControlKey>) -> Result<Self, Failure> {
+impl Key {
+    /// Fora da pilha: os futures do login copiam a conexão a cada camada.
+    fn new(tls: Arc<ClientConfig>, control: Control) -> Result<Box<Self>, Failure> {
         let tls = ClientConnection::new(tls, tls::unused_name()).map_err(|e| Failure::end(tls::describe(e)))?;
-        let link = Link::connect(remote, address).await.map_err(Failure::Network)?;
-        let control = Control::new(random()?, Wrap::new(key), remote.proto);
-        Ok(Self { link, control, tls, records: Vec::new(), messages: VecDeque::new() })
+        Ok(Box::new(Self { control, tls, records: Vec::new(), messages: VecDeque::new(), source: None, data: None, ends: None }))
     }
 
-    /// Abre a sessão nova. O TLS só começa depois que o gateway responde.
-    async fn start(&mut self) -> Result<(), Failure> {
-        self.send_control().await.map_err(Failure::Network)?;
-        while self.control.peer.is_none() {
-            self.receive().await?;
-        }
-        self.link.heard();
-        Ok(())
-    }
-
-    /// Só acaba quando o gateway confirma a parte do cliente. No TLS 1.3 o cliente termina antes de saber se o
+    /// O TLS terminou e o gateway confirmou a parte do cliente. No TLS 1.3 o cliente termina antes de saber se o
     /// certificado dele foi aceito, e a senha sairia antes da recusa; por UDP, o prazo dela é também bem mais longo.
-    async fn handshake(&mut self) -> Result<(), Failure> {
-        while self.tls.is_handshaking() || self.control.is_pending() {
-            self.receive().await?;
-        }
-        Ok(())
-    }
-
-    /// O próximo pacote do gateway. Enquanto ele não chega, manda de novo o que se perdeu no caminho.
-    async fn next(&mut self) -> Result<Vec<u8>, String> {
-        loop {
-            let resend_at = self.control.resend_at();
-            tokio::select! {
-                packet = self.link.recv() => return packet,
-                _ = tokio::time::sleep_until(resend_at.unwrap_or_else(Instant::now)), if resend_at.is_some() => self.send_control().await?,
-            }
-        }
-    }
-
-    /// Espera o próximo pacote do gateway e o trata.
-    async fn receive(&mut self) -> Result<bool, Failure> {
-        let packet = self.next().await.map_err(Failure::Network)?;
-        self.handle(&packet).await
-    }
-
-    /// Trata um pacote de controle e manda o que ele fez sair: confirmação, TLS ou o alerta de uma recusa.
-    /// Falso se ele foi descartado.
-    async fn handle(&mut self, packet: &[u8]) -> Result<bool, Failure> {
-        if control::is_data(packet) {
-            return Ok(false);
-        }
-        let accepted = self.accept(packet);
-        let sent = self.flush().await.map_err(Failure::Network);
-        accepted.map_err(Failure::end).and_then(|fresh| sent.map(|()| fresh))
+    fn is_ready(&self) -> bool {
+        self.control.is_open() && !self.tls.is_handshaking() && !self.control.is_pending()
     }
 
     fn accept(&mut self, packet: &[u8]) -> Result<bool, String> {
@@ -633,85 +623,404 @@ impl Channel {
         Ok(true)
     }
 
-    /// Manda uma mensagem ao gateway, num registro do TLS.
-    async fn say(&mut self, message: &[u8]) -> Result<(), String> {
-        self.tls.writer().write_all(message).map_err(|e| e.to_string())?;
-        self.flush().await
+    /// Põe uma mensagem na fila, num registro do TLS.
+    fn write(&mut self, message: &[u8]) -> Result<(), String> {
+        self.tls.writer().write_all(message).map_err(|e| e.to_string())
     }
 
-    /// Manda o que o TLS tem pronto. Antes da resposta do gateway não há sessão em que mandá-lo.
-    async fn flush(&mut self) -> Result<(), String> {
+    /// Os pacotes prontos para sair. Antes da resposta do gateway ao reset, o TLS espera.
+    fn outgoing(&mut self, wrap: &mut Wrap) -> Result<Vec<Vec<u8>>, String> {
         let mut records = Vec::new();
-        while self.control.peer.is_some() && self.tls.wants_write() {
+        while self.control.is_open() && self.tls.wants_write() {
             self.tls.write_tls(&mut records).map_err(|e| e.to_string())?;
         }
         self.control.push(&records);
-        self.send_control().await
+        Ok(self.control.outgoing(wrap))
     }
 
-    async fn send_control(&mut self) -> Result<(), String> {
-        for packet in self.control.outgoing() {
-            self.link.send(&packet).await?;
+    /// As chaves do canal de dados, do exportador deste TLS ou das partes que os dois lados trocaram nele.
+    fn material(&self, ours: &KeySource, theirs: &KeySource, exporter: bool) -> Result<KeyMaterial, Failure> {
+        if exporter {
+            return self.tls.export_keying_material([0; keys::KEYS_LEN], keys::EXPORTER_LABEL, None).map_err(|e| Failure::end(e.to_string()));
+        }
+        let peer = self.control.peer.ok_or_else(|| Failure::end("The gateway has no session"))?;
+        Ok(keys::from_sources(ours, theirs, &self.control.session, &peer))
+    }
+}
+
+/// A conversa com o gateway: a ligação, a proteção do canal de controle e as chaves.
+struct Channel {
+    link: Link,
+    wrap: Wrap,
+    tls: Arc<ClientConfig>,
+    /// A última negociada ou, no login, a primeira.
+    key: Box<Key>,
+    /// A anterior, que ainda vale durante a transição.
+    old: Option<Box<Key>>,
+    /// A que está sendo negociada no lugar de `key`.
+    new: Option<Box<Key>>,
+}
+
+impl Channel {
+    /// Conecta, sem mandar nada ainda. A sessão, as chaves e o socket são só desta conexão.
+    async fn open(remote: &Remote, address: SocketAddr, tls: Arc<ClientConfig>, key: Option<ControlKey>) -> Result<Self, Failure> {
+        let wrap = Wrap::new(key);
+        let key = Key::new(tls.clone(), Control::new(random()?, wrap.sends_wrapped_key(), remote.proto))?;
+        let link = Link::connect(remote, address).await.map_err(Failure::Network)?;
+        Ok(Self { link, wrap, tls, key, old: None, new: None })
+    }
+
+    fn keys(&mut self) -> impl Iterator<Item = &mut Key> {
+        [Some(&mut self.key), self.old.as_mut(), self.new.as_mut()].into_iter().flatten().map(Box::as_mut)
+    }
+
+    /// Abre a sessão nova. O TLS só começa depois que o gateway responde.
+    async fn start(&mut self) -> Result<(), Failure> {
+        self.flush().await.map_err(Failure::Network)?;
+        while self.key.control.peer.is_none() {
+            self.receive().await?;
+        }
+        self.link.heard();
+        Ok(())
+    }
+
+    async fn handshake(&mut self) -> Result<(), Failure> {
+        while !self.key.is_ready() {
+            self.receive().await?;
         }
         Ok(())
     }
 
-    /// Avisa da saída. Pelo canal de controle, espera o gateway confirmar; o prazo é de quem chama.
-    async fn say_goodbye(&mut self, data: &mut DataChannel, settings: &Settings) -> Result<(), String> {
-        if settings.exit_by_control {
-            self.say(b"EXIT\0").await?;
-            while self.control.is_pending() {
-                self.receive().await.map_err(Failure::reason)?;
+    /// O próximo pacote do gateway. Enquanto ele não chega, manda de novo o que se perdeu no caminho.
+    async fn next(&mut self) -> Result<Vec<u8>, String> {
+        loop {
+            let resend_at = self.keys().filter_map(|key| key.control.resend_at()).min();
+            tokio::select! {
+                packet = self.link.recv() => return packet,
+                // Só por UDP, em que o envio não espera nem fica pela metade se for cancelado.
+                _ = tokio::time::sleep_until(resend_at.unwrap_or_else(Instant::now)), if resend_at.is_some() => self.flush().await?,
             }
-            return Ok(());
         }
-        for _ in 0..settings.exit_notices {
-            let Some(packet) = data.seal(&EXIT) else { break };
-            self.link.send(&packet).await?;
+    }
+
+    /// Espera o próximo pacote do gateway e o trata.
+    async fn receive(&mut self) -> Result<bool, Failure> {
+        let packet = self.next().await.map_err(Failure::Network)?;
+        self.handle(&packet).await
+    }
+
+    /// Trata um pacote de controle como veio. Falso se ele foi descartado.
+    async fn handle(&mut self, packet: &[u8]) -> Result<bool, Failure> {
+        if control::is_data(packet) {
+            return Ok(false);
+        }
+        match self.wrap.open(packet) {
+            Some(packet) => self.accept(&packet).await,
+            None => Ok(false),
+        }
+    }
+
+    /// Entrega um pacote de controle, já sem a proteção, à chave dele e manda o que ele fez sair: confirmação, TLS ou o
+    /// alerta de uma recusa.
+    async fn accept(&mut self, packet: &[u8]) -> Result<bool, Failure> {
+        let Some(key) = self.keys().find(|key| key.control.key_id == control::key_id(packet)) else { return Ok(false) };
+        let accepted = key.accept(packet);
+        let sent = self.flush().await.map_err(Failure::Network);
+        accepted.map_err(Failure::end).and_then(|fresh| sent.map(|()| fresh))
+    }
+
+    /// Manda uma mensagem ao gateway.
+    async fn say(&mut self, message: &[u8]) -> Result<(), String> {
+        self.key.write(message)?;
+        self.flush().await
+    }
+
+    /// Manda o que cada chave tem pronto.
+    async fn flush(&mut self) -> Result<(), String> {
+        for key in [Some(&mut self.key), self.old.as_mut(), self.new.as_mut()].into_iter().flatten() {
+            for packet in key.outgoing(&mut self.wrap)? {
+                self.link.send(&packet).await?;
+            }
         }
         Ok(())
     }
 }
 
-/// Uma escrita na conexão, até `deadline`: num TCP meio aberto ela travaria quem espera. O erro é o motivo da queda.
-async fn write_by<T>(deadline: Instant, write: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    let written = tokio::time::timeout_at(deadline, write).await.unwrap_or_else(|_| Err("Write timed out".into()));
-    written.map_err(|e| format!("Tunnel dropped: {}", e))
+/// O que a renovação repete da primeira negociação, e os prazos dela.
+struct Renewal {
+    /// A senha da Sessão ou o token que o gateway mandou no lugar dela.
+    login: Login,
+    options: String,
+    peer_info: String,
+    cipher: &'static Cipher,
+    digest: hmac::Algorithm,
+    /// O prazo de cada tentativa.
+    timeout: Duration,
+    /// Depois de quantos pacotes a chave em uso se renova antes do prazo.
+    max_packets: u32,
+    /// Quando pedir chaves novas; None deixa só com o gateway.
+    due: Option<Instant>,
+    /// Até quando vale a tentativa em curso.
+    attempt_ends: Instant,
+    /// Até quando mandar com a chave anterior, se o gateway não usar a nova antes. Um que continua na anterior adia.
+    switch_at: Option<Instant>,
+    /// Quando o gateway já devia estar usando a nova.
+    late_at: Option<Instant>,
+    /// Ele passou disso ainda com a anterior: o 2.4 não diz que recusou o login de uma renovação.
+    unused: bool,
+}
+
+/// Uma conexão com o login aceito e a configuração recebida.
+struct Established {
+    channel: Channel,
+    settings: Settings,
+    renewal: Renewal,
+    /// O que dizer se o gateway não responder: ele pode estar com outra cifra, sem ter como saber antes dos pacotes dele.
+    other_cipher: Option<String>,
+    log: LogFn,
+}
+
+impl Established {
+    /// Por TCP, fechar a conexão já encerra a sessão no gateway.
+    fn says_goodbye(&self) -> bool {
+        self.channel.link.proto() == Proto::Udp && self.settings.exit_notices > 0
+    }
+
+    /// Avisa da saída. Pelo canal de controle, espera o gateway confirmar; o prazo é de quem chama.
+    async fn say_goodbye(&mut self) -> Result<(), String> {
+        if self.settings.exit_by_control {
+            // O gateway só lê o canal de controle da chave mais nova: uma renovação em curso termina antes.
+            let mut told = None;
+            loop {
+                let id = self.channel.key.control.key_id;
+                if self.channel.new.is_none() && told != Some(id) {
+                    self.channel.say(b"EXIT\0").await?;
+                    told = Some(id);
+                }
+                if self.channel.new.is_none() && !self.channel.key.control.is_pending() {
+                    return Ok(());
+                }
+                let packet = self.channel.next().await?;
+                if !control::is_data(&packet) {
+                    self.handle(&packet).await.map_err(Failure::reason)?;
+                }
+            }
+        }
+        for _ in 0..self.settings.exit_notices {
+            let Some(packet) = self.sending().seal(&EXIT) else { break };
+            self.channel.link.send(&packet).await?;
+        }
+        Ok(())
+    }
+
+    /// Os pacotes da chave com que se manda agora.
+    fn sending(&mut self) -> &mut DataChannel {
+        let key = match &mut self.channel.old {
+            Some(old) if self.renewal.switch_at.is_some() => old,
+            _ => &mut self.channel.key,
+        };
+        key.data.as_mut().expect("a negotiated key has its data channel")
+    }
+
+    /// Cifra um pacote; None se os números da chave acabaram. Bem antes disso, passa à chave nova ou pede uma.
+    fn seal(&mut self, content: &[u8]) -> Option<Vec<u8>> {
+        let data = self.sending();
+        let packet = data.seal(content)?;
+        if data.sent() >= self.renewal.max_packets && self.channel.new.is_none() && self.renewal.switch_at.take().is_none() {
+            self.renewal.due = Some(Instant::now());
+        }
+        Some(packet)
+    }
+
+    /// Decifra um pacote com a chave dele e tira o enquadramento; None se ele não conta como vindo do gateway.
+    fn open(&mut self, packet: &[u8]) -> Option<Result<Vec<u8>, &'static str>> {
+        let id = control::key_id(packet);
+        let data = self.channel.keys().find(|key| key.control.key_id == id)?.data.as_mut()?;
+        let content = data.open(packet)?;
+        let content = data.unframe(content);
+        self.other_cipher = None;
+        let renewal = &mut self.renewal;
+        if id == self.channel.key.control.key_id {
+            // O gateway já aceitou o login desta chave: antes disso, um que demora a decidir descartaria o que fosse com ela.
+            (renewal.switch_at, renewal.late_at, renewal.unused) = (None, None, false);
+        } else {
+            renewal.switch_at = renewal.switch_at.map(|_| Instant::now() + renewal.timeout);
+            renewal.unused |= past(renewal.late_at);
+        }
+        Some(content)
+    }
+
+    /// Trata um pacote de controle, e a renovação anda com ele. Falso se ele foi descartado.
+    async fn handle(&mut self, packet: &[u8]) -> Result<bool, Failure> {
+        let Some(packet) = self.channel.wrap.open(packet) else { return Ok(false) };
+        let current = &self.channel.key.control;
+        // Se os dois lados pedem ao mesmo tempo, a chave é a mesma, e o pedido do gateway serve de resposta ao nosso.
+        if control::opcode(&packet) == control::SOFT_RESET_V1
+            && self.channel.new.is_none()
+            && control::key_id(&packet) == current.next_key_id()
+            && current.is_from_peer(&packet)
+        {
+            self.begin()?;
+        }
+        let renewing = self.channel.new.is_some();
+        let handled = async {
+            let fresh = self.channel.accept(&packet).await?;
+            self.advance().await?;
+            Ok(fresh)
+        };
+        handled.await.map_err(|failure| match failure {
+            Failure::Login(LoginError::Failed(reason)) if renewing => Failure::end(format!("Could not renew the keys: {}", reason)),
+            failure => failure,
+        })
+    }
+
+    /// Põe na fila o reset de uma chave nova.
+    fn begin(&mut self) -> Result<(), Failure> {
+        let now = Instant::now();
+        let renewal = &mut self.renewal;
+        // O fim conta da primeira tentativa.
+        self.channel.key.ends.get_or_insert(now + TRANSITION);
+        // O gateway guarda só duas chaves: ao começar outra, ele esquece a anterior.
+        renewal.switch_at = None;
+        renewal.attempt_ends = now + renewal.timeout;
+        // Se o prazo passar, o Engine tenta de novo, ainda que o pedido tenha sido do gateway.
+        renewal.due = Some(now);
+        self.channel.new = Some(Key::new(self.channel.tls.clone(), self.channel.key.control.renew())?);
+        Ok(())
+    }
+
+    /// O próximo passo da renovação em curso, se ela já pode dá-lo, e as mensagens do gateway.
+    async fn advance(&mut self) -> Result<(), Failure> {
+        let renewal = &mut self.renewal;
+        if let Some(mut new) = self.channel.new.take() {
+            let message = new.messages.pop_front();
+            if let (Some(ours), Some(message)) = (&new.source, message) {
+                check_refusal(&message)?;
+                let theirs = server_source(&message).ok_or_else(|| Failure::end("Invalid key message from the gateway"))?;
+                let keys = new.material(ours, &theirs, self.settings.exporter)?;
+                let (framing, peer_id) = (self.settings.framing, self.settings.peer_id);
+                new.data = Some(DataChannel::new(renewal.cipher, renewal.digest, framing, &keys, peer_id, new.control.key_id));
+                self.channel.old = Some(std::mem::replace(&mut self.channel.key, new));
+                // O gateway da comunidade só passa à chave nova depois do prazo dele, que é o mesmo.
+                let now = Instant::now();
+                renewal.switch_at = Some(now + renewal.timeout);
+                (renewal.late_at, renewal.unused) = (Some(now + renewal.timeout * 3 / 2), false);
+                renewal.due = renew_due(&self.settings);
+            } else {
+                let speaks = new.source.is_none() && new.is_ready();
+                if speaks {
+                    let ours = key_source()?;
+                    new.write(&key_message(&ours, &renewal.options, &renewal.login, &renewal.peer_info)?).map_err(Failure::end)?;
+                    new.source = Some(ours);
+                }
+                self.channel.new = Some(new);
+                if speaks {
+                    self.channel.flush().await.map_err(Failure::Network)?;
+                }
+            }
+        }
+        for message in [Some(&mut self.channel.key), self.channel.old.as_mut()].into_iter().flatten().flat_map(|key| key.messages.drain(..)) {
+            (self.log)(message_line(&message));
+            // Até o gateway usar a chave nova, o login dela pode pedir mais um passo.
+            if message.starts_with(b"AUTH_FAILED") || renewal.switch_at.is_some() {
+                check_refusal(&message)?;
+            }
+            if let Some(options) = String::from_utf8_lossy(&message).trim_end_matches('\0').strip_prefix("PUSH_REPLY,") {
+                renewal.login.take_token(options.split(','));
+            }
+        }
+        Ok(())
+    }
+
+    /// Quando `tick` tem o que fazer.
+    fn next_tick(&self) -> Option<Instant> {
+        let Renewal { due, attempt_ends, switch_at, .. } = self.renewal;
+        let attempt = if self.channel.new.is_some() { Some(attempt_ends) } else { due };
+        let old_ends = self.channel.old.as_ref().and_then(|old| old.ends);
+        [attempt, old_ends, self.channel.key.ends, switch_at].into_iter().flatten().min()
+    }
+
+    /// O que vence com o tempo: as chaves, a transição entre elas e a tentativa em curso.
+    async fn tick(&mut self) -> Result<(), Failure> {
+        if past(self.renewal.switch_at) {
+            self.renewal.switch_at = None;
+        }
+        let silent = |detail: &str| Failure::Network(format!("Could not renew the keys: The gateway did not answer in time{}", detail));
+        if self.channel.old.as_ref().is_some_and(|old| past(old.ends)) {
+            self.channel.old = None;
+        }
+        if past(self.channel.key.ends) {
+            return Err(silent(""));
+        }
+        if self.channel.new.is_some() && past(Some(self.renewal.attempt_ends)) {
+            // O silêncio pode ser a recusa da senha, que outra tentativa repetiria.
+            if self.channel.new.take().is_some_and(|new| new.source.is_some()) && !self.renewal.login.password.is_empty() {
+                return Err(silent(": it may have refused the login"));
+            }
+        }
+        if self.channel.new.is_none() && past(self.renewal.due) {
+            self.begin()?;
+            self.channel.flush().await.map_err(Failure::Network)?;
+        }
+        Ok(())
+    }
+}
+
+fn past(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|at| at <= Instant::now())
+}
+
+/// Quando o Engine pede chaves novas, contado de agora.
+fn renew_due(settings: &Settings) -> Option<Instant> {
+    settings.reneg_sec.map(|seconds| Instant::now() + Duration::from_secs(seconds.into()) + RENEW_MARGIN)
+}
+
+/// Uma escrita na conexão, até `deadline`: num TCP meio aberto ela travaria quem espera.
+async fn write_by<T>(deadline: Instant, write: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
+    tokio::time::timeout_at(deadline, write).await.unwrap_or_else(|_| Err(Failure::Network("Write timed out".into())))
+}
+
+/// O motivo da queda. A recusa do login preenche `hopeless`.
+fn dropped(failure: Failure, login: &Login, hopeless: &OnceLock<Hopeless>) -> String {
+    if let Failure::Network(reason) | Failure::Login(LoginError::Failed(reason)) = failure {
+        return format!("Tunnel dropped: {}", reason);
+    }
+    let _ = hopeless.set(Hopeless::Login);
+    format!("Could not renew the keys: {}; connect again{}", failure.reason(), if login.with_code { " with a new code" } else { "" })
 }
 
 /// Conduz o túnel até ele cair e devolve o motivo. Uma sondagem sai depois de `ping` sem nada mandar e a
 /// cada `probe`; `ping-restart` sem ouvir o gateway derruba o túnel. `stop` avisa o gateway da saída e termina.
-/// `hopeless` sai verdadeiro se outra conexão cairia do mesmo jeito.
+/// `hopeless` sai preenchido se outra conexão não traria o túnel de volta.
 async fn run(
     established: &mut Established,
-    hopeless: &AtomicBool,
+    hopeless: &OnceLock<Hopeless>,
     probe: Arc<Notify>,
     stop: Arc<Notify>,
     to_iface: mpsc::Sender<Vec<u8>>,
     mut from_iface: mpsc::Receiver<Vec<u8>>,
-    log: LogFn,
 ) -> String {
     /// Sem o intervalo do gateway, um tão longo que nunca chega.
     const NEVER: u32 = u32::MAX;
-    let Established { channel, data, settings, .. } = established;
     let interval = |seconds: Option<u32>| Duration::from_secs(seconds.unwrap_or(NEVER).into());
-    let (ping, silence) = (interval(settings.ping), interval(settings.ping_restart));
+    let (ping, silence) = (interval(established.settings.ping), interval(established.settings.ping_restart));
     let (mut sent, mut heard) = (Instant::now(), Instant::now());
     loop {
+        let tick = established.next_tick();
         let out = tokio::select! {
-            packet = channel.next() => {
+            packet = established.channel.next() => {
                 let packet = match packet {
                     Ok(packet) => packet,
-                    Err(e) => return format!("Tunnel dropped: {}", e),
+                    Err(e) => return dropped(Failure::Network(e), &established.renewal.login, hopeless),
                 };
                 if control::is_data(&packet) {
-                    let Some(content) = data.open(&packet) else { continue };
+                    let Some(content) = established.open(&packet) else { continue };
                     heard = Instant::now();
-                    let ip = match data.unframe(content) {
+                    let ip = match content {
                         Ok(ip) => ip,
                         // Seguir em frente perderia pacotes, parte deles ou todos, com a Sessão parecendo boa.
                         Err(reason) => {
-                            hopeless.store(true, Ordering::Relaxed);
+                            let _ = hopeless.set(Hopeless::Tunnel);
                             return format!("Tunnel dropped: {}", reason);
                         }
                     };
@@ -722,29 +1031,35 @@ async fn run(
                     }
                     continue;
                 }
-                match write_by(heard + silence, async { channel.handle(&packet).await.map_err(Failure::reason) }).await {
+                match write_by(heard + silence, established.handle(&packet)).await {
                     Ok(true) => heard = Instant::now(),
                     Ok(false) => {}
-                    Err(reason) => return reason,
+                    Err(failure) => return dropped(failure, &established.renewal.login, hopeless),
                 }
-                channel.messages.drain(..).for_each(|message| log(message_line(&message)));
                 continue;
             }
             Some(packet) = from_iface.recv() => packet,
             _ = tokio::time::sleep_until(sent + ping) => PING.to_vec(),
             _ = probe.notified() => PING.to_vec(),
+            _ = tokio::time::sleep_until(tick.unwrap_or_else(Instant::now)), if tick.is_some() => {
+                match write_by(heard + silence, established.tick()).await {
+                    Ok(()) => continue,
+                    Err(failure) => return dropped(failure, &established.renewal.login, hopeless),
+                }
+            }
             _ = stop.notified() => {
-                let _ = channel.say_goodbye(data, settings).await;
+                let _ = established.say_goodbye().await;
                 return "Closed by the user".into();
             }
             _ = tokio::time::sleep_until(heard + silence) => return "Tunnel dropped: No response from the gateway".into(),
         };
-        let Some(packet) = data.seal(&out) else {
-            return "Tunnel dropped: The keys need to be renewed, which is not supported yet".into();
+        let Some(packet) = established.seal(&out) else {
+            return "Tunnel dropped: The keys ran out of packet numbers before the gateway renewed them".into();
         };
         // O prazo é o mesmo do silêncio do gateway.
-        if let Err(reason) = write_by(heard + silence, channel.link.send(&packet)).await {
-            return reason;
+        let write = async { established.channel.link.send(&packet).await.map_err(Failure::Network) };
+        if let Err(failure) = write_by(heard + silence, write).await {
+            return dropped(failure, &established.renewal.login, hopeless);
         }
         sent = Instant::now();
     }
@@ -761,7 +1076,12 @@ impl engine::Engine for OpenVpn {
         for remote in &remotes {
             (self.log)(format!("trying the gateway {}", remote));
             match self.try_gateway(remote, &login, waiting).await {
-                Ok(established) => {
+                Ok(mut established) => {
+                    let login = &mut established.renewal.login;
+                    if login.with_code {
+                        // O código já foi usado: uma renovação sem token leva só a senha.
+                        (login.username, login.password) = (self.username.clone(), credentials.password.clone());
+                    }
                     *self.established.lock().unwrap() = Some(established);
                     return Ok(());
                 }
@@ -791,21 +1111,28 @@ impl engine::Engine for OpenVpn {
         let probe = Arc::new(Notify::new());
         let stop = Arc::new(Notify::new());
         let says_goodbye = established.says_goodbye();
-        let hopeless = Arc::new(AtomicBool::new(false));
+        let hopeless = Arc::new(OnceLock::new());
         // Só com o certificado a Sessão acaba em qualquer queda: não há uma segunda para esperar.
         let last_chance = self.auth == Auth::Certificate;
-        let (probing, stopping, over, doubted, log) = (probe.clone(), stop.clone(), hopeless.clone(), self.doubted.clone(), self.log.clone());
+        let (probing, stopping, over, doubted) = (probe.clone(), stop.clone(), hopeless.clone(), self.doubted.clone());
         let task = tokio::spawn(async move {
-            let reason = run(&mut established, &over, probing, stopping, to_iface, from_iface, log).await;
+            let reason = run(&mut established, &over, probing, stopping, to_iface, from_iface).await;
             // Quem desiste é o Engine: o gateway está vivo e, por UDP, só sabe da saída pelo aviso.
-            if over.load(Ordering::Relaxed) && says_goodbye {
-                let _ = tokio::time::timeout(GOODBYE_TIMEOUT, established.channel.say_goodbye(&mut established.data, &established.settings)).await;
+            if over.get().is_some() && says_goodbye {
+                let _ = tokio::time::timeout(GOODBYE_TIMEOUT, established.say_goodbye()).await;
+            }
+            let unanswered = established.sending().is_unanswered();
+            let Renewal { unused, ref login, .. } = established.renewal;
+            if unused && !login.password.is_empty() && over.get().is_none() {
+                // Um login em silêncio repetiria a senha.
+                let _ = over.set(Hopeless::Login);
+                return format!("{}: it may have refused the login when the keys were renewed; connect again", reason);
             }
             match &established.other_cipher {
-                Some(doubt) if established.data.is_unanswered() => {
+                Some(doubt) if unanswered => {
                     // Uma queda assim também pode ser só da rede. Na segunda seguida, a cifra é a suspeita.
                     if doubted.swap(true, Ordering::Relaxed) || last_chance {
-                        over.store(true, Ordering::Relaxed);
+                        let _ = over.set(Hopeless::Tunnel);
                     }
                     format!("{}: {}", reason, doubt)
                 }
@@ -823,7 +1150,7 @@ impl engine::Engine for OpenVpn {
     async fn logout(&self) -> Result<(), String> {
         let established = self.established.lock().unwrap().take();
         match established {
-            Some(mut e) if e.says_goodbye() => e.channel.say_goodbye(&mut e.data, &e.settings).await,
+            Some(mut e) if e.says_goodbye() => e.say_goodbye().await,
             _ => Ok(()),
         }
     }

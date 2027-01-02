@@ -139,6 +139,8 @@ pub struct OpenVpnOptions {
     pub password: bool,
     /// Recusa a senha logo depois da mensagem de chaves, como o openvpn 2.7, e não na resposta ao `PUSH_REQUEST`, como o 2.4.
     pub refuse_at_once: bool,
+    /// Quantas vezes não responde ao pedido de chaves novas do cliente.
+    pub deaf_renewals: usize,
     /// Por TCP, fecha a conexão logo depois de recusar a senha, sem ler o que o cliente ainda mandar.
     pub slam: bool,
     /// Exige o certificado do cliente.
@@ -174,6 +176,7 @@ impl Default for OpenVpnOptions {
             push: vec![PUSH.into()],
             password: false,
             refuse_at_once: false,
+            deaf_renewals: 0,
             slam: false,
             client_cert: false,
             certificate: GatewayCert::Server,
@@ -216,8 +219,10 @@ enum Order {
     BadCbc,
     /// Uma mensagem no canal de controle.
     Say(&'static str),
-    /// Um pacote de controle pronto.
-    Control(Vec<u8>),
+    /// Com a chave anterior.
+    OldKeyIp(Vec<u8>),
+    /// Pede chaves novas.
+    Renew,
     /// O último pacote de controle, adulterado e depois repetido, e um autêntico de um horário que já passou.
     Stale,
     /// Os números contra repetição recomeçam, com um horário mais novo.
@@ -231,6 +236,8 @@ struct Shared {
     logins: Mutex<Vec<ClientLogin>>,
     /// Conteúdos decifrados dos pacotes do cliente, as sondagens inclusive, e as mensagens de controle dele no túnel.
     from_client: mpsc::UnboundedSender<Vec<u8>>,
+    /// O id da chave de cada um desses pacotes de dados.
+    data_keys: Mutex<Vec<u8>>,
     orders: tokio::sync::Mutex<mpsc::UnboundedReceiver<Order>>,
     /// Conexões abertas até agora e as que já terminaram.
     opened: watch::Sender<usize>,
@@ -326,6 +333,7 @@ impl FakeOpenVpn {
             tls,
             logins: Mutex::default(),
             from_client: from_tx,
+            data_keys: Mutex::default(),
             orders: tokio::sync::Mutex::new(orders_rx),
             opened: watch::channel(0).0,
             closed: watch::channel(0).0,
@@ -414,6 +422,11 @@ impl FakeOpenVpn {
             .unwrap()
     }
 
+    /// O id da chave de cada pacote de dados do cliente, na ordem.
+    pub fn data_keys(&self) -> Vec<u8> {
+        self.shared.data_keys.lock().unwrap().clone()
+    }
+
     /// Quantos conteúdos do cliente ainda não foram lidos.
     pub fn received(&self) -> usize {
         self.from_client.try_lock().unwrap().len()
@@ -443,7 +456,12 @@ impl FakeOpenVpn {
 
     /// O pedido de chaves novas do gateway.
     pub fn renew_keys(&self) {
-        let _ = self.orders.send(Order::Control([&[3 << 3 | 1][..], &SESSION, &[0], &[0; 4]].concat()));
+        let _ = self.orders.send(Order::Renew);
+    }
+
+    /// Manda um pacote com a chave anterior à última.
+    pub fn send_ip_with_the_old_key(&self, packet: Vec<u8>) {
+        let _ = self.orders.send(Order::OldKeyIp(packet));
     }
 
     /// Manda um pacote de controle falso, um repetido e um de horário antigo.
@@ -759,6 +777,10 @@ impl Guard {
 /// O lado do gateway numa conexão.
 struct Peer {
     wire: Wire,
+    /// A chave que o canal de controle usa; numa renovação, a nova.
+    key_id: u8,
+    /// Quantos pedidos de chaves novas do cliente ainda ignora.
+    deaf_renewals: usize,
     tls: ServerConnection,
     client: [u8; 8],
     next_id: u32,
@@ -826,7 +848,7 @@ impl Peer {
     /// Manda bytes do TLS em pacotes de controle.
     async fn control(&mut self, tls: &[u8]) {
         for payload in tls.chunks(1000) {
-            let packet = [&[4 << 3][..], &SESSION, &[0], &self.next_id.to_be_bytes(), payload].concat();
+            let packet = [&[4 << 3 | self.key_id][..], &SESSION, &[0], &self.next_id.to_be_bytes(), payload].concat();
             let id = self.next_id;
             self.next_id += 1;
             self.send_reliable(id, packet).await;
@@ -852,7 +874,7 @@ impl Peer {
             // O openvpn 2.7 repete as confirmações anteriores, da mais nova para a mais velha; o número 0 é o do reset.
             let numbers: Vec<u8> = self.received.iter().flat_map(|id| id.to_be_bytes()).collect();
             let client = self.client;
-            self.send_control([&[5 << 3][..], &SESSION, &[self.received.len() as u8], &numbers, &client].concat()).await;
+            self.send_control([&[5 << 3 | self.key_id][..], &SESSION, &[self.received.len() as u8], &numbers, &client].concat()).await;
         }
     }
 
@@ -870,19 +892,25 @@ impl Peer {
             assert_eq!(packet[at..at + 8], SESSION, "acks for another session");
             at += 8;
         }
-        match packet[0] {
+        if packet[0] & 7 != self.key_id {
+            // Do canal da chave anterior só interessa que não venha nada novo; por UDP, o que foi perdido volta.
+            assert!(self.wire.is_udp() || packet[0] >> 3 == 5, "control packet of another key");
+            return Vec::new();
+        }
+        match packet[0] >> 3 {
             // ACK_V1
-            40 => {
+            5 => {
                 assert!(acks > 0 && packet.len() == at, "malformed ack");
                 Vec::new()
             }
             // CONTROL_V1, ou CONTROL_WKC_V1 no lugar do primeiro, se o gateway o pediu
-            32 | 88 => {
+            4 | 11 | 3 => {
                 let id = u32::from_be_bytes(packet[at..at + 4].try_into().unwrap());
-                let resend = id == 1 && self.guard.as_ref().is_some_and(|g| g.key.resend);
-                assert_eq!(packet[0] == 88, resend, "wrapped key not asked for, or missing");
+                assert_eq!(packet[0] >> 3 == 3, id == 0, "the first packet of a new key is the reset");
+                let resend = self.key_id == 0 && id == 1 && self.guard.as_ref().is_some_and(|g| g.key.resend);
+                assert_eq!(packet[0] >> 3 == 11, resend, "wrapped key not asked for, or missing");
                 // Por UDP, o openvpn só cria a sessão com a prova de que o cliente recebeu o reset dele.
-                if self.expected == 1 && self.wire.is_udp() && !(id == 1 && numbers.contains(&0)) {
+                if self.key_id == 0 && self.expected == 1 && self.wire.is_udp() && !(id == 1 && numbers.contains(&0)) {
                     return Vec::new();
                 }
                 assert!(!resend || numbers.contains(&0), "the wrapped key came without the ack");
@@ -906,9 +934,20 @@ impl Peer {
                 tls
             }
             // O reset de novo, por UDP: a resposta a ele já é repetida até a confirmação.
-            56 | 80 if self.wire.is_udp() => Vec::new(),
-            other => panic!("unexpected packet type {}", other >> 3),
+            7 | 10 if self.wire.is_udp() => Vec::new(),
+            other => panic!("unexpected packet type {}", other),
         }
+    }
+
+    /// Passa à chave seguinte, com os números do zero, e manda o reset dela: o pedido ou a resposta ao do cliente.
+    async fn renew(&mut self, tls: Arc<ServerConfig>) {
+        self.key_id = self.key_id % 7 + 1;
+        self.tls = ServerConnection::new(tls).unwrap();
+        (self.next_id, self.expected, self.owes_ack) = (1, 0, false);
+        self.received.clear();
+        self.early.clear();
+        self.unacked.clear();
+        self.send_reliable(0, [&[3 << 3 | self.key_id][..], &SESSION, &[0], &[0; 4]].concat()).await;
     }
 
     /// Lê um pacote de controle e devolve a mensagem que ele completou, vazia se nenhuma; None se o TLS falhou. Aí,
@@ -961,9 +1000,54 @@ fn take_text(rest: &mut &[u8]) -> String {
     String::from_utf8(text.strip_suffix(b"\0").unwrap_or_default().to_vec()).unwrap()
 }
 
+/// Lê a mensagem de chaves do cliente, guarda o login dela e devolve a fonte de chaves, com se o login é aceito e a
+/// resposta marcada para ele.
+fn take_keys(message: &[u8], peer: &Peer, shared: &Shared) -> (KeySource, bool, Option<Answer>) {
+    assert_eq!(message[..5], [0, 0, 0, 0, 2], "unknown key method");
+    let source = KeySource {
+        pre_master: message[5..53].try_into().unwrap(),
+        random1: message[53..85].try_into().unwrap(),
+        random2: message[85..117].try_into().unwrap(),
+    };
+    let mut rest = &message[117..];
+    let login = ClientLogin {
+        options: take_text(&mut rest),
+        username: take_text(&mut rest),
+        password: take_text(&mut rest),
+        peer_info: take_text(&mut rest),
+        certificate: peer.tls.peer_certificates().is_some(),
+    };
+    assert!(rest.is_empty(), "bytes after the key message");
+    let accepted = !shared.options.password || (login.username == USERNAME && login.password == PASSWORD);
+    let mut logins = shared.logins.lock().unwrap();
+    logins.push(login);
+    (source, accepted, shared.options.answers.get(logins.len() - 1).copied())
+}
+
+const OURS: KeySource = KeySource { pre_master: [0; 48], random1: [0x51; 32], random2: [0x52; 32] };
+
+/// A mensagem de chaves do gateway.
+fn our_keys(options: &OpenVpnOptions) -> Vec<u8> {
+    let cipher = if options.line_cipher.is_empty() { String::new() } else { format!(",cipher {}", options.line_cipher) };
+    let line = format!("V4,dev-type tun{},keysize 128\0", cipher);
+    [&[0, 0, 0, 0, 2][..], &OURS.random1, &OURS.random2, &[0, line.len() as u8], line.as_bytes()].concat()
+}
+
+/// O canal de dados da chave que o canal de controle acabou de negociar.
+fn data_channel(peer: &Peer, source: &KeySource, push: &str, options: &OpenVpnOptions) -> Data {
+    let material = if push.contains("tls-ekm") {
+        peer.tls.export_keying_material([0; 256], b"EXPORTER-OpenVPN-datakeys", None).unwrap()
+    } else {
+        keys::from_sources(source, &OURS, &peer.client, &SESSION)
+    };
+    Data::new(push, &material, options, peer.key_id)
+}
+
 async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
     let options = &shared.options;
     let mut peer = Peer {
+        key_id: 0,
+        deaf_renewals: options.deaf_renewals,
         tls: ServerConnection::new(shared.tls.clone()).unwrap(),
         client: [0; 8],
         next_id: 1,
@@ -1010,28 +1094,8 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
         }
     }
 
-    let keys_message = peer.message().await?;
-    assert_eq!(keys_message[..5], [0, 0, 0, 0, 2], "unknown key method");
-    let source = KeySource {
-        pre_master: keys_message[5..53].try_into().unwrap(),
-        random1: keys_message[53..85].try_into().unwrap(),
-        random2: keys_message[85..117].try_into().unwrap(),
-    };
-    let mut rest = &keys_message[117..];
-    let login = ClientLogin {
-        options: take_text(&mut rest),
-        username: take_text(&mut rest),
-        password: take_text(&mut rest),
-        peer_info: take_text(&mut rest),
-        certificate: peer.tls.peer_certificates().is_some(),
-    };
-    assert!(rest.is_empty(), "bytes after the key message");
-    let accepted = !options.password || (login.username == USERNAME && login.password == PASSWORD);
-    let answer = {
-        let mut logins = shared.logins.lock().unwrap();
-        logins.push(login);
-        options.answers.get(logins.len() - 1).copied()
-    };
+    let message = peer.message().await?;
+    let (source, accepted, answer) = take_keys(&message, &peer, &shared);
     if options.hang_up {
         peer.wire.hang_up().await;
         return peer.stay_mute().await;
@@ -1039,10 +1103,7 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
     if options.mute == Some(Mute::Keys) {
         return peer.stay_mute().await;
     }
-    let ours = KeySource { pre_master: [0; 48], random1: [0x51; 32], random2: [0x52; 32] };
-    let cipher = if options.line_cipher.is_empty() { String::new() } else { format!(",cipher {}", options.line_cipher) };
-    let line = format!("V4,dev-type tun{},keysize 128\0", cipher);
-    peer.say(&[&[0, 0, 0, 0, 2][..], &ours.random1, &ours.random2, &[0, line.len() as u8], line.as_bytes()].concat()).await;
+    peer.say(&our_keys(options)).await;
 
     let refused_at_once = !accepted && options.refuse_at_once;
     while !refused_at_once && peer.message().await? != b"PUSH_REQUEST\0" {}
@@ -1070,29 +1131,57 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
     }
 
     let push = options.push.join(",");
-    let material = if push.contains("tls-ekm") {
-        peer.tls.export_keying_material([0; 256], b"EXPORTER-OpenVPN-datakeys", None).unwrap()
-    } else {
-        keys::from_sources(&source, &ours, &client, &SESSION)
-    };
-    let mut data = Data::new(&push, &material, options);
+    // O da última chave e o da anterior.
+    let mut data = data_channel(&peer, &source, &push, options);
+    let mut old: Option<Data> = None;
     let mut orders = shared.orders.lock().await;
     loop {
         tokio::select! {
             packet = peer.recv() => {
                 let packet = packet?;
                 if is_data(&packet) {
+                    let id = packet[0] & 7;
+                    let data = if id == data.key_id { &mut data } else { old.as_mut().filter(|old| old.key_id == id).expect("data with a forgotten key") };
+                    shared.data_keys.lock().unwrap().push(id);
                     let _ = shared.from_client.send(data.open(packet, options.udp));
                     continue;
                 }
+                // O pedido de chaves novas do cliente, salvo se ele cruzou com o nosso ou é o mesmo de novo.
+                if packet[0] == 3 << 3 | (data.key_id % 7 + 1) && peer.key_id == data.key_id {
+                    if peer.deaf_renewals > 0 {
+                        // Sem conferir nada, e por isso só sem a proteção de uma chave.
+                        peer.deaf_renewals -= 1;
+                        continue;
+                    }
+                    // Como no openvpn, a chave anterior sai quando outra começa.
+                    old = None;
+                    peer.renew(shared.tls.clone()).await;
+                }
                 let message = peer.read(packet).await?;
+                if message.starts_with(&[0; 4]) {
+                    let (source, accepted, answer) = take_keys(&message, &peer, &shared);
+                    if let Some(Answer::Silence) = answer {
+                        continue;
+                    }
+                    peer.say(&our_keys(options)).await;
+                    match answer {
+                        Some(Answer::Say(message)) => peer.say(&[message.as_bytes(), b"\0"].concat()).await,
+                        _ if !accepted => peer.say(b"AUTH_FAILED\0").await,
+                        _ => old = Some(std::mem::replace(&mut data, data_channel(&peer, &source, &push, options))),
+                    }
+                    continue;
+                }
                 // O `PUSH_REQUEST` repetido antes da resposta ainda pode chegar.
                 if !message.is_empty() && message != b"PUSH_REQUEST\0" {
                     let _ = shared.from_client.send(message);
                 }
             }
             Some(order) = orders.recv() => match order {
-                Order::Ip(ip) => peer.wire.send(&data.seal(&ip)).await,
+                Order::Ip(ip) => {
+                    // Por UDP, o cliente só tem a chave nova depois de confirmar o que a trouxe.
+                    let data = old.as_mut().filter(|_| !peer.unacked.is_empty()).unwrap_or(&mut data);
+                    peer.wire.send(&data.seal(&ip)).await;
+                }
                 Order::Twice(ip) => {
                     let packet = data.seal(&ip);
                     peer.wire.send(&packet).await;
@@ -1105,7 +1194,13 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
                     }
                 }
                 Order::Say(message) => peer.say(&[message.as_bytes(), b"\0"].concat()).await,
-                Order::Control(packet) => peer.send_control(packet).await,
+                Order::OldKeyIp(ip) => peer.wire.send(&old.as_mut().expect("no old key").seal(&ip)).await,
+                // Com a do cliente já em curso, é a mesma.
+                Order::Renew if peer.key_id != data.key_id => {}
+                Order::Renew => {
+                    old = None;
+                    peer.renew(shared.tls.clone()).await;
+                }
                 Order::Stale => {
                     let (forged, sent) = (forged(&peer.last), peer.last.clone());
                     peer.wire.send(&forged).await;
@@ -1133,6 +1228,7 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
 
 /// O canal de dados do lado do gateway.
 struct Data {
+    key_id: u8,
     cipher: String,
     digest: hmac::Algorithm,
     framing: &'static str,
@@ -1148,7 +1244,7 @@ struct Data {
 }
 
 impl Data {
-    fn new(push: &str, material: &[u8; 256], options: &OpenVpnOptions) -> Self {
+    fn new(push: &str, material: &[u8; 256], options: &OpenVpnOptions, key_id: u8) -> Self {
         let cipher = push.split(',').find_map(|o| o.strip_prefix("cipher ")).unwrap_or(options.cipher).to_string();
         let digest = match options.digest {
             "SHA1" => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
@@ -1158,9 +1254,9 @@ impl Data {
             other => panic!("unknown digest {}", other),
         };
         assert!(["", "lzo", "stub", "stub-v2"].contains(&options.framing), "unknown framing {}", options.framing);
-        let header = if push.contains("peer-id 7") { vec![9 << 3, 0, 0, 7] } else { vec![6 << 3] };
+        let header = if push.contains("peer-id 7") { vec![9 << 3 | key_id, 0, 0, 7] } else { vec![6 << 3 | key_id] };
         let (from_client, to_client) = (material[..128].to_vec(), material[128..].to_vec());
-        Self { cipher, digest, framing: options.framing, from_client, to_client, header, received: 0, sent: 0, last_iv: Vec::new() }
+        Self { key_id, cipher, digest, framing: options.framing, from_client, to_client, header, received: 0, sent: 0, last_iv: Vec::new() }
     }
 
     fn is_cbc(&self) -> bool {
