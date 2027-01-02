@@ -355,7 +355,7 @@ mod tests {
 
     async fn login(engine: &mut Fortinet) -> Result<(), String> {
         let credentials = Credentials { password: PASSWORD.into(), ..Default::default() };
-        engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e) | LoginError::NeedsOption(e, _))| e)
+        engine.login(&credentials, &|_| {}).await.map_err(LoginError::reason)
     }
 
     async fn open(engine: &Fortinet) -> Result<Tunnel, TunnelError> {
@@ -386,7 +386,7 @@ mod tests {
         gw.expire_cookie();
         match open(&engine).await {
             Err(TunnelError::Refused(e)) => assert_eq!(e, "Gateway refused the tunnel configuration (HTTP 302)"),
-            Err(TunnelError::Failed(e)) => panic!("failed instead of refused: {}", e),
+            Err(TunnelError::Unwanted(e) | TunnelError::Failed(e)) => panic!("failed instead of refused: {}", e),
             Ok(_) => panic!("expired cookie opened the tunnel"),
         }
         assert_eq!(gw.logins(), 1);

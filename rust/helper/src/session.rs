@@ -95,7 +95,11 @@ const SESSION_ENDED: &str = "The session ended at the gateway; connect again to 
 struct Window {
     /// No relógio de máquina acordada.
     deadline: Duration,
+    /// Os que deram certo e os que falharam depois de a senha sair.
     logins: u32,
+    /// A espera antes da primeira tentativa da próxima queda, só depois de um túnel que a pede (`Tunnel::with_pause`): um
+    /// que volta e logo cai não gira no ritmo da rede.
+    pause: Option<Duration>,
 }
 
 /// Uma tentativa da reconexão que não trouxe o túnel de volta.
@@ -566,8 +570,8 @@ impl Session {
             r = engine.login(credentials, &waiting) => match r {
                 Ok(()) => {}
                 Err(LoginError::Refused(e)) => return End::Refused(e),
-                Err(LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e)) => return End::Failed(e),
                 Err(LoginError::NeedsOption(e, options)) => return End::NeedsOption(e, options),
+                Err(error) => return End::Failed(error.reason()),
             },
             _ = cancel.notified() => return End::Stopped,
         };
@@ -580,7 +584,7 @@ impl Session {
         };
         let mut opened = match opened {
             Ok(t) => t,
-            Err(TunnelError::Refused(e) | TunnelError::Failed(e)) => {
+            Err(TunnelError::Refused(e) | TunnelError::Unwanted(e) | TunnelError::Failed(e)) => {
                 self.logout(&*engine, LOGOUT_TIMEOUT).await;
                 return End::Failed(e);
             }
@@ -598,12 +602,18 @@ impl Session {
             if (self.awake)().saturating_sub(up) >= self.reconnect.stable {
                 current = None;
             }
-            let window = current.get_or_insert_with(|| Window { deadline: (self.awake)() + self.reconnect.window, logins: 0 });
+            let window = current.get_or_insert_with(|| Window { deadline: (self.awake)() + self.reconnect.window, logins: 0, pause: None });
             opened = match self.resume(profile, engine, credentials, silent, cause, reason, &mut login_started, window, cancel).await {
                 Ok(opened) => opened,
                 Err(end) => return end,
             };
+            window.pause = opened.2.pauses().then(|| self.longer(window.pause));
         }
+    }
+
+    /// A espera que vem depois desta.
+    fn longer(&self, wait: Option<Duration>) -> Duration {
+        wait.map_or(self.reconnect.first_wait, |wait| (wait * 2).min(self.reconnect.max_wait))
     }
 
     /// Aplica a rede do túnel aberto, anuncia `connected` e acompanha o túnel até ele cair, expirar ou
@@ -704,6 +714,7 @@ impl Session {
                 r = tunnel.closed() => break match tunnel.hopeless() {
                     Some(Hopeless::Tunnel) => End::Hopeless(r, Cause::TunnelDropped),
                     Some(Hopeless::Login) => End::Hopeless(r, Cause::Expired),
+                    Some(Hopeless::Token) => End::Lost(r, Cause::Expired),
                     None => End::Lost(r, Cause::TunnelDropped),
                 },
                 _ = &mut expiry => break End::Lost("Session expired".into(), Cause::Expired),
@@ -761,8 +772,8 @@ impl Session {
         }
     }
 
-    /// Tenta até o túnel voltar, a reconexão desistir ou a janela acabar: a primeira tentativa na hora,
-    /// as seguintes depois de uma espera que dobra, ou logo depois de uma troca de rede.
+    /// Tenta até o túnel voltar, a reconexão desistir ou a janela acabar: a primeira tentativa na hora, salvo com
+    /// `Window::pause`, as seguintes depois de uma espera que dobra, ou logo depois de uma troca de rede.
     #[allow(clippy::too_many_arguments)]
     async fn retry<E: Engine>(
         &self,
@@ -776,8 +787,18 @@ impl Session {
     ) -> Result<Opened, End> {
         // Na expiração a autenticação já acabou: direto ao login.
         let mut need_login = expired;
-        let (deadline, mut wait, mut last) = (window.deadline, self.reconnect.first_wait, reason);
+        let (deadline, mut last) = (window.deadline, reason);
+        // A pausa nunca toma todo o resto da janela: a queda tem ao menos uma tentativa.
+        let mut wait = window.pause.map(|pause| pause.min(deadline.saturating_sub((self.awake)()) / 2));
         loop {
+            if let Some(wait) = wait {
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = self.network_settled() => self.log("network changed: trying to reconnect now"),
+                    _ = self.awake_until(deadline) => break,
+                }
+            }
+            wait = Some(self.longer(wait));
             let attempt = tokio::select! {
                 biased;
                 r = self.attempt(engine, credentials, silent, &mut need_login, login_started, window) => r,
@@ -789,12 +810,6 @@ impl Session {
                 Err(Retry::Later(e)) => last = e,
             }
             self.log(format!("reconnect attempt failed: {}", last));
-            tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
-                _ = self.network_settled() => self.log("network changed: trying to reconnect now"),
-                _ = self.awake_until(deadline) => break,
-            }
-            wait = (wait * 2).min(self.reconnect.max_wait);
         }
         Err(End::Lost(format!("Could not reconnect: {}", last), Cause::TunnelDropped))
     }
@@ -817,9 +832,8 @@ impl Session {
                     return Err(Retry::GiveUp(self.too_many_logins()));
                 }
                 let started = self.now();
-                self.silent_login(engine, credentials).await?;
+                self.silent_login(engine, credentials, &mut window.logins).await?;
                 self.log("logged in again with the saved password");
-                window.logins += 1;
                 (*need_login, *login_started, fresh) = (false, started, true);
             }
             match engine.open_tunnel(*login_started).await {
@@ -834,6 +848,7 @@ impl Session {
                     self.log(e);
                     return Err(Retry::GiveUp(End::Lost(SESSION_ENDED.into(), Cause::Expired)));
                 }
+                Err(TunnelError::Unwanted(e)) => return Err(Retry::GiveUp(End::Lost(format!("Could not reconnect: {}", e), Cause::TunnelDropped))),
                 Err(TunnelError::Failed(e)) => return Err(Retry::Later(e)),
             }
         }
@@ -841,7 +856,8 @@ impl Session {
 
     /// Refaz o login com as credenciais do `connect` sem nunca esperar o usuário: se o gateway pede
     /// navegador, push, código ou a escolha da opção de login, a reconexão desiste, sem estado `waiting-*`.
-    async fn silent_login<E: Engine>(&self, engine: &mut E, credentials: &Credentials) -> Result<(), Retry> {
+    /// `logins` conta os da janela.
+    async fn silent_login<E: Engine>(&self, engine: &mut E, credentials: &Credentials, logins: &mut u32) -> Result<(), Retry> {
         let asked = Mutex::new(None);
         let abort = Notify::new();
         // Soltar o `Waiting` já encerra a espera do OTP; o `abort` para as outras.
@@ -868,14 +884,25 @@ impl Session {
             self.log(format!("automatic login needs {}: giving up", what));
             return Err(Retry::GiveUp(End::Lost(format!("The gateway asked for {} to log in again; connect again", what), Cause::Expired)));
         }
+        if matches!(r, Ok(()) | Err(LoginError::Spent(_))) {
+            *logins += 1;
+        }
         match r {
             Ok(()) => Ok(()),
+            Err(LoginError::Spent(e)) if *logins >= self.reconnect.max_logins => {
+                Err(Retry::GiveUp(End::Lost(format!("Could not reconnect after {} automatic logins: {}", logins, e), Cause::TunnelDropped)))
+            }
+            Err(LoginError::Unwanted(e)) => Err(Retry::GiveUp(End::Lost(format!("Could not reconnect: {}", e), Cause::TunnelDropped))),
             Err(LoginError::Refused(e)) => {
                 self.log(format!("automatic login refused: {}", e));
                 // Nunca outra tentativa: repetir a senha recusada pode bloquear a conta.
                 Err(Retry::GiveUp(End::Lost("The gateway refused the saved password; connect again".into(), Cause::Expired)))
             }
-            Err(LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e) | LoginError::NeedsOption(e, _)) => Err(Retry::Later(e)),
+            Err(LoginError::MaybeRefused(e)) => {
+                self.log(format!("automatic login without an answer: {}", e));
+                Err(Retry::GiveUp(End::Lost("The gateway may have refused the saved password; connect again".into(), Cause::Expired)))
+            }
+            Err(error) => Err(Retry::Later(error.reason())),
         }
     }
 
@@ -2523,6 +2550,26 @@ mod tests {
         assert!((4..=6).contains(&gw.offline_attempts()), "{} attempts", gw.offline_attempts());
         assert!(os.applied().is_empty(), "left behind: {:?}", os.applied());
         assert_eq!(gw.logouts(), 0);
+    }
+
+    /// A espera é de cada queda: a seguinte começa na hora, ainda que a volta anterior tenha demorado.
+    #[tokio::test]
+    async fn each_drop_is_answered_at_once_however_long_the_last_one_took() {
+        let reconnect = Reconnect { first_wait: Duration::from_secs(2), max_wait: Duration::from_secs(60), ..quick_reconnect() };
+        let (gw, mut c, _os, _, _) = resumable(GatewayOptions::default(), |s| s.with_reconnect(reconnect), None).await;
+        for offline in [true, false, false] {
+            gw.set_offline(offline);
+            gw.close_tunnel();
+            assert_resuming(&mut c).await;
+            if offline {
+                wait_until("no attempt with the gateway out", || gw.offline_attempts() > 0).await;
+                gw.set_offline(false);
+            }
+            let dropped = Instant::now();
+            assert_back(&mut c).await;
+            assert!(offline || dropped.elapsed() < Duration::from_secs(1), "{:?}", dropped.elapsed());
+        }
+        assert_eq!(gw.logins(), 1);
     }
 
     #[tokio::test]

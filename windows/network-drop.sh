@@ -4,10 +4,17 @@
 # O gateway roda no Mac, só no loopback, e a VM o alcança em 10.0.2.2: a queda corta o caminho de verdade.
 # Nada na rede do Mac muda. A queda corta também o ssh: o teste roda numa tarefa do Windows, e outra religa a rede.
 #
-# Uso: windows/network-drop.sh, com a VM ligada.
+# Uso: windows/network-drop.sh [fortinet|openvpn|openvpn-tcp], com a VM ligada; sem argumento, o Fortinet.
 # Precisa de: jq e o cargo do rustup no PATH.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+case "${1:-fortinet}" in
+  fortinet) fake=fake_gateway::gateway_for_the_vm ;;
+  openvpn) fake=fake_openvpn::gateway_for_the_vm ;;
+  openvpn-tcp) fake=fake_openvpn::tcp_gateway_for_the_vm ;;
+  *) echo "usage: windows/network-drop.sh [fortinet|openvpn|openvpn-tcp]" >&2; exit 2 ;;
+esac
 
 tmp="$(mktemp -d)"
 gateway=
@@ -15,7 +22,7 @@ trap '[ -z "$gateway" ] || kill "$gateway" 2>/dev/null || true; rm -rf "$tmp"' E
 
 helper="$(cargo test --manifest-path rust/Cargo.toml -p vpnconnect-helper --no-run --message-format=json |
   jq -r 'select(.executable != null and .profile.test) | .executable')"
-VPNCONNECT_TEST_VM_PROFILE="$tmp/profile.json" "$helper" --ignored --exact testing::fake_gateway::gateway_for_the_vm >/dev/null &
+VPNCONNECT_TEST_VM_PROFILE="$tmp/profile.json" "$helper" --ignored --exact "testing::$fake" >/dev/null &
 gateway=$!
 disown
 for _ in $(seq 50); do

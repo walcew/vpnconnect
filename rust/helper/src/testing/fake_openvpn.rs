@@ -81,6 +81,8 @@ pub enum Answer {
     /// Esta mensagem, e mais nada.
     Say(&'static str),
     Silence,
+    /// Por TCP, fecha a conexão sem dizer nada.
+    HangUp,
     Accept,
     /// Aceita, mas só no segundo pedido: no primeiro, ainda não decidiu o login.
     AcceptLate,
@@ -160,6 +162,8 @@ pub struct OpenVpnOptions {
     /// Manda cada pacote de controle três vezes: adulterado, certo e repetido.
     pub noisy: bool,
     pub udp: bool,
+    /// Por UDP, aceita o endereço novo de um cliente que o id do par identifica.
+    pub floats: bool,
     /// Por UDP, perde, repete e troca de ordem os pacotes de controle, sempre do mesmo jeito (`Trouble`).
     pub lossy: bool,
     /// A cifra do gateway que não manda nenhuma no `PUSH_REPLY`.
@@ -191,6 +195,7 @@ impl Default for OpenVpnOptions {
             control_key: None,
             noisy: false,
             udp: false,
+            floats: false,
             lossy: false,
             cipher: "AES-256-GCM",
             line_cipher: "",
@@ -231,6 +236,8 @@ enum Order {
     /// Os números contra repetição recomeçam, com um horário mais novo.
     RestartNumbers,
     HangUp,
+    /// Para de responder, com a conexão aberta.
+    GoSilent,
 }
 
 struct Shared {
@@ -244,6 +251,8 @@ struct Shared {
     /// O id da chave de cada um desses pacotes de dados.
     data_keys: Mutex<Vec<u8>>,
     orders: tokio::sync::Mutex<mpsc::UnboundedReceiver<Order>>,
+    /// Quantos túneis já abriram: o novo toma as ordens do anterior, que por UDP não vê o cliente sair.
+    tunnels: watch::Sender<usize>,
     /// Conexões abertas até agora e as que já terminaram.
     opened: watch::Sender<usize>,
     closed: watch::Sender<usize>,
@@ -350,6 +359,7 @@ impl FakeOpenVpn {
             from_client: from_tx,
             data_keys: Mutex::default(),
             orders: tokio::sync::Mutex::new(orders_rx),
+            tunnels: watch::channel(0).0,
             opened: watch::channel(0).0,
             closed: watch::channel(0).0,
         });
@@ -516,6 +526,11 @@ impl FakeOpenVpn {
         let _ = self.orders.send(Order::HangUp);
     }
 
+    /// Para de responder no túnel aberto, sem o fechar.
+    pub fn go_silent(&self) {
+        let _ = self.orders.send(Order::GoSilent);
+    }
+
     /// Espera o cliente abrir a primeira conexão.
     pub async fn opened(&self) {
         wait_for_one(&self.shared.opened).await;
@@ -547,7 +562,8 @@ fn spawn_serve(wire: Wire, shared: Arc<Shared>) {
 
 /// Por UDP, entrega cada datagrama à conexão do endereço de onde ele veio; um endereço novo abre outra.
 async fn deliver(mut socket: watch::Receiver<Option<Arc<UdpSocket>>>, shared: Arc<Shared>) {
-    let mut clients: HashMap<SocketAddr, mpsc::UnboundedSender<Vec<u8>>> = HashMap::new();
+    let mut clients: HashMap<SocketAddr, mpsc::UnboundedSender<(SocketAddr, Vec<u8>)>> = HashMap::new();
+    let mut last = None;
     let mut buf = vec![0; 65536];
     loop {
         let current = socket.borrow_and_update().clone();
@@ -568,14 +584,22 @@ async fn deliver(mut socket: watch::Receiver<Option<Arc<UdpSocket>>>, shared: Ar
                 Err(_) => continue,
             },
         };
+        // Dados de um endereço novo são de um cliente que mudou de rede, e não de uma conexão nova.
+        if is_data(&buf[..len]) && !clients.contains_key(&from) {
+            match &last {
+                Some(tx) if shared.options.floats => drop(clients.insert(from, mpsc::UnboundedSender::clone(tx))),
+                _ => continue,
+            }
+        }
         let client = clients.entry(from).or_insert_with(|| {
             let (tx, packets) = mpsc::unbounded_channel();
             let trouble = || shared.options.lossy.then(Trouble::default);
             let wire = Wire::Udp { socket: socket.clone(), client: from, packets, arrived: VecDeque::new(), inbound: trouble(), outbound: trouble() };
             spawn_serve(wire, shared.clone());
+            last = Some(tx.clone());
             tx
         });
-        let _ = client.send(buf[..len].to_vec());
+        let _ = client.send((from, buf[..len].to_vec()));
     }
 }
 
@@ -608,7 +632,7 @@ enum Wire {
     Udp {
         socket: watch::Receiver<Option<Arc<UdpSocket>>>,
         client: SocketAddr,
-        packets: mpsc::UnboundedReceiver<Vec<u8>>,
+        packets: mpsc::UnboundedReceiver<(SocketAddr, Vec<u8>)>,
         /// Os que já passaram pela rede ruim.
         arrived: VecDeque<Vec<u8>>,
         inbound: Option<Trouble>,
@@ -639,11 +663,12 @@ impl Wire {
                     return None;
                 }
             },
-            Wire::Udp { packets, arrived, inbound, .. } => loop {
+            Wire::Udp { packets, arrived, inbound, client, .. } => loop {
                 if let Some(packet) = arrived.pop_front() {
                     return Some(packet);
                 }
-                let packet = packets.recv().await?;
+                let packet;
+                (*client, packet) = packets.recv().await?;
                 assert!(packet.len() <= MAX_DATAGRAM, "datagram of {} bytes", packet.len());
                 match inbound {
                     Some(trouble) if !is_data(&packet) => arrived.extend(trouble.pass(packet)),
@@ -1135,6 +1160,10 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
             return peer.stay_mute().await;
         }
         Some(Answer::Silence) => return peer.stay_mute().await,
+        Some(Answer::HangUp) => {
+            peer.wire.hang_up().await;
+            return peer.stay_mute().await;
+        }
         Some(Answer::AcceptLate) => while peer.message().await? != b"PUSH_REQUEST\0" {},
         Some(Answer::Accept) | None => {}
     }
@@ -1153,9 +1182,15 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
     // O da última chave e o da anterior.
     let mut data = data_channel(&peer, &source, &push, options);
     let mut old: Option<Data> = None;
+    shared.tunnels.send_modify(|n| *n += 1);
+    let mut newer = shared.tunnels.subscribe();
     let mut orders = shared.orders.lock().await;
     loop {
         tokio::select! {
+            _ = newer.changed() => {
+                drop(orders);
+                return peer.stay_mute().await;
+            }
             packet = peer.recv() => {
                 let packet = packet?;
                 if is_data(&packet) {
@@ -1179,8 +1214,14 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
                 let message = peer.read(packet).await?;
                 if message.starts_with(&[0; 4]) {
                     let (source, accepted, answer) = take_keys(&message, &peer, &shared);
-                    if let Some(Answer::Silence) = answer {
-                        continue;
+                    match answer {
+                        Some(Answer::Silence) => continue,
+                        Some(Answer::HangUp) => {
+                            drop(orders);
+                            peer.wire.hang_up().await;
+                            return peer.stay_mute().await;
+                        }
+                        _ => {}
                     }
                     peer.say(&our_keys(options)).await;
                     match answer {
@@ -1236,7 +1277,13 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
                     let guard = peer.guard.as_mut().unwrap();
                     (guard.time, guard.sent) = (guard.time + 1, 0);
                 }
+                Order::GoSilent => {
+                    drop(orders);
+                    // Sem nem ler: por TCP, a fila do cliente enche.
+                    return std::future::pending().await;
+                }
                 Order::HangUp => {
+                    drop(orders);
                     peer.wire.hang_up().await;
                     return peer.stay_mute().await;
                 }
@@ -1425,5 +1472,39 @@ fn aes_cbc(cipher: &str, key: &[u8], iv: &[u8], text: &[u8], encrypt: bool) -> V
         "AES-192-CBC" => run::<aes::Aes192>(&key[..24], iv, text, encrypt),
         "AES-256-CBC" => run::<aes::Aes256>(&key[..32], iv, text, encrypt),
         other => panic!("unknown cipher {}", other),
+    }
+}
+
+/// O gateway da Sessão do `windows/network-drop.sh openvpn`, como o `gateway_for_the_vm` do Fortinet. Aceita qualquer login,
+/// porque a senha que o teste de dentro da VM manda é a do Fortinet.
+#[tokio::test]
+#[ignore = "started by windows/network-drop.sh"]
+async fn gateway_for_the_vm() {
+    serve_the_vm(true).await;
+}
+
+/// O do `windows/network-drop.sh openvpn-tcp`. Renova as chaves sem parar e nunca usa as novas: se a queda da rede passasse por
+/// conexão fechada pelo gateway, contaria como senha recusada, e a Sessão não voltaria.
+#[tokio::test]
+#[ignore = "started by windows/network-drop.sh"]
+async fn tcp_gateway_for_the_vm() {
+    serve_the_vm(false).await;
+}
+
+async fn serve_the_vm(udp: bool) {
+    let Some(file) = std::env::var_os(super::fake_gateway::VM_PROFILE_ENV) else { return };
+    // Com o `ping` curto, as duas quedas cabem no prazo do script.
+    let push = vec![PUSH.replace("ping 10,", "ping 3,")];
+    let gw = FakeOpenVpn::start(OpenVpnOptions { udp, floats: udp, push, ..Default::default() }).await;
+    let mut profile = gw.profile();
+    // O loopback do Mac, visto da VM.
+    profile["host"] = json!("10.0.2.2");
+    profile["openvpn"]["remotes"][0]["host"] = json!("10.0.2.2");
+    std::fs::write(file, profile.to_string()).unwrap();
+    for _ in 0..3000 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if !udp {
+            gw.renew_keys();
+        }
     }
 }

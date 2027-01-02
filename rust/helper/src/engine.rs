@@ -2,6 +2,7 @@
 //! O que o login produz (cookie, chave de sessão) fica dentro do Engine.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -70,6 +71,13 @@ pub enum LoginError {
     /// Fortinet: usuário ou senha, OTP, push negado ou expirado, desafio de token incompleto e
     /// SAML sem cookie de sessão. No OpenVPN: `AUTH_FAILED`.
     Refused(String),
+    /// O login se perdeu depois de a senha sair, e pode ter sido a recusa dela (OpenVPN): o gateway fechou a conexão sem
+    /// dizer nada. A Reconexão automática desiste, para não a repetir.
+    MaybeRefused(String),
+    /// Outra falha, mas depois de a senha sair (OpenVPN). A Reconexão automática tenta de novo, dentro do teto de logins.
+    Spent(String),
+    /// O gateway não quer este cliente de volta (`HALT` do OpenVPN). A Reconexão automática desiste.
+    Unwanted(String),
     /// Qualquer outra falha. No Fortinet: rede, TLS e o resto do SAML (porta local ocupada, prazo
     /// do navegador).
     Failed(String),
@@ -84,12 +92,24 @@ pub enum LoginError {
     NeedsOption(String, Vec<LoginOption>),
 }
 
+impl LoginError {
+    pub fn reason(self) -> String {
+        match self {
+            Self::Refused(reason) | Self::MaybeRefused(reason) | Self::Spent(reason) | Self::Unwanted(reason) | Self::Failed(reason) => reason,
+            Self::NeedsOtp(reason) | Self::Unsupported(reason) | Self::NeedsOption(reason, _) => reason,
+        }
+    }
+}
+
 /// Por que a abertura do túnel falhou.
 pub enum TunnelError {
     /// O gateway recusou a autenticação do login, que precisa ser refeito. No Fortinet: a
     /// configuração do túnel respondida com redirect, 401 ou 403. No Check Point: `disconnect` em
-    /// resposta ao `client_hello`. No OpenVPN, a conexão é o login: caiu, o login se refaz.
+    /// resposta ao `client_hello`. No OpenVPN: o token do gateway ou o certificado recusado, ou nenhum
+    /// dos dois para abrir outra conexão.
     Refused(String),
+    /// O gateway não quer este cliente de volta (`HALT` do OpenVPN): nem um login novo serve.
+    Unwanted(String),
     /// Qualquer outra falha: rede, TLS, prazo, PPP ou resposta inesperada.
     Failed(String),
 }
@@ -109,15 +129,21 @@ pub struct Tuning {
     pub login_timeout: Option<Duration>,
     /// OpenVPN: depois de quantos pacotes com a mesma chave o Engine a renova antes do prazo.
     pub max_packets: Option<u32>,
+    /// OpenVPN: age como se o endereço local mudasse a cada troca de rede, o que em loopback nunca acontece.
+    pub roams: bool,
+    /// OpenVPN: os endereços do nome de um gateway, no lugar dos que o sistema devolve: em loopback, é um só.
+    pub addresses: Option<&'static [SocketAddr]>,
 }
 
-/// Por que outra conexão não traria o túnel de volta, e a Reconexão automática não insiste.
+/// Por que outra conexão com a mesma autenticação não traria o túnel de volta. Só no `Token` a Reconexão automática ainda age.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Hopeless {
-    /// Ela cairia do mesmo jeito.
+    /// Ela cairia do mesmo jeito, ou o gateway não a quer: a Reconexão automática não insiste.
     Tunnel,
-    /// O gateway recusou, com o túnel no ar, a senha ou o token: repetir pode bloquear a conta.
+    /// O gateway recusou, com o túnel no ar, a senha: repetir pode bloquear a conta, e ela também não insiste.
     Login,
+    /// Ele recusou o que deu no lugar da senha: a autenticação acabou, e só outro login serve.
+    Token,
 }
 
 /// Um protocolo de VPN, conduzido pela sessão numa ordem fixa: `login`, `open_tunnel` e,
@@ -144,12 +170,13 @@ pub struct Tunnel {
     /// Pede à task que se despeça do gateway pelo túnel e termine.
     stop: Option<Arc<Notify>>,
     hopeless: Arc<OnceLock<Hopeless>>,
+    pauses: bool,
 }
 
 impl Tunnel {
     /// `task` conduz o túnel e devolve o motivo da queda; `probe` dispara uma sondagem imediata.
     pub fn new(task: JoinHandle<String>, probe: Arc<Notify>) -> Self {
-        Self { task, probe, stop: None, hopeless: Arc::default() }
+        Self { task, probe, stop: None, hopeless: Arc::default(), pauses: false }
     }
 
     /// Para o Engine cujo túnel tem despedida (o `disconnect` do Check Point): `close` notifica
@@ -159,8 +186,8 @@ impl Tunnel {
         self
     }
 
-    /// Para o Engine que descobre, com o túnel no ar, que ele nunca vai servir: a task preenche `hopeless` antes de
-    /// terminar, e a Reconexão automática não insiste.
+    /// Para o Engine que descobre, com o túnel no ar, que ele não volta com a mesma autenticação: a task preenche
+    /// `hopeless` antes de terminar.
     pub fn with_hopeless(mut self, hopeless: Arc<OnceLock<Hopeless>>) -> Self {
         self.hopeless = hopeless;
         self
@@ -168,6 +195,17 @@ impl Tunnel {
 
     pub fn hopeless(&self) -> Option<Hopeless> {
         self.hopeless.get().copied()
+    }
+
+    /// Para o Engine em que reabrir o túnel é outro login no gateway (OpenVPN), fora do teto dos que levam a senha: se este
+    /// logo cair, a Reconexão automática espera antes de tentar de novo.
+    pub fn with_pause(mut self) -> Self {
+        self.pauses = true;
+        self
+    }
+
+    pub fn pauses(&self) -> bool {
+        self.pauses
     }
 
     /// Fecha o túnel. Com `stop`, a task tem até `deadline` para se despedir do gateway; depois

@@ -69,6 +69,23 @@ for line in server.makefile(encoding="utf-8"):
         name, _, value = rest.partition("=")
         env[name] = value
 "#;
+/// Encerra o cliente pela interface de gerência; o argumento é o que vem depois do id dele no `client-kill`.
+const KILLER: &str = r#"
+import socket, sys
+server = socket.create_connection(("127.0.0.1", 7505))
+lines = server.makefile(encoding="utf-8")
+server.sendall(b"status 2\n")
+for line in lines:
+    fields = line.strip().split(",")
+    if fields[:2] == ["HEADER", "CLIENT_LIST"]:
+        at = fields.index("Client ID") - 1
+    elif fields[0] == "CLIENT_LIST":
+        client = fields[at]
+    elif fields[0] == "END":
+        break
+server.sendall(f"client-kill {client} {sys.argv[1]}\n".encode())
+assert lines.readline().startswith("SUCCESS")
+"#;
 /// As linhas do servidor que deixam o login com o `MANAGER`.
 const MANAGED: &str = "management 127.0.0.1 7505\nmanagement-client-auth";
 /// O pedido do código, como o `FIRST` do `MANAGER`; `YW5hLmNvZGU=` é `ana.code`.
@@ -523,6 +540,17 @@ impl Server {
         panic!("the port of the container is not reachable");
     }
 
+    /// Roda um comando no contêiner.
+    fn exec(&self, command: &[&str]) {
+        let status = docker(&["exec", &self.name]).args(command).status().unwrap();
+        assert!(status.success(), "{:?}", command);
+    }
+
+    /// Manda um sinal ao servidor: com o HUP, ele recomeça do zero, sem nenhum cliente; com o TERM, sai.
+    fn signal(&self, signal: &str) {
+        self.exec(&["sh", "-c", &format!("kill -{} $(pidof openvpn)", signal)]);
+    }
+
     fn log(&self) -> String {
         self.log.lock().unwrap().clone()
     }
@@ -857,8 +885,9 @@ async fn cipher_the_server_did_not_take_from_the_client_is_named_when_the_tunnel
         cmd["auto_reconnect"] = json!(true);
     };
     let server = "ncp-disable\ncipher AES-256-CBC\nkeepalive 1 4";
-    let scenario = Scenario { name: "cipher not taken", versions: ONLY_OLD, login: Login::Password, server, client, ..PLAIN };
-    for (version, udp) in scenario.runs() {
+    let scenario = Scenario { name: "cipher not taken", versions: ONLY_OLD, server, client, ..PLAIN };
+    for (login, (version, udp)) in [Login::Password, Login::Certificate].into_iter().flat_map(|login| scenario.runs().map(move |run| (login, run))) {
+        let scenario = Scenario { login, ..scenario };
         let mut tunnel = Tunnel::open(&scenario, version, udp).await;
         tunnel.iface.tx.send(icmp(8, tunnel.ip, SERVER_IP, b"lost")).await.unwrap();
         assert_eq!(next_state(&mut tunnel.client).await["resuming"], true);
@@ -867,15 +896,6 @@ async fn cipher_the_server_did_not_take_from_the_client_is_named_when_the_tunnel
         let state = next_state(&mut tunnel.client).await;
         let reason = state["reason"].as_str().unwrap();
         assert!(reason.starts_with("Tunnel dropped: ") && reason.ends_with(": it may use the cipher AES-256-CBC instead of AES-192-GCM"), "{}", reason);
-    }
-    // Só com o certificado, a primeira queda já encerra a Sessão.
-    let scenario = Scenario { login: Login::Certificate, ..scenario };
-    for (version, udp) in scenario.runs() {
-        let mut tunnel = Tunnel::open(&scenario, version, udp).await;
-        tunnel.iface.tx.send(icmp(8, tunnel.ip, SERVER_IP, b"lost")).await.unwrap();
-        let state = next_state(&mut tunnel.client).await;
-        assert_eq!((&state["state"], &state["cause"]), (&json!("disconnected"), &json!("tunnel-dropped")), "{}", state);
-        assert!(state["reason"].as_str().unwrap().ends_with(": it may use the cipher AES-256-CBC instead of AES-192-GCM"), "{}", state);
     }
 }
 
@@ -998,6 +1018,202 @@ async fn password_refused_at_the_renewal_ends_the_session_with_the_reason() {
                 let drop = if udp { "No response from the gateway" } else { "Connection closed by the gateway" };
                 assert_eq!(reason, format!("Tunnel dropped: {}: it may have refused the login when the keys were renewed{}", drop, end));
             }
+        }
+    }
+}
+
+/// Uma Sessão no ar com a Reconexão automática, nos prazos de produção, e tudo o que ela disse. Cada troca de rede muda o
+/// endereço dela.
+struct Resumable {
+    session: Arc<Session>,
+    events: tokio::sync::broadcast::Receiver<Event>,
+    os: Arc<FakeOs>,
+    lines: Vec<String>,
+}
+
+impl Resumable {
+    async fn open(cmd: &Value, login_timeout: Option<Duration>) -> Self {
+        let os = Arc::new(FakeOs::default());
+        let session = Session::new(os.clone()).with_tuning(Tuning { roams: true, login_timeout, ..Default::default() });
+        let (path, session) = start_session(allow_all(), session).await;
+        let events = session.subscribe();
+        let mut c = client(&path).await;
+        c.send(resumable(cmd.clone())).await;
+        let mut resumable = Self { session, events, os, lines: Vec::new() };
+        assert!(matches!(resumable.next_end().await, State::Connected { .. }), "{:?}", resumable.lines);
+        resumable
+    }
+
+    /// O próximo estado que não é o da espera.
+    async fn next_end(&mut self) -> State {
+        let end = async {
+            loop {
+                match self.events.recv().await.unwrap() {
+                    Event::Log { line } => self.lines.push(line),
+                    Event::State(state @ (State::Connected { .. } | State::Disconnected { .. })) => return state,
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(120), end).await.expect("the session neither came back nor ended")
+    }
+
+    /// Espera a Sessão voltar sozinha e leva um pacote ao servidor e de volta.
+    async fn comes_back(&mut self) {
+        self.lines.clear();
+        let state = self.next_end().await;
+        assert!(matches!(state, State::Connected { .. }), "{:?} {:?}", state, self.lines);
+        self.echo().await;
+    }
+
+    /// Um ICMP echo, repetido enquanto o servidor não responde: o que sai antes de ele estar pronto se perde.
+    async fn echo(&mut self) {
+        let State::Connected { ip, .. } = self.session.state() else { panic!("{:?}", self.session.state()) };
+        let mut iface = self.os.take_packets();
+        self.echo_by(&mut iface, ip).await;
+    }
+
+    async fn echo_by(&self, iface: &mut Packets, ip: Ipv4Addr) {
+        for _ in 0..20 {
+            iface.tx.send(icmp(8, ip, SERVER_IP, b"back")).await.unwrap();
+            if let Ok(Some(reply)) = tokio::time::timeout(Duration::from_millis(500), iface.rx.recv()).await {
+                assert_eq!(reply[12..], icmp(0, SERVER_IP, ip, b"back")[12..]);
+                return;
+            }
+        }
+        panic!("no echo from the server");
+    }
+}
+
+/// A chave com que o 2.7 assina os tokens, que assim valem depois que ele recomeça.
+fn token_key() -> String {
+    format!("auth-gen-token\n<auth-gen-token-secret>\n{}</auth-gen-token-secret>", pem("OpenVPN auth-token server key", &server_key()))
+}
+
+/// O servidor recomeça e não conhece mais ninguém. Por TCP, a conexão fecha; por UDP, ele só se cala.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the openvpn server in docker"]
+async fn session_comes_back_after_the_server_restarts() {
+    let code = *SCENARIOS.iter().find(|s| s.name == "static-challenge").unwrap();
+    let password = Scenario { login: Login::Password, ..PLAIN };
+    let server = |lines: &str| -> &'static str { format!("keepalive 1 4\n{}", lines).leak() };
+    let refused = "AUTH_FAILED";
+    for (scenario, silent_login, token_is_refused) in [
+        (Scenario { name: "restarted, certificate", server: server(""), ..PLAIN }, false, false),
+        (Scenario { name: "restarted, password", server: server(""), ..password }, true, false),
+        // O token é do servidor que o deu: o que recomeça o recusa, e vai a senha.
+        (Scenario { name: "restarted, old token", server: server("auth-gen-token"), ..password }, true, true),
+        (Scenario { name: "restarted, token", versions: ONLY_STABLE, server: server(&token_key()), ..password }, false, false),
+        // Com um código no login, só o token traz a Sessão de volta.
+        (Scenario { name: "restarted, code and token", versions: ONLY_STABLE, server: server(&token_key()), ..code }, false, false),
+    ] {
+        for (version, udp) in scenario.runs() {
+            let server = Server::start(&scenario, version, udp).await;
+            let mut session = Resumable::open(&server.cmd, None).await;
+            server.signal("HUP");
+            session.comes_back().await;
+            let logged_in = session.lines.iter().any(|l| l == "logged in again with the saved password");
+            assert_eq!(logged_in, silent_login, "{:?}", session.lines);
+            assert_eq!(server.log().contains(refused), token_is_refused);
+            session.session.shutdown().await;
+        }
+    }
+    let scenario = Scenario { name: "restarted, code and old token", server: server("auth-gen-token"), ..code };
+    for (version, udp) in scenario.runs() {
+        let server = Server::start(&scenario, version, udp).await;
+        let mut session = Resumable::open(&server.cmd, None).await;
+        server.signal("HUP");
+        let end = json!(session.next_end().await);
+        assert_eq!((&end["cause"], &end["reason"]), (&json!("expired"), &json!(SESSION_ENDED)), "{:?}", session.lines);
+    }
+}
+
+/// O token vence com a Sessão no ar. O 2.7 diz; o 2.4 só deixa de usar a chave nova e encerra o cliente na renovação seguinte.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn token_that_expires_gives_way_to_the_password() {
+    let server = "reneg-sec 12\nhand-window 5\nkeepalive 1 4\nauth-gen-token 5";
+    let scenario = Scenario { name: "token expired", login: Login::Password, server, ..PLAIN };
+    for (version, udp) in scenario.runs() {
+        let server = Server::start(&scenario, version, udp).await;
+        // O prazo curto antecipa a conta de que o servidor já devia estar com a chave nova.
+        let mut session = Resumable::open(&server.cmd, Some(Duration::from_secs(5))).await;
+        session.comes_back().await;
+        assert!(session.lines.iter().any(|l| l == "logged in again with the saved password"), "{:?}", session.lines);
+        assert!(!session.lines.iter().any(|l| l.contains("gave no token")), "{:?}", session.lines);
+        session.session.shutdown().await;
+    }
+}
+
+/// O administrador derruba o cliente pela interface de gerência: o servidor manda o `RESTART`, ou o `HALT`, que não quer a
+/// volta.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn client_killed_by_the_administrator_comes_back_unless_told_to_stop() {
+    let scenario = Scenario { name: "killed", server: "management 127.0.0.1 7505", ..PLAIN };
+    for (version, udp) in scenario.runs() {
+        let server = Server::start(&scenario, version, udp).await;
+        let mut session = Resumable::open(&server.cmd, None).await;
+        server.exec(&["python3", "-c", KILLER, ""]);
+        session.comes_back().await;
+        assert!(session.lines.contains(&"reconnecting: Tunnel dropped: The gateway asked to reconnect".to_string()), "{:?}", session.lines);
+        server.exec(&["python3", "-c", KILLER, "HALT"]);
+        let end = json!(session.next_end().await);
+        let reason = "Tunnel dropped: The gateway ended the session and does not want this client back";
+        assert_eq!((&end["cause"], &end["reason"]), (&json!("tunnel-dropped"), &json!(reason)), "{:?}", session.lines);
+    }
+}
+
+/// O primeiro gateway sai do ar e não volta. Por UDP, com o `explicit-exit-notify 2`, ele manda ir ao seguinte.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn next_gateway_of_the_file_takes_over_when_the_first_one_leaves() {
+    for (version, udp) in PLAIN.runs() {
+        let notify = if udp { "explicit-exit-notify 2" } else { "" };
+        let scenario = Scenario { name: "two gateways", login: Login::Password, server: notify, ..PLAIN };
+        let (first, second) = (Server::start(&scenario, version, udp).await, Server::start(&scenario, version, udp).await);
+        let mut cmd = first.cmd.clone();
+        for list in ["remotes", "ca"] {
+            let other = second.cmd["profile"]["openvpn"][list][0].clone();
+            cmd["profile"]["openvpn"][list].as_array_mut().unwrap().push(other);
+        }
+        let mut session = Resumable::open(&cmd, None).await;
+        first.signal("TERM");
+        session.comes_back().await;
+        let tried = |port: &Value| session.lines.iter().any(|l| l.starts_with(&format!("trying the gateway 127.0.0.1:{}/", port)));
+        let port = |server: &Server| server.cmd["profile"]["port"].clone();
+        assert_eq!((tried(&port(&first)), tried(&port(&second))), (!udp, true), "{:?}", session.lines);
+        session.session.shutdown().await;
+    }
+}
+
+/// O endereço do cliente muda com a Sessão no ar: outro socket é outra porta de origem para o servidor, que acha o cliente
+/// pelo id do par. Por TCP, a rede muda e o endereço é o mesmo. Nos dois, ele confirma o pacote vazio do Engine.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn server_takes_the_new_address_of_the_client_and_answers_at_once() {
+    let keyed = control_key_scenarios().into_iter().filter(|s| ["tls-auth", "tls-crypt", "tls-crypt-v2"].contains(&s.name));
+    for scenario in [PLAIN].into_iter().chain(keyed) {
+        for (version, udp) in scenario.runs() {
+            let server = Server::start(&scenario, version, udp).await;
+            let session = Resumable::open(&server.cmd, None).await;
+            let State::Connected { ip, .. } = session.session.state() else { unreachable!() };
+            let mut iface = session.os.take_packets();
+            session.echo_by(&mut iface, ip).await;
+            for _ in 0..2 {
+                let acks = || server.log().lines().filter(|l| l.contains("WRITE") && l.contains("P_ACK_V1")).count();
+                let before = acks();
+                session.session.network_changed();
+                // Longe dos 10 s da sondagem do servidor.
+                let started = Instant::now();
+                while acks() == before {
+                    assert!(started.elapsed() < Duration::from_secs(5), "the server did not answer");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                session.echo_by(&mut iface, ip).await;
+            }
+            assert_eq!(server.log().contains("floated"), udp);
+            session.session.shutdown().await;
         }
     }
 }

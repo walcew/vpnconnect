@@ -83,7 +83,7 @@ pub enum Framing {
     StubV2,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Remote {
     pub host: String,
     pub port: u16,
