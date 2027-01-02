@@ -1,9 +1,10 @@
 //! A configuração da Sessão: o que o gateway manda no `PUSH_REPLY`, somado ao que o arquivo define.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 
 use super::data;
+use super::link::Link;
 use crate::engine::clean;
 use crate::net::{Route, TunnelConfig};
 use crate::profile::OpenVpn;
@@ -11,15 +12,19 @@ use crate::validation::is_valid_hostname;
 use crate::LogFn;
 
 const DEFAULT_MTU: u32 = 1500;
-/// O pacote cifrado cabe num segmento de uma rede física de 1500: saem o IP, o TCP com as opções e o
-/// tamanho que o protocolo põe antes de cada pacote.
-const MAX_MTU: u32 = 1500 - 20 - 32 - 2 - data::OVERHEAD as u32;
+/// O pacote cifrado cabe inteiro numa rede física de 1500. Por UDP, saem os cabeçalhos do IP e do UDP; por TCP, o
+/// IP, o TCP com as opções e o tamanho que o protocolo põe antes de cada pacote.
+const MAX_MTU_UDP: u32 = 1500 - 20 - 8 - data::OVERHEAD as u32;
+const MAX_MTU_TCP: u32 = 1500 - 20 - 32 - 2 - data::OVERHEAD as u32;
 /// O menor que o IPv4 garante.
 const MIN_MTU: u32 = 576;
-/// Opções ignoradas que uma linha do log mostra.
-const MAX_LOGGED: usize = 20;
+/// Itens de uma lista, que pode ter milhares, que uma linha mostra.
+const MAX_LISTED: usize = 20;
 /// O `ping-restart` do protocolo para quem não diz outro, em segundos.
 const DEFAULT_PING_RESTART: u32 = 120;
+
+/// Teto dos avisos de saída pelo canal de dados.
+const MAX_EXIT_NOTICES: u32 = 5;
 
 /// O que vale nesta Sessão.
 pub struct Settings {
@@ -32,12 +37,16 @@ pub struct Settings {
     pub cipher: Option<String>,
     /// As chaves saem do exportador do TLS, e não da PRF.
     pub exporter: bool,
+    /// O aviso de saída vai pelo canal de controle, e não pelo de dados.
+    pub exit_by_control: bool,
+    /// Por UDP, quantos avisos de saída vão pelo canal de dados, que não os confirma; 0 não avisa de jeito nenhum.
+    pub exit_notices: u32,
 }
 
 impl Settings {
-    /// `options`: as opções que o `gateway` mandou, de todas as partes. As do arquivo somam; com o
+    /// `options`: as opções que o gateway de `link` mandou, de todas as partes. As do arquivo somam; com o
     /// `route-nopull`, as rotas e o DNS são só os dele.
-    pub fn new(gateway: IpAddr, options: &[String], file: &OpenVpn, log: &LogFn) -> Result<Self, String> {
+    pub fn new(link: &Link, options: &[String], file: &OpenVpn, log: &LogFn) -> Result<Self, String> {
         let options: Vec<Vec<&str>> = options.iter().map(|o| o.split_whitespace().collect()).collect();
         let pushed = |name: &str| options.iter().rev().find(|o| o.first() == Some(&name)).map(|o| &o[1..]);
         let address = |name: &str, at: usize| pushed(name)?.get(at)?.parse::<Ipv4Addr>().ok();
@@ -52,8 +61,9 @@ impl Settings {
         } else {
             (second, Route { addr: second, mask: Ipv4Addr::BROADCAST })
         };
+        let max_mtu = if link.is_udp() { MAX_MTU_UDP } else { MAX_MTU_TCP };
         let mut tunnel = TunnelConfig {
-            gateway,
+            gateway: link.gateway(),
             ip,
             peer,
             // A rede do túnel, ou o par: no Windows a interface não dá rota a nenhum dos dois.
@@ -61,7 +71,7 @@ impl Settings {
             full_tunnel: file.redirect_gateway,
             dns_servers: Vec::new(),
             dns_suffixes: Vec::new(),
-            mtu: number("tun-mtu").or(file.tun_mtu).unwrap_or(DEFAULT_MTU).clamp(MIN_MTU, MAX_MTU) as u16,
+            mtu: number("tun-mtu").or(file.tun_mtu).unwrap_or(DEFAULT_MTU).clamp(MIN_MTU, max_mtu) as u16,
             expires_at: None,
         };
         // Por onde a rota sai: sem gateway, pelo túnel; com ele, só se for o do túnel.
@@ -77,7 +87,7 @@ impl Settings {
         for option in &options {
             match option.as_slice() {
                 ["ifconfig" | "topology" | "route-gateway" | "tun-mtu" | "ping" | "ping-restart" | "peer-id" | "cipher", ..] => {}
-                ["key-derivation" | "protocol-flags", ..] => {}
+                ["key-derivation" | "protocol-flags" | "explicit-exit-notify", ..] => {}
                 ["compress" | "comp-lzo", ..] => return Err("The gateway asked for compression, which is not supported yet".into()),
                 ["route" | "route-ipv6" | "redirect-gateway" | "dhcp-option", ..] if file.route_nopull => {
                     ignore("routes and DNS, because the .ovpn file has route-nopull", option);
@@ -105,14 +115,8 @@ impl Settings {
                 [] => {}
             }
         }
-        for (what, mut options) in ignored {
-            // O gateway pode mandar milhares.
-            let left_out = options.len().saturating_sub(MAX_LOGGED);
-            if left_out > 0 {
-                options.truncate(MAX_LOGGED);
-                options.push(format!("and {} more", left_out));
-            }
-            log(format!("ignoring from the gateway {}: {}", what, options.join("; ")));
+        for (what, options) in ignored {
+            log(format!("ignoring from the gateway {}: {}", what, listed(options)));
         }
         for route in &file.routes {
             add(&mut tunnel.routes, file_route(route)?);
@@ -124,15 +128,28 @@ impl Settings {
             tunnel.full_tunnel = true;
             tunnel.routes.clear();
         }
+        let has_flag = |name: &str, flag: &str| pushed(name).is_some_and(|flags| flags.contains(&flag));
         Ok(Self {
             tunnel,
             ping: number("ping").or(file.ping).filter(|s| *s > 0),
             ping_restart: number("ping-restart").or(file.ping_restart).or(Some(DEFAULT_PING_RESTART)).filter(|s| *s > 0),
             peer_id: number("peer-id"),
             cipher: pushed("cipher").and_then(|c| c.first()).map(|c| c.to_ascii_uppercase()),
-            exporter: ["key-derivation", "protocol-flags"].iter().any(|name| pushed(name).is_some_and(|v| v.contains(&"tls-ekm"))),
+            exporter: has_flag("key-derivation", "tls-ekm") || has_flag("protocol-flags", "tls-ekm"),
+            exit_by_control: has_flag("protocol-flags", "cc-exit"),
+            exit_notices: number("explicit-exit-notify").or(file.explicit_exit_notify).unwrap_or(1).min(MAX_EXIT_NOTICES),
         })
     }
+}
+
+/// Os itens numa linha, até o teto, e quantos ficaram de fora.
+pub fn listed(mut items: Vec<String>) -> String {
+    let left_out = items.len().saturating_sub(MAX_LISTED);
+    if left_out > 0 {
+        items.truncate(MAX_LISTED);
+        items.push(format!("and {} more", left_out));
+    }
+    items.join("; ")
 }
 
 /// Uma rota do arquivo, em CIDR. Ao contrário das Redes pela VPN, a /0 vale.

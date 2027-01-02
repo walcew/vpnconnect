@@ -1,5 +1,6 @@
 //! O Profile como chega no `connect`, comum a todos os Engines.
 
+use std::fmt;
 use std::net::Ipv4Addr;
 
 use serde::de::IgnoredAny;
@@ -32,7 +33,9 @@ pub enum EngineKind {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct OpenVpn {
+    /// Tentados nesta ordem ou, com `remote_random`, numa sorteada.
     pub remotes: Vec<Remote>,
+    pub remote_random: bool,
     pub ca: Vec<String>,
     /// O certificado do cliente e os intermediários dele; vazio no login só por senha.
     pub cert: Vec<String>,
@@ -53,6 +56,8 @@ pub struct OpenVpn {
     /// Em segundos; valem se o gateway não mandar os dele.
     pub ping: Option<u32>,
     pub ping_restart: Option<u32>,
+    /// Quantos avisos de saída mandar por UDP; 0 não avisa.
+    pub explicit_exit_notify: Option<u32>,
     pub tun_mtu: Option<u32>,
     /// Em CIDR IPv4, pela VPN; a `0.0.0.0/0` vale.
     pub routes: Vec<String>,
@@ -77,6 +82,17 @@ pub struct Remote {
 pub enum Proto {
     Udp,
     Tcp,
+}
+
+/// Como o app e a CLI escrevem um gateway: `vpn.example.com:1194/udp`.
+impl fmt::Display for Remote {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let proto = match self.proto {
+            Proto::Udp => "udp",
+            Proto::Tcp => "tcp",
+        };
+        write!(f, "{}:{}/{}", self.host, self.port, proto)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
