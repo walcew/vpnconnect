@@ -41,6 +41,38 @@ while size := sys.stdin.buffer.read(2):
     server.send(sys.stdin.buffer.read(int.from_bytes(size, "big")))
 "#;
 
+/// O código que o servidor espera nos cenários que o pedem.
+const CODE: &str = "482913";
+/// Decide os logins pela interface de gerência do servidor, que existe nas duas versões. À senha, responde com o `FIRST`; o
+/// código certo, com o usuário do pedido, entra, e qualquer outra coisa é recusada.
+const MANAGER: &str = r#"
+import socket, time
+while True:
+    try:
+        server = socket.create_connection(("127.0.0.1", 7505))
+        break
+    except OSError:
+        time.sleep(0.05)
+for line in server.makefile(encoding="utf-8"):
+    kind, _, rest = line.strip().partition(",")
+    if kind == ">CLIENT:CONNECT":
+        login, env = rest.replace(",", " "), {}
+    elif rest == "END" and login:
+        answer = {
+            ("ana.souza", "T0ken do t\u00fanel!"): "FIRST",
+            ("ana.code", "CRV1::St4te::482913"): "client-auth-nt LOGIN",
+        }.get((env["username"], env["password"]), 'client-deny LOGIN "wrong"')
+        server.sendall((answer.replace("LOGIN", login) + "\n").encode())
+        login = None
+    elif kind == ">CLIENT:ENV":
+        name, _, value = rest.partition("=")
+        env[name] = value
+"#;
+/// As linhas do servidor que deixam o login com o `MANAGER`.
+const MANAGED: &str = "management 127.0.0.1 7505\nmanagement-client-auth";
+/// O pedido do código, como o `FIRST` do `MANAGER`; `YW5hLmNvZGU=` é `ana.code`.
+const ASK_CODE: &str = "client-deny LOGIN \"code\" \"CRV1:R,E:St4te:YW5hLmNvZGU=:Enter the code\"";
+
 /// Uma versão do servidor.
 struct Version {
     number: &'static str,
@@ -98,6 +130,10 @@ struct Scenario {
     name: &'static str,
     versions: &'static [&'static Version],
     login: Login,
+    /// A senha que o servidor espera na mensagem de chaves.
+    password: &'static str,
+    /// O `FIRST` do `MANAGER`, quando é ele quem decide o login.
+    first: &'static str,
     /// Linhas da configuração do servidor, depois do que todas têm.
     server: &'static str,
     /// Muda o corpo do `connect`.
@@ -117,13 +153,28 @@ impl Scenario {
     }
 }
 
-const PLAIN: Scenario = Scenario { name: "certificate", versions: &[&STABLE, &OLD], login: Login::Certificate, server: "", client: |_| {}, cipher: None, logs: &[], never_logs: None };
+const PLAIN: Scenario = Scenario { name: "certificate", versions: &[&STABLE, &OLD], login: Login::Certificate, password: PASSWORD, first: "", server: "", client: |_| {}, cipher: None, logs: &[], never_logs: None };
+
+/// O login por senha que o `MANAGER` decide, e que pede o código.
+const CODE_LOGIN: Scenario = Scenario { name: "code during the login", server: MANAGED, first: ASK_CODE, client: |cmd| cmd["profile"]["auth"] = json!("password"), ..PLAIN };
 
 /// Os cenários em que só importa conectar, trocar pacotes e desconectar. Os que conferem mais têm um teste próprio.
 const SCENARIOS: &[Scenario] = &[
     PLAIN,
     Scenario { name: "password", login: Login::Password, ..PLAIN },
     Scenario { name: "certificate and password", login: Login::Both, ..PLAIN },
+    // `base64` da senha e do código.
+    Scenario {
+        name: "static-challenge",
+        login: Login::Password,
+        password: "SCRV1:VDBrZW4gZG8gdMO6bmVsIQ==:NDgyOTEz",
+        client: |cmd| {
+            set(cmd, "static_challenge", json!({"text": "Code", "echo": true}));
+            cmd["otp"] = json!(CODE);
+        },
+        ..PLAIN
+    },
+    CODE_LOGIN,
     Scenario { name: "TLS 1.2", server: "tls-version-max 1.2", ..PLAIN },
     Scenario { name: "AES-128-GCM", cipher: Some("AES-128-GCM"), server: "ncp-ciphers AES-128-GCM", ..PLAIN },
     Scenario {
@@ -407,11 +458,12 @@ impl Server {
         };
         // Com `force-cookie`, a chave do `tls-crypt-v2` não pode vir embutida na configuração.
         let script = format!(
-            "cat > /run/login <<'EOF'\n{}\n{}\nEOF\ncat > /run/tls-crypt-v2.key <<'EOF'\n{}EOF\ncat > /run/server.conf <<'EOF'\n{}proto {}\n{}{}\n<ca>\n{}</ca>\n<cert>\n{}</cert>\n<key>\n{}</key>\nEOF\n\
-             (openvpn --config /run/server.conf 2>&1 </dev/null; echo {}) &\n",
+            "cat > /run/login <<'EOF'\n{}\n{}\nEOF\ncat > /run/tls-crypt-v2.key <<'EOF'\n{}EOF\ncat > /run/manager.py <<'EOF'\n{}\nEOF\ncat > /run/server.conf <<'EOF'\n{}proto {}\n{}{}\n<ca>\n{}</ca>\n<cert>\n{}</cert>\n<key>\n{}</key>\nEOF\n\
+             {}(openvpn --config /run/server.conf 2>&1 </dev/null; echo {}) &\n",
             USERNAME,
-            PASSWORD,
+            scenario.password,
             pem("OpenVPN tls-crypt-v2 server key", &server_key()),
+            MANAGER.replace("\"FIRST\"", &format!("{:?}", scenario.first)),
             BASE,
             if udp { "udp" } else { "tcp-server" },
             login,
@@ -419,6 +471,7 @@ impl Server {
             pem("CERTIFICATE", authority.cert.der()),
             pem("CERTIFICATE", &cert),
             pem("PRIVATE KEY", key.secret_der()),
+            if scenario.first.is_empty() { "" } else { "python3 /run/manager.py &\n" },
             EXITED,
         );
         container.stdin.as_mut().unwrap().write_all(script.as_bytes()).unwrap();
@@ -512,7 +565,10 @@ impl Tunnel {
         let server = Server::start(scenario, version, udp).await;
         let (path, _session, os) = start_with_os(FakeOs::default()).await;
         let mut client = client(&path).await;
-        let (state, frames) = connect(&mut client, server.cmd.clone()).await;
+        let (mut state, mut frames) = connect(&mut client, server.cmd.clone()).await;
+        if asked(&state) == ("waiting-otp", "Enter the code") {
+            (state, frames) = answer(&mut client, CODE).await;
+        }
         assert_eq!(state["state"], "connected", "{:?}", lines(&frames));
         Self { server, client, iface: os.take_packets(), os, ip: state["ip"].as_str().unwrap().parse().unwrap() }
     }
@@ -630,6 +686,35 @@ async fn wrong_password_ends_with_login_failed() {
             assert_eq!(state["reason"], "The gateway refused the login");
             assert!(os.calls().is_empty(), "{:?}", os.calls());
         }
+    }
+}
+
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn wrong_code_ends_with_login_failed() {
+    for (version, udp) in CODE_LOGIN.runs() {
+        let server = Server::start(&CODE_LOGIN, version, udp).await;
+        let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+        let mut client = client(&path).await;
+        assert_eq!(asked(&connect(&mut client, server.cmd.clone()).await.0), ("waiting-otp", "Enter the code"));
+        let (state, _) = answer(&mut client, "000000").await;
+        assert_eq!((&state["cause"], &state["reason"]), (&json!("login-failed"), &json!("The gateway refused the login")));
+    }
+}
+
+/// O servidor manda o cliente ao navegador, mesmo sem ele se dizer capaz. O 2.4 não sabe fazer isso.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn browser_login_ends_at_once_with_a_clear_reason() {
+    let first = "client-pending-auth LOGIN \"WEB_AUTH::https://idp.example/\" 60";
+    let scenario = Scenario { name: "browser login", versions: ONLY_STABLE, first, ..CODE_LOGIN };
+    for (version, udp) in scenario.runs() {
+        let server = Server::start(&scenario, version, udp).await;
+        // O prazo daqui é de 1 s, e o do servidor, de 60.
+        let (state, _, _) = connect_soon(server.cmd.clone()).await;
+        let reason = "The gateway requires another login step, such as signing in through the browser, which is not supported";
+        assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
+        server.logged(&["SENT CONTROL", "AUTH_PENDING"]).await;
     }
 }
 

@@ -13,6 +13,8 @@ use tokio::task::JoinHandle;
 
 use crate::net::{Packets, TunnelConfig};
 
+/// Espera pelo OTP que o gateway pede no meio do login: o código por e-mail pode demorar a chegar.
+pub const OTP_TIMEOUT: Duration = Duration::from_secs(300);
 /// Teto de um texto do gateway que chega ao usuário.
 const MAX_GATEWAY_TEXT: usize = 200;
 
@@ -39,9 +41,21 @@ pub enum Waiting {
     Browser(String),
     /// O gateway mandou a notificação; o usuário aprova no celular.
     Push,
-    /// O gateway pediu um OTP no meio do login (o código por e-mail do Check Point por senha):
-    /// `prompt` é o texto do gateway e o OTP que o usuário mandar chega por `answer`.
-    Otp { prompt: String, answer: tokio::sync::oneshot::Sender<String> },
+    /// O gateway pediu um OTP no meio do login (o código por e-mail do Check Point por senha, o CRV1 do OpenVPN):
+    /// `prompt` é o texto do gateway e o OTP que o usuário mandar chega por `answer`. Com `hidden`, o gateway pede que
+    /// o código não apareça enquanto se digita.
+    Otp { prompt: String, hidden: bool, answer: tokio::sync::oneshot::Sender<String> },
+}
+
+/// Pede ao usuário o OTP do gateway e espera, até `timeout`, que um cliente o mande.
+pub async fn ask_otp(prompt: &str, hidden: bool, timeout: Duration, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<String, LoginError> {
+    let prompt = Some(clean(prompt)).filter(|p| !p.is_empty()).unwrap_or_else(|| "Enter the one-time code the gateway sent you".into());
+    let (answer, otp) = tokio::sync::oneshot::channel();
+    waiting(Waiting::Otp { prompt, hidden, answer });
+    tokio::time::timeout(timeout, otp)
+        .await
+        .map_err(|_| LoginError::Failed(format!("No OTP was entered within {} s", timeout.as_secs_f32())))?
+        .map_err(|_| LoginError::Failed("The OTP wait ended without an answer".into()))
 }
 
 /// Uma forma de login que o gateway oferece: o `id` que o Profile guarda e o nome que a pessoa reconhece.
@@ -60,9 +74,12 @@ pub enum LoginError {
     /// Qualquer outra falha. No Fortinet: rede, TLS e o resto do SAML (porta local ocupada, prazo
     /// do navegador).
     Failed(String),
-    /// O gateway exige um OTP que as credenciais não trazem e não oferece push (Fortinet): só o
-    /// usuário resolve, e a Reconexão automática desiste em vez de tentar de novo.
+    /// O gateway exige um OTP que as credenciais não trazem e não oferece push (Fortinet), ou o pede de um jeito que o
+    /// Engine não entende (OpenVPN): só o usuário resolve, e a Reconexão automática desiste em vez de tentar de novo.
     NeedsOtp(String),
+    /// O gateway exige um passo que o Engine não faz, como o login pelo navegador do OpenVPN. A Reconexão automática
+    /// também desiste.
+    Unsupported(String),
     /// O gateway oferece várias opções de login e o Profile não diz qual (Check Point): só o usuário
     /// escolhe. Nenhuma credencial saiu.
     NeedsOption(String, Vec<LoginOption>),
@@ -88,7 +105,7 @@ pub struct Tuning {
     /// Porta do listener do login pelo IdP do Check Point (7779 na produção).
     pub login_port: Option<u16>,
     /// Espera pelo usuário no login do Check Point: navegador (120 s na produção) ou OTP (300 s). No
-    /// OpenVPN, o prazo de cada etapa do login.
+    /// OpenVPN, o prazo de cada etapa do login e o da espera pelo OTP.
     pub login_timeout: Option<Duration>,
 }
 

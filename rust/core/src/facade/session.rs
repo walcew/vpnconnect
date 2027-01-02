@@ -111,7 +111,7 @@ struct CodeAsk {
 /// O que um login pede à pessoa agora, com o id que a resposta devolve.
 pub(super) enum Asking<'a> {
     Otp(u64, &'a VpnProfile),
-    Code { id: u64, profile_id: &'a str, prompt: &'a str, error: Option<&'a str> },
+    Code { id: u64, profile_id: &'a str, prompt: &'a str, hidden: bool, error: Option<&'a str> },
     Certificate { id: u64, profile_id: &'a str, digest: &'a str, host: &'a str },
     LoginOption(u64, &'a VpnProfile, &'a [LoginOption]),
 }
@@ -376,8 +376,8 @@ impl Session {
         let disconnecting = self.pending.as_ref().is_some_and(|p| p.kind == RequestKind::Disconnect);
         match (&self.code, &self.helper) {
             // De qualquer cliente: a CLI não pergunta o código no terminal (ADR 0005).
-            (Some(code), ConnectionState::WaitingOtp { profile_id, prompt }) if !code.sent && !disconnecting => {
-                Some(Asking::Code { id: code.id, profile_id, prompt, error: code.error.as_deref() })
+            (Some(code), ConnectionState::WaitingOtp { profile_id, prompt, hidden }) if !code.sent && !disconnecting => {
+                Some(Asking::Code { id: code.id, profile_id, prompt, hidden: *hidden, error: code.error.as_deref() })
             }
             _ => {
                 let end = self.end.as_ref()?;

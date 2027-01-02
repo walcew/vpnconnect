@@ -222,8 +222,8 @@ impl VpnProfile {
         }
     }
 
-    /// Profile com senha que exige OTP a cada conexão; no Check Point o gateway pede o OTP no meio do
-    /// login (`waiting-otp`).
+    /// Profile com senha que exige OTP a cada conexão, no OpenVPN pelo `static-challenge` do arquivo; no Check Point
+    /// o gateway pede o OTP no meio do login (`waiting-otp`).
     pub fn needs_otp(&self) -> bool {
         self.engine != Engine::Checkpoint && self.auth_type == AuthType::Password && self.otp_required
     }
@@ -253,8 +253,14 @@ pub enum ConnectionState {
     WaitingSaml { profile_id: String, url: String },
     /// Push do FortiToken enviado, aguardando aprovação no celular.
     WaitingPush { profile_id: String },
-    /// O gateway pediu um OTP no meio do login (Check Point por senha); `prompt` é o texto dele.
-    WaitingOtp { profile_id: String, prompt: String },
+    /// O gateway pediu um OTP no meio do login (Check Point por senha, OpenVPN); `prompt` é o texto dele, e com
+    /// `hidden` o código não aparece enquanto se digita.
+    WaitingOtp {
+        profile_id: String,
+        prompt: String,
+        #[serde(default)]
+        hidden: bool,
+    },
     Connected {
         profile_id: String,
         ip: String,

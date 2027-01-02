@@ -75,6 +75,17 @@ pub enum Mute {
     Push,
 }
 
+/// O que o gateway responde ao `PUSH_REQUEST` de um login, no lugar de conferir a senha.
+#[derive(Clone, Copy)]
+pub enum Answer {
+    /// Esta mensagem, e mais nada.
+    Say(&'static str),
+    Silence,
+    Accept,
+    /// Aceita, mas só no segundo pedido: no primeiro, ainda não decidiu o login.
+    AcceptLate,
+}
+
 /// A chave do canal de controle que o gateway exige.
 #[derive(Clone)]
 pub struct GatewayKey {
@@ -139,6 +150,8 @@ pub struct OpenVpnOptions {
     pub tls: Vec<&'static SupportedProtocolVersion>,
     /// Fecha a conexão ao receber as credenciais.
     pub hang_up: bool,
+    /// A resposta a cada login, na ordem; os que passam destes são aceitos.
+    pub answers: Vec<Answer>,
     pub control_key: Option<GatewayKey>,
     /// Manda cada pacote de controle três vezes: adulterado, certo e repetido.
     pub noisy: bool,
@@ -168,6 +181,7 @@ impl Default for OpenVpnOptions {
             raw_tls: None,
             tls: rustls::ALL_VERSIONS.to_vec(),
             hang_up: false,
+            answers: Vec::new(),
             control_key: None,
             noisy: false,
             udp: false,
@@ -1013,7 +1027,11 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
     };
     assert!(rest.is_empty(), "bytes after the key message");
     let accepted = !options.password || (login.username == USERNAME && login.password == PASSWORD);
-    shared.logins.lock().unwrap().push(login);
+    let answer = {
+        let mut logins = shared.logins.lock().unwrap();
+        logins.push(login);
+        options.answers.get(logins.len() - 1).copied()
+    };
     if options.hang_up {
         peer.wire.hang_up().await;
         return peer.stay_mute().await;
@@ -1030,6 +1048,15 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
     while !refused_at_once && peer.message().await? != b"PUSH_REQUEST\0" {}
     if options.mute == Some(Mute::Push) {
         return peer.stay_mute().await;
+    }
+    match answer {
+        Some(Answer::Say(message)) => {
+            peer.say(&[message.as_bytes(), b"\0"].concat()).await;
+            return peer.stay_mute().await;
+        }
+        Some(Answer::Silence) => return peer.stay_mute().await,
+        Some(Answer::AcceptLate) => while peer.message().await? != b"PUSH_REQUEST\0" {},
+        Some(Answer::Accept) | None => {}
     }
     if !accepted {
         peer.say(b"AUTH_FAILED\0").await;

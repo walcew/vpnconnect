@@ -2660,7 +2660,7 @@ fn a_profile_with_otp_asks_for_it_before_any_request_to_the_helper() {
         (request.title.as_str(), request.message.as_str(), request.cancel.as_str(), request.confirm.as_str(), &request.error),
         ("One-time password", "Enter the code from your authenticator app to connect to mike.", "Cancel", "Connect", &None)
     );
-    assert_eq!(request.input, LoginInput::Code { label: "Code".into(), placeholder: "123456".into() });
+    assert_eq!(request.input, LoginInput::Code { label: "Code".into(), placeholder: "123456".into(), hidden: false });
     assert!(sent(&helper).is_empty(), "{:?}", sent(&helper));
 
     // Vazio não responde.
@@ -2671,6 +2671,29 @@ fn a_profile_with_otp_asks_for_it_before_any_request_to_the_helper() {
     helper.wait_for("connect");
     let connect = helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap();
     assert_eq!((connect["otp"].as_str(), connect["password"].as_str()), (Some("123456"), Some("s3cret")));
+}
+
+#[test]
+fn a_static_challenge_asks_for_the_code_with_the_text_of_the_file() {
+    use crate::models::{OpenVpn, StaticChallenge};
+    for echo in [true, false] {
+        let dir = home(&[]);
+        let openvpn = OpenVpn { static_challenge: Some(StaticChallenge { text: "Enter the token PIN".into(), echo }), ..Default::default() };
+        write(&dir, &[VpnProfile { engine: Engine::Openvpn, openvpn: Some(openvpn), ..otp_profile(&dir, "mike") }]);
+        let helper = FakeHelper::with_state(&dir.join("helper.sock"), idle());
+        let shell = Shell::open_in(dir);
+        shell.next();
+        shell.connect("mike");
+        let request = shell.until_request();
+        assert_eq!(
+            (request.title.as_str(), request.message.as_str(), request.confirm.as_str()),
+            ("One-time password", "Enter the token PIN\nSigning in to mike.", "Connect")
+        );
+        assert_eq!(request.input, LoginInput::Code { label: "Code".into(), placeholder: "123456".into(), hidden: !echo });
+        shell.facade.submit_code(request.id, "482913".into());
+        helper.wait_for("connect");
+        assert_eq!(helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap()["otp"], "482913");
+    }
 }
 
 #[test]
@@ -2836,6 +2859,15 @@ fn accepts_the_code() -> Vec<Value> {
 fn codes(helper: &FakeHelper) -> Vec<String> {
     let requests = helper.requests();
     requests.iter().filter(|r| r["cmd"] == "otp").map(|r| r["otp"].as_str().unwrap().into()).collect()
+}
+
+#[test]
+fn the_code_is_hidden_while_typed_only_if_the_gateway_asks_for_it() {
+    let (shell, helper) = asked_for_a_code(accepts_the_code());
+    let hidden = |s: &Snapshot| s.request.as_ref().map(|r| matches!(r.input, LoginInput::Code { hidden: true, .. }));
+    assert_eq!(hidden(&shell.until("a request", |s| s.request.is_some())), Some(false));
+    helper.emit(json!({"state": "waiting-otp", "profile_id": "alpha", "prompt": PROMPT, "hidden": true}));
+    shell.until("a hidden code", |s| hidden(s) == Some(true));
 }
 
 #[test]

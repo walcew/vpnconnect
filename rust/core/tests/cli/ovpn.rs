@@ -543,19 +543,67 @@ fn an_openvpn_profile_with_a_certificate_only_connects_without_user_or_password(
     assert_eq!(request["private_key"], BASE64.encode(&key(2375)));
 }
 
-/// O Helper recusaria o código: pedi-lo gastaria um à toa.
 #[test]
-fn a_profile_that_needs_a_code_with_the_password_is_refused_before_the_code_is_asked() {
+fn a_static_challenge_profile_connects_only_with_the_code() {
     let home = Home::new();
-    let out = home.import(&office().replace("auth-user-pass\n", "auth-user-pass\nstatic-challenge \"Enter the code\" 1\n"), &["--name", "Office", "--username", "john.doe"]);
+    let file = with_password() + "static-challenge \"Enter the code\" 1\n";
+    let out = home.import(&file, &["--name", "Office"]);
     assert_eq!((out.status.code(), &json_out(&out)["otp_required"]), (Some(0), &json!(true)), "{}", text(&out.stderr));
-    let helper = FakeHelper::idle(&home.socket(), vec![]);
-    for flags in [&[][..], &["--otp", "123456"]] {
-        let out = home.run(&[&["connect", "Office", "--json"], flags].concat());
-        assert_refused(&out, 1, "CONNECT_FAILED");
-        assert_eq!(refusal_of(&out), "This gateway asks for a code along with the password, which is not supported yet");
+    let helper = FakeHelper::idle(&home.socket(), vec![connected_event()]);
+    for code in [&[][..], &["--otp", " "]] {
+        let out = home.run(&[&["connect", "Office", "--json"], code].concat());
+        assert_refused(&out, 1, "OTP_REQUIRED");
+        assert_eq!(refusal_of(&out), "OTP is required for this profile (its .ovpn file asks: Enter the code): pass the code with --otp");
     }
     assert_eq!(helper.commands(), [""; 0]);
+
+    let out = home.run(&["connect", "Office", "--otp", " 482913 ", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(![&out.stdout, &out.stderr].iter().any(|o| text(o).contains("482913")));
+    let request = helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap();
+    assert_eq!((&request["otp"], &request["profile"]["openvpn"]["static_challenge"]["text"]), (&json!("482913"), &json!("Enter the code")));
+}
+
+/// Sem `static-challenge`, quem pede o código é o gateway, no meio do login.
+#[test]
+fn otp_on_an_openvpn_profile_without_a_static_challenge_points_to_the_otp_command() {
+    let certificate = office().replace("auth-user-pass\n", "");
+    for file in [with_password(), certificate.clone(), format!("{certificate}static-challenge Code 1\n")] {
+        let home = Home::new();
+        home.import(&file, &["--name", "Office"]);
+        let helper = FakeHelper::idle(&home.socket(), vec![]);
+        let out = home.run(&["connect", "Office", "--otp", "482913", "--json"]);
+        assert_refused(&out, 255, "INVALID_ARGUMENT");
+        let reason = "it sends no code along with the password: if the gateway asks for one during the login, send it with `vpnconnect otp <code>`";
+        assert_eq!(refusal_of(&out), format!("--otp does not apply to this OpenVPN Profile: {reason}"));
+        assert_eq!(helper.commands(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_code_the_openvpn_gateway_asks_for_is_answered_by_the_otp_command_while_connect_waits() {
+    use std::{io::BufRead, process::Stdio};
+    let home = Home::new();
+    home.import(&with_password(), &["--name", "Office"]);
+    let _helper = FakeHelper::start(&home.socket(), json!({"state": "disconnected"}), |req| match req["cmd"].as_str() {
+        Some("status") => vec![current_state()],
+        Some("version") => vec![response(json!({"version": env!("CARGO_PKG_VERSION")}))],
+        Some("connect") => {
+            let asks = json!({"state": "waiting-otp", "profile_id": req["profile"]["id"], "prompt": "Enter the code", "hidden": true});
+            vec![response(json!({})), change_to(asks)]
+        }
+        Some("otp") if req["otp"] == "482913" => vec![change_to(connected()), response(json!({}))],
+        _ => vec![refusal("unexpected")],
+    });
+    let mut connecting = home.command(&["connect", "Office", "--json"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stderr = std::io::BufReader::new(connecting.stderr.take().unwrap()).lines().map(Result::unwrap);
+    assert!(stderr.any(|l| l.contains("Enter the code")) && stderr.any(|l| l.contains("vpnconnect otp <code>")));
+
+    let status = json_out(&home.run(&["status", "--json"]));
+    assert_eq!((&status["state"], &status["prompt"], &status["hidden"]), (&json!("waiting-otp"), &json!("Enter the code"), &json!(true)));
+    assert_eq!(json_out(&home.run(&["otp", "482913", "--json"]))["state"], "connected");
+    let out = connecting.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), &json_out(&out)["state"]), (Some(0), &json!("connected")));
 }
 
 #[test]

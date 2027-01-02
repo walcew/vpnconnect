@@ -21,7 +21,10 @@ pub fn run(out: &Out, target: &str, otp: Option<&str>, timeout: u64, no_browser:
     if otp.is_some() && profile.engine == Engine::Checkpoint {
         return Err(CliError::failure("INVALID_ARGUMENT", format!("--otp does not apply to a Check Point Profile: {CHECKPOINT_OTP}")));
     }
-    preconnect::check_supported(&profile).map_err(|m| CliError::refused("CONNECT_FAILED", m))?;
+    if otp.is_some() && profile.engine == Engine::Openvpn && !profile.needs_otp() {
+        let why = "it sends no code along with the password: if the gateway asks for one during the login, send it with `vpnconnect otp <code>`";
+        return Err(CliError::failure("INVALID_ARGUMENT", format!("--otp does not apply to this OpenVPN Profile: {why}")));
+    }
     preconnect::check_otp_provided(&profile, otp)
         .map_err(|m| CliError::refused("OTP_REQUIRED", format!("{m}: pass the code with --otp")))?;
     if let Some(notice) = preconnect::extra_args_notice(&profile) {

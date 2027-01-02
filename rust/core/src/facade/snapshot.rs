@@ -69,8 +69,8 @@ pub struct LoginRequest {
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum LoginInput {
-    /// Um código a digitar, devolvido em `Facade::submit_code`.
-    Code { label: String, placeholder: String },
+    /// Um código a digitar, devolvido em `Facade::submit_code`. Com `hidden`, ele não aparece enquanto se digita.
+    Code { label: String, placeholder: String, hidden: bool },
     /// A impressão digital inteira, para conferir antes de `Facade::trust_certificate`.
     Certificate { label: String, fingerprint: String },
     /// Uma das opções, com a primeira já marcada, devolvida em `Facade::choose_login_option`. Nunca vazia.
@@ -422,17 +422,21 @@ pub(super) fn button(label: &str, command: Command) -> PanelButton {
 
 fn login_request(asking: Asking, profiles: &[VpnProfile]) -> LoginRequest {
     let id = asking.id();
-    let code = || LoginInput::Code { label: "Code".into(), placeholder: "123456".into() };
+    let code = |hidden| LoginInput::Code { label: "Code".into(), placeholder: "123456".into(), hidden };
+    // O texto do pedido primeiro: um nome comprido não o empurra para fora da vista.
+    let signing_in = |text: &str, name: &str| format!("{text}\nSigning in to {name}.");
     let (title, message, error, input, confirm) = match asking {
         Asking::Otp(_, to) => {
-            let message = format!("Enter the code from your authenticator app to connect to {}.", to.name);
-            ("One-time password", message, None, code(), "Connect")
+            let challenge = to.openvpn.as_ref().and_then(|o| o.static_challenge.as_ref());
+            let message = match challenge {
+                Some(c) => signing_in(&c.text, &to.name),
+                None => format!("Enter the code from your authenticator app to connect to {}.", to.name),
+            };
+            ("One-time password", message, None, code(challenge.is_some_and(|c| !c.echo)), "Connect")
         }
-        Asking::Code { profile_id, prompt, error, .. } => {
+        Asking::Code { profile_id, prompt, hidden, error, .. } => {
             let name = profiles.iter().find(|p| p.id == profile_id).map_or("this Profile", |p| &p.name);
-            // O texto do gateway primeiro: um nome comprido não o empurra para fora da vista.
-            let message = format!("{prompt}\nSigning in to {name}.");
-            ("Enter the code from the gateway", message, error.map(str::to_string), code(), "Continue")
+            ("Enter the code from the gateway", signing_in(prompt, name), error.map(str::to_string), code(hidden), "Continue")
         }
         Asking::Certificate { profile_id, digest, host, .. } => {
             let profile = profiles.iter().find(|p| p.id == profile_id);

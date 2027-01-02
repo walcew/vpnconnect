@@ -105,7 +105,7 @@ A senha e o OTP ficam no Helper como a chave da sessão: não vão em evento, lo
 
 ### Comando `otp`
 
-`{"v":2,"cmd":"otp","otp":"<código>"}` entrega o OTP ao login em `waiting-otp`, venha de que cliente vier (a GUI ou a CLI `vpnconnect otp`). O Helper apara espaços nas pontas e recusa código vazio, acima de 256 caracteres ou fora do ASCII visível e do espaço (`Invalid OTP`), sem mexer na espera; o gateway só preserva ASCII na ofuscação. Sem login esperando OTP, `No login is waiting for an OTP`. Aceito, a sessão volta a `connecting` enquanto o gateway confere o código. `cancel` e `disconnect` encerram a espera como as do SAML e do push.
+`{"v":2,"cmd":"otp","otp":"<código>"}` entrega o OTP ao login em `waiting-otp`, venha de que cliente vier (a GUI ou a CLI `vpnconnect otp`) e peça-o que Engine pedir (o [OpenVPN](openvpn-protocol.md#código-como-segundo-fator) também). O Helper apara espaços nas pontas e recusa código vazio, acima de 256 caracteres ou fora do ASCII visível e do espaço (`Invalid OTP`), sem mexer na espera; o gateway só preserva ASCII na ofuscação. Sem login esperando OTP, `No login is waiting for an OTP`. Aceito, a sessão volta a `connecting` enquanto o gateway confere o código. `cancel` e `disconnect` encerram a espera como as do SAML e do push.
 
 ### Respostas de erro
 
