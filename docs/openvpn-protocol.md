@@ -26,6 +26,7 @@ O Engine tenta os `remote` na ordem do arquivo ou, com `remote-random`, numa ord
 
 - Cada endereço tem o seu prazo e uma conexão só dele, com socket, id de sessão e proteção de controle novos. De um nome com vários endereços IPv4, todos são tentados, na ordem do sistema, antes do `remote` seguinte (**inf**).
 - Só passa ao seguinte a falha de rede ou de prazo, inclusive a conexão fechada sem resposta. Senha, certificado ou configuração que não serve termina o login ali, para a senha recusada não ir a mais um gateway e bloquear a conta.
+- Por TCP, a conexão que cai depois de a senha sair também termina o login: pode ser a recusa dela, e o motivo diz isso. Só com certificado, ou se o gateway apenas se cala até o prazo, a vez passa ao seguinte (**inf**).
 - Com um gateway só, o motivo é a falha dele. Com vários, `Could not connect to any gateway.` e o que houve com cada um.
 - O endereço e a rota por fora do túnel são os do gateway que conectou.
 
@@ -34,7 +35,7 @@ O Engine tenta os `remote` na ordem do arquivo ou, com `remote-random`, numa ord
 Só por IPv4: a rota até o gateway por fora do túnel não leva IPv6. De um nome com os dois endereços, o Engine usa o IPv4; sem nenhum, é erro.
 
 - **UDP.** Cada pacote do protocolo é um datagrama, sem nada a mais (**rfc**). O socket é ligado ao gateway e só recebe dele. Se não há ninguém na porta, o sistema devolve o aviso do ICMP como erro: antes da primeira resposta, o gateway conta como inalcançável e a vez passa ao seguinte; depois dela, o erro é ignorado, e quem derruba a Sessão é o silêncio.
-- **TCP.** Cada pacote vai atrás do tamanho dele, em 16 bits, que não conta os próprios 2 bytes (**rfc**). A ligação sai sem o algoritmo de Nagle, porque cada pacote é uma escrita.
+- **TCP.** Cada pacote vai atrás do tamanho dele, em 16 bits, que não conta os próprios 2 bytes (**rfc**). A ligação sai sem o algoritmo de Nagle, porque cada pacote é uma escrita. Quando uma escrita falha, o Engine ainda lê o que o gateway mandou antes de fechar, porque ali pode estar a recusa do login.
 
 ## Canal de controle
 
@@ -104,7 +105,9 @@ Entre a sessão e o resto do pacote entram estes campos (**rfc**):
 
 É um TLS comum, com o Engine no papel de cliente, na versão 1.2 ou 1.3 (só a 1.3 se o arquivo tem `tls-version-min 1.3`). Não leva o nome do gateway (SNI) e não retoma sessão. O certificado do cliente vai quando o arquivo tem um.
 
-Quando o gateway recusa esse certificado, só o 2.7 por TCP diz, com o alerta do TLS, e o login termina ali. O 2.4 por TCP fecha a conexão, e por UDP os dois se calam sem confirmar o pacote que o levou (**srv**). Isso não se distingue de uma falha de rede, e a vez passa ao gateway seguinte; por UDP, o motivo cita o certificado, no prazo de 15 s.
+No TLS 1.3 o cliente termina antes de o gateway conferir esse certificado. Por isso a mensagem de chaves, que leva a senha, só sai depois que o gateway confirma o último pacote do cliente no TLS.
+
+Quando o gateway recusa o certificado, só o 2.7 por TCP diz, com o alerta do TLS, e o login termina ali. O 2.4 por TCP fecha a conexão, e por UDP os dois se calam sem confirmar o pacote que o levou (**srv**). Isso não se distingue de uma falha de rede, e a vez passa ao gateway seguinte; por UDP, o motivo cita o certificado, no prazo de 15 s.
 
 O certificado do gateway passa por estas conferências, e cada recusa tem a sua mensagem:
 

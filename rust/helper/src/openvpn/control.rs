@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::wrap::Wrap;
+use crate::profile::Proto;
 
 const SOFT_RESET_V1: u8 = 3;
 const CONTROL_V1: u8 = 4;
@@ -69,8 +70,8 @@ pub struct Control {
     pub session: SessionId,
     /// A sessão do gateway, que o primeiro pacote dele traz.
     pub peer: Option<SessionId>,
-    /// A ligação perde, repete e troca a ordem dos pacotes.
-    udp: bool,
+    /// Por UDP a ligação perde, repete e troca a ordem dos pacotes.
+    proto: Proto,
     next_id: u32,
     /// O próximo número que o gateway deve mandar.
     expected: u32,
@@ -88,11 +89,11 @@ pub struct Control {
 
 impl Control {
     /// Já com o pedido de sessão nova na fila.
-    pub fn new(session: SessionId, wrap: Wrap, udp: bool) -> Self {
+    pub fn new(session: SessionId, wrap: Wrap, proto: Proto) -> Self {
         let reset = if wrap.sends_wrapped_key() { HARD_RESET_CLIENT_V3 } else { HARD_RESET_CLIENT_V2 };
         let queue = VecDeque::from([(reset, Vec::new())]);
         let (early, acks, unacked) = (BTreeMap::new(), VecDeque::new(), Vec::new());
-        Self { session, peer: None, udp, next_id: 0, expected: 0, early, acks, new_acks: 0, unacked, queue, wrap }
+        Self { session, peer: None, proto, next_id: 0, expected: 0, early, acks, new_acks: 0, unacked, queue, wrap }
     }
 
     /// Põe na fila estes bytes do TLS.
@@ -107,10 +108,10 @@ impl Control {
         let op = opcode(&packet);
         if !matches!(op, SOFT_RESET_V1 | CONTROL_V1 | ACK_V1 | HARD_RESET_SERVER_V2) {
             // Por UDP qualquer um pode mandar um datagrama com o endereço do gateway.
-            return if self.udp { Ok(None) } else { Err(format!("Unexpected packet type {} from the gateway", op)) };
+            return if self.proto == Proto::Udp { Ok(None) } else { Err(format!("Unexpected packet type {} from the gateway", op)) };
         }
         match self.read(op, &packet) {
-            None if self.udp => Ok(None),
+            None if self.proto == Proto::Udp => Ok(None),
             None => Err("Invalid control packet from the gateway".into()),
             Some(read) => read.map(Some),
         }
@@ -160,7 +161,7 @@ impl Control {
 
     /// Quando reenviar o que o gateway não confirmou; None se não há o que reenviar.
     pub fn resend_at(&self) -> Option<Instant> {
-        self.unacked.iter().map(|sent| sent.resend_at).min().filter(|_| self.udp)
+        self.unacked.iter().map(|sent| sent.resend_at).min().filter(|_| self.proto == Proto::Udp)
     }
 
     /// O gateway ainda não confirmou tudo.
@@ -174,7 +175,7 @@ impl Control {
         let now = Instant::now();
         let mut out = Vec::new();
         let mut unacked = std::mem::take(&mut self.unacked);
-        let udp = self.udp;
+        let udp = self.proto == Proto::Udp;
         for sent in unacked.iter_mut().filter(|sent| udp && sent.resend_at <= now) {
             sent.wait = (sent.wait * 2).min(MAX_RESEND);
             sent.resend_at = now + sent.wait;

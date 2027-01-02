@@ -126,6 +126,8 @@ pub struct OpenVpnOptions {
     pub password: bool,
     /// Recusa a senha logo depois da mensagem de chaves, como o openvpn 2.7, e não na resposta ao `PUSH_REQUEST`, como o 2.4.
     pub refuse_at_once: bool,
+    /// Por TCP, fecha a conexão logo depois de recusar a senha, sem ler o que o cliente ainda mandar.
+    pub slam: bool,
     /// Exige o certificado do cliente.
     pub client_cert: bool,
     pub certificate: GatewayCert,
@@ -149,6 +151,7 @@ impl Default for OpenVpnOptions {
             push: vec![PUSH.into()],
             password: false,
             refuse_at_once: false,
+            slam: false,
             client_cert: false,
             certificate: GatewayCert::Server,
             mute: None,
@@ -860,7 +863,7 @@ impl Peer {
     }
 
     /// Lê um pacote de controle e devolve a mensagem que ele completou, vazia se nenhuma; None se o TLS falhou. Aí,
-    /// por UDP, o gateway some como o openvpn: não manda o alerta nem confirma o pacote.
+    /// como no openvpn, o pacote não ganha uma confirmação à parte: por TCP vai só o alerta; por UDP, nada.
     async fn read(&mut self, packet: Vec<u8>) -> Option<Vec<u8>> {
         let bytes = self.accept(packet);
         let mut unread = &bytes[..];
@@ -868,11 +871,14 @@ impl Peer {
         while !unread.is_empty() {
             self.tls.read_tls(&mut unread).unwrap();
             let processed = self.tls.process_new_packets();
-            if !(self.wire.is_udp() && processed.is_err()) {
-                self.acknowledge().await;
-                self.flush().await;
+            if processed.is_err() {
+                if !self.wire.is_udp() {
+                    self.flush().await;
+                }
+                return None;
             }
-            processed.ok()?;
+            self.acknowledge().await;
+            self.flush().await;
             let _ = self.tls.reader().read_to_end(&mut message);
         }
         self.acknowledge().await;
@@ -991,6 +997,9 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
     }
     if !accepted {
         peer.say(b"AUTH_FAILED\0").await;
+        if options.slam {
+            return None;
+        }
         return peer.stay_mute().await;
     }
     for part in &options.push {

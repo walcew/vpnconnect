@@ -6,12 +6,15 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{lookup_host, TcpStream, UdpSocket};
+use tokio::time::Instant;
 
 use crate::profile::{Proto, Remote};
 
 const READ_CHUNK: usize = 65536;
 /// Pausa depois de um erro na leitura por UDP, para um que não passa não ocupar o processador.
 const ERROR_PAUSE: Duration = Duration::from_millis(10);
+/// Depois de uma escrita que falha por TCP, o prazo para ler o que o gateway mandou antes da queda.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 pub struct Link {
     transport: Transport,
@@ -20,7 +23,11 @@ pub struct Link {
 }
 
 enum Transport {
-    Tcp(TcpStream),
+    Tcp {
+        stream: TcpStream,
+        /// Por que uma escrita falhou e até quando ainda se lê. Nada mais sai.
+        broken: Option<(String, Instant)>,
+    },
     Udp {
         socket: UdpSocket,
         /// O gateway, até ele responder. Depois disso, o erro de um envio ou de uma leitura é
@@ -57,7 +64,7 @@ impl Link {
                 let stream = TcpStream::connect(address).await.map_err(|e| unreachable(remote, e))?;
                 // Cada pacote é uma escrita: sem isto, o sistema segura os pequenos à espera do ACK do anterior.
                 let _ = stream.set_nodelay(true);
-                Transport::Tcp(stream)
+                Transport::Tcp { stream, broken: None }
             }
             Proto::Udp => {
                 let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.map_err(|e| unreachable(remote, e))?;
@@ -73,9 +80,11 @@ impl Link {
         self.gateway
     }
 
-    /// Por UDP um pacote pode se perder, repetir ou chegar fora de ordem.
-    pub fn is_udp(&self) -> bool {
-        matches!(self.transport, Transport::Udp { .. })
+    pub fn proto(&self) -> Proto {
+        match self.transport {
+            Transport::Tcp { .. } => Proto::Tcp,
+            Transport::Udp { .. } => Proto::Udp,
+        }
     }
 
     /// O gateway respondeu.
@@ -88,7 +97,7 @@ impl Link {
     /// O próximo pacote inteiro. Pode ser cancelado sem perder dados.
     pub async fn recv(&mut self) -> Result<Vec<u8>, String> {
         match &mut self.transport {
-            Transport::Tcp(stream) => loop {
+            Transport::Tcp { stream, broken } => loop {
                 if let Some((len, rest)) = self.buf.split_first_chunk() {
                     let len = usize::from(u16::from_be_bytes(*len));
                     if rest.len() >= len {
@@ -96,7 +105,15 @@ impl Link {
                     }
                 }
                 self.buf.reserve(READ_CHUNK);
-                match stream.read_buf(&mut self.buf).await {
+                let read = stream.read_buf(&mut self.buf);
+                let read = match broken {
+                    Some((reason, until)) => match tokio::time::timeout_at(*until, read).await {
+                        Ok(Ok(len)) if len > 0 => Ok(len),
+                        _ => return Err(reason.clone()),
+                    },
+                    None => read.await,
+                };
+                match read {
                     Ok(0) => return Err("Connection closed by the gateway".into()),
                     Ok(_) => {}
                     Err(e) => return Err(format!("Read failed: {}", e)),
@@ -113,16 +130,46 @@ impl Link {
         }
     }
 
+    /// Por TCP, a escrita que falha só aparece no `recv`, depois do que o gateway já mandou: pode ser a recusa do login.
     pub async fn send(&mut self, packet: &[u8]) -> Result<(), String> {
         match &mut self.transport {
-            Transport::Tcp(stream) => {
+            Transport::Tcp { stream, broken } => {
                 let len = u16::try_from(packet.len()).map_err(|_| "Packet too large")?;
-                stream.write_all(&[&len.to_be_bytes()[..], packet].concat()).await.map_err(|e| format!("Write failed: {}", e))
+                if broken.is_none() {
+                    let written = stream.write_all(&[&len.to_be_bytes()[..], packet].concat()).await;
+                    *broken = written.err().map(|e| (format!("Write failed: {}", e), Instant::now() + LAST_WORDS));
+                }
+                Ok(())
             }
             Transport::Udp { socket, unheard } => match (socket.send(packet).await, unheard) {
                 (Err(e), Some(remote)) => Err(unreachable(remote, e)),
                 _ => Ok(()),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    /// O que chegou antes da queda pode ser a recusa da senha. Fechar só o lado que escreve faz a escrita falhar em
+    /// qualquer sistema, sem uma corrida com o gateway.
+    #[tokio::test]
+    async fn what_came_before_a_failed_write_by_tcp_is_still_read() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let remote = Remote { host: "127.0.0.1".into(), port: address.port(), proto: Proto::Tcp };
+        let mut link = Link::connect(&remote, address).await.unwrap();
+        let (mut gateway, _) = listener.accept().await.unwrap();
+        let Transport::Tcp { stream, .. } = &mut link.transport else { unreachable!() };
+        stream.shutdown().await.unwrap();
+        link.send(b"late").await.unwrap();
+        gateway.write_all(b"\0\x07refused").await.unwrap();
+        assert_eq!(link.recv().await.unwrap(), b"refused");
+        // A conexão continua aberta do outro lado, e mesmo assim a espera acaba.
+        assert!(link.recv().await.unwrap_err().starts_with("Write failed: "));
     }
 }

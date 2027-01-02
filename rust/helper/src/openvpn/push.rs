@@ -1,13 +1,12 @@
 //! A configuração da Sessão: o que o gateway manda no `PUSH_REPLY`, somado ao que o arquivo define.
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use super::data;
-use super::link::Link;
 use crate::engine::clean;
 use crate::net::{Route, TunnelConfig};
-use crate::profile::OpenVpn;
+use crate::profile::{OpenVpn, Proto};
 use crate::validation::is_valid_hostname;
 use crate::LogFn;
 
@@ -44,9 +43,9 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// `options`: as opções que o gateway de `link` mandou, de todas as partes. As do arquivo somam; com o
+    /// `options`: as opções que o gateway mandou, de todas as partes. As do arquivo somam; com o
     /// `route-nopull`, as rotas e o DNS são só os dele.
-    pub fn new(link: &Link, options: &[String], file: &OpenVpn, log: &LogFn) -> Result<Self, String> {
+    pub fn new(gateway: IpAddr, proto: Proto, options: &[String], file: &OpenVpn, log: &LogFn) -> Result<Self, String> {
         let options: Vec<Vec<&str>> = options.iter().map(|o| o.split_whitespace().collect()).collect();
         let pushed = |name: &str| options.iter().rev().find(|o| o.first() == Some(&name)).map(|o| &o[1..]);
         let address = |name: &str, at: usize| pushed(name)?.get(at)?.parse::<Ipv4Addr>().ok();
@@ -61,9 +60,12 @@ impl Settings {
         } else {
             (second, Route { addr: second, mask: Ipv4Addr::BROADCAST })
         };
-        let max_mtu = if link.is_udp() { MAX_MTU_UDP } else { MAX_MTU_TCP };
+        let max_mtu = match proto {
+            Proto::Udp => MAX_MTU_UDP,
+            Proto::Tcp => MAX_MTU_TCP,
+        };
         let mut tunnel = TunnelConfig {
-            gateway: link.gateway(),
+            gateway,
             ip,
             peer,
             // A rede do túnel, ou o par: no Windows a interface não dá rota a nenhum dos dois.
@@ -143,7 +145,7 @@ impl Settings {
 }
 
 /// Os itens numa linha, até o teto, e quantos ficaram de fora.
-pub fn listed(mut items: Vec<String>) -> String {
+fn listed(mut items: Vec<String>) -> String {
     let left_out = items.len().saturating_sub(MAX_LISTED);
     if left_out > 0 {
         items.truncate(MAX_LISTED);

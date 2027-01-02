@@ -73,8 +73,9 @@ pub enum Cmd {
         that needs another cipher, compression or a code along with the password is not supported yet, and the error says \
         which. The gateways of the file are tried in order, or shuffled if it has remote-random, until one answers: each address \
         takes up to 15 s, or 60 s more if it goes silent after the credentials, so raise --timeout for a file with many. When \
-        a gateway says that it refuses the password or the certificate, the login ends without trying the next one. If the error says that the key in the file may be wrong, the gateway may also be down: try again later, \
-        then check with the administrator whether the gateway is up and the file is current. A Profile \
+        a gateway says that it refuses the password or the certificate, or drops the connection after the password, the login \
+        ends without trying the next one. If the error says that the key in the file may be wrong, the gateway may also be \
+        down: try again later, then check with the administrator whether the gateway is up and the file is current. A Profile \
         with only a certificate does not come back by itself after a drop yet: with auto-reconnect on, its session ends with \
         cause \"expired\", and you connect again.\n\n\
         If the session comes up in full tunnel (all of this machine's traffic through the VPN), a warning \

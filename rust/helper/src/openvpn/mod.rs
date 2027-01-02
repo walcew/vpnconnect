@@ -27,14 +27,14 @@ use tokio::time::Instant;
 
 use crate::engine::{self, clean, Credentials, LoginError, Tuning, Tunnel, TunnelError, Waiting};
 use crate::net::{Packets, TunnelConfig};
-use crate::profile::{self, Auth, Profile, Remote};
+use crate::profile::{self, Auth, Profile, Proto, Remote};
 use crate::validation::is_valid_hostname;
 use crate::LogFn;
 use control::Control;
 use data::{Cipher, DataChannel, CIPHERS};
 use keys::KeySource;
 use link::Link;
-use push::{listed, Settings};
+use push::Settings;
 use wrap::{ControlKey, Wrap};
 
 /// Prazo da conexão e do TLS com cada endereço de gateway.
@@ -91,7 +91,9 @@ impl Failure {
 
     fn reason(self) -> String {
         match self {
-            Self::Network(reason) | Self::Login(LoginError::Refused(reason) | LoginError::Failed(reason) | LoginError::NeedsOtp(reason) | LoginError::NeedsOption(reason, _)) => reason,
+            Self::Network(reason) => reason,
+            Self::Login(LoginError::Refused(reason) | LoginError::Failed(reason)) => reason,
+            Self::Login(LoginError::NeedsOtp(reason) | LoginError::NeedsOption(reason, _)) => reason,
         }
     }
 }
@@ -106,7 +108,7 @@ struct Established {
 impl Established {
     /// Por TCP, fechar a conexão já encerra a sessão no gateway.
     fn says_goodbye(&self) -> bool {
-        self.channel.link.is_udp() && self.settings.exit_notices > 0
+        self.channel.link.proto() == Proto::Udp && self.settings.exit_notices > 0
     }
 }
 
@@ -187,14 +189,17 @@ impl OpenVpn {
     }
 
     /// A mensagem de chaves do cliente, que leva também o usuário, a senha e as informações dele.
-    fn key_message(&self, source: &KeySource, password: &str, udp: bool) -> Result<Vec<u8>, LoginError> {
+    fn key_message(&self, source: &KeySource, password: &str, proto: Proto) -> Result<Vec<u8>, LoginError> {
         let (username, password) = if self.auth == Auth::Password { (self.username.as_str(), password) } else { ("", "") };
         // O gateway compara a linha com a dele e só registra as diferenças.
         let fallback = self.fallback().and_then(|name| CIPHERS.iter().find(|c| c.name.eq_ignore_ascii_case(name)));
         let cipher = fallback.unwrap_or(self.ciphers[0]);
         let options = format!(
             "V4,dev-type tun,tun-mtu 1500,proto {},cipher {},auth [null-digest],keysize {},key-method 2,tls-client",
-            if udp { "UDPv4" } else { "TCPv4_CLIENT" },
+            match proto {
+                Proto::Udp => "UDPv4",
+                Proto::Tcp => "TCPv4_CLIENT",
+            },
             cipher.name,
             cipher.key_bits()
         );
@@ -229,22 +234,33 @@ impl OpenVpn {
         let mut channel = within(deadline, Channel::open(remote, address, self.tls.clone(), self.control_key.clone())).await?;
         let started = within(deadline, channel.start()).await;
         // Por UDP, um erro antes do prazo é o de uma porta em que não há ninguém: a chave não tem culpa.
-        let closed_port = channel.link.is_udp() && Instant::now() < deadline;
+        let closed_port = remote.proto == Proto::Udp && Instant::now() < deadline;
         started.map_err(|e| if closed_port { e } else { self.suspect_key(e) })?;
         within(deadline, channel.handshake()).await.map_err(|failure| match failure {
             // O openvpn que recusa o certificado do cliente por UDP se cala, sem confirmar o pacote que o levou.
-            Failure::Network(reason) if channel.link.is_udp() && channel.tls.peer_certificates().is_some() && !self.file.cert.is_empty() => {
+            Failure::Network(reason)
+                if remote.proto == Proto::Udp && channel.tls.peer_certificates().is_some() && !self.file.cert.is_empty() =>
+            {
                 Failure::Network(format!("{}: it may have refused the certificate in the .ovpn file", reason))
             }
             failure => failure,
         })?;
-        within(Instant::now() + self.login_timeout, self.negotiate(channel, password)).await
+        let negotiated = async {
+            self.negotiate(channel, password).await.map_err(|failure| match failure {
+                // A senha já saiu: a conexão que cai aqui pode ser a recusa dela, e outro gateway a contaria de novo.
+                Failure::Network(reason) if self.auth == Auth::Password => {
+                    Failure::end(format!("{}: the gateway may have refused the login", reason))
+                }
+                failure => failure,
+            })
+        };
+        within(Instant::now() + self.login_timeout, negotiated).await
     }
 
     /// Troca as chaves, com as credenciais, e espera a configuração.
     async fn negotiate(&self, mut channel: Channel, password: &str) -> Result<Established, Failure> {
         let ours = KeySource { pre_master: random()?, random1: random()?, random2: random()? };
-        channel.say(&self.key_message(&ours, password, channel.link.is_udp())?).await.map_err(Failure::Network)?;
+        channel.say(&self.key_message(&ours, password, channel.link.proto())?).await.map_err(Failure::Network)?;
         let message = loop {
             match channel.messages.pop_front() {
                 Some(message) => break message,
@@ -254,7 +270,8 @@ impl OpenVpn {
         check_refusal(&message)?;
         let theirs = server_source(&message).ok_or_else(|| Failure::end("Invalid key message from the gateway"))?;
         let options = self.request_settings(&mut channel).await?;
-        let settings = Settings::new(&channel.link, &options, &self.file, &self.log).map_err(Failure::end)?;
+        let settings = Settings::new(channel.link.gateway(), channel.link.proto(), &options, &self.file, &self.log)
+            .map_err(Failure::end)?;
 
         let cipher = match &settings.cipher {
             Some(name) => *self.ciphers.iter().find(|c| c.name == name).ok_or_else(|| {
@@ -265,7 +282,10 @@ impl OpenVpn {
                 let name = self.fallback().ok_or_else(|| {
                     Failure::end("The gateway picked no cipher and the .ovpn file has no fallback one")
                 })?;
-                CIPHERS.iter().find(|c| c.name.eq_ignore_ascii_case(name)).ok_or_else(|| Failure::end(format!("The cipher {} is not supported yet", clean(name))))?
+                CIPHERS
+                    .iter()
+                    .find(|c| c.name.eq_ignore_ascii_case(name))
+                    .ok_or_else(|| Failure::end(format!("The cipher {} is not supported yet", clean(name))))?
             }
         };
         let keys = if settings.exporter {
@@ -375,7 +395,7 @@ impl Channel {
     async fn open(remote: &Remote, address: SocketAddr, tls: Arc<ClientConfig>, key: Option<ControlKey>) -> Result<Self, Failure> {
         let tls = ClientConnection::new(tls, tls::unused_name()).map_err(|e| Failure::end(tls::describe(e)))?;
         let link = Link::connect(remote, address).await.map_err(Failure::Network)?;
-        let control = Control::new(random()?, Wrap::new(key), link.is_udp());
+        let control = Control::new(random()?, Wrap::new(key), remote.proto);
         Ok(Self { link, control, tls, records: Vec::new(), messages: VecDeque::new() })
     }
 
@@ -389,9 +409,10 @@ impl Channel {
         Ok(())
     }
 
-    /// Por UDP, só acaba quando o gateway confirma a parte do cliente: o prazo das credenciais é bem mais longo.
+    /// Só acaba quando o gateway confirma a parte do cliente. No TLS 1.3 o cliente termina antes de saber se o
+    /// certificado dele foi aceito, e a senha sairia antes da recusa; por UDP, o prazo dela é também bem mais longo.
     async fn handshake(&mut self) -> Result<(), Failure> {
-        while self.tls.is_handshaking() || (self.link.is_udp() && self.control.is_pending()) {
+        while self.tls.is_handshaking() || self.control.is_pending() {
             self.receive().await?;
         }
         Ok(())
@@ -578,7 +599,10 @@ impl engine::Engine for OpenVpn {
         }
         Err(LoginError::Failed(match failures.as_mut_slice() {
             [(_, reason)] => std::mem::take(reason),
-            all => format!("Could not connect to any gateway. {}", listed(all.iter().map(|(remote, reason)| format!("{}: {}", remote, reason)).collect())),
+            all => {
+                let all: Vec<_> = all.iter().map(|(remote, reason)| format!("{}: {}", remote, reason)).collect();
+                format!("Could not connect to any gateway. {}", all.join("; "))
+            }
         }))
     }
 

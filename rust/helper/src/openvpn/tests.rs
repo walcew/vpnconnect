@@ -360,7 +360,7 @@ async fn other_login_failures_are_not_a_refused_login() {
     let cmd = |gw: &FakeOpenVpn| connect_cmd(gw.profile(), PASSWORD, "");
     let code = |message: &str| OpenVpnOptions { push: vec![message.into()], ..Default::default() };
     for (options, reason) in [
-        (OpenVpnOptions { hang_up: true, ..Default::default() }, "Connection closed by the gateway"),
+        (OpenVpnOptions { hang_up: true, ..Default::default() }, "Connection closed by the gateway: the gateway may have refused the login"),
         (code("AUTH_FAILED,CRV1:R,E:abc:YW5h:Enter the code"), "The gateway asked for a code after the password, which is not supported yet"),
         (code("INFO_PRE,WEB_AUTH::https://idp.example/"), "The gateway asked for another login step, which is not supported yet"),
         (code("PUSH_REPLY,ping 10"), "The gateway assigned no tunnel address"),
@@ -983,6 +983,14 @@ async fn login_without_any_gateway_answering_ends_with_a_reason_that_names_them(
     assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
     assert!(os.calls().is_empty(), "{:?}", os.calls());
 
+    // Nenhum fica de fora, por mais que sejam.
+    let closed: Vec<u16> = (0..25).map(|_| closed_port()).collect();
+    let remotes: Vec<_> = closed.iter().map(|port| json!({"host": "127.0.0.1", "port": port, "proto": "udp"})).collect();
+    let (state, _, _) = connect_soon(connect_cmd(udp.profile_with("remotes", json!(remotes)), PASSWORD, "")).await;
+    for port in closed {
+        assert!(state["reason"].as_str().unwrap().contains(&format!("127.0.0.1:{}/udp: ", port)), "{}", state);
+    }
+
     // Por UDP, uma porta fechada responde na hora, e a culpa não é da chave.
     let gw = FakeOpenVpn::start(OpenVpnOptions { udp: true, ..with_key(GatewayKey::new("tls-crypt")) }).await;
     gw.close_port().await;
@@ -1031,6 +1039,42 @@ async fn refused_login_or_certificate_does_not_go_on_to_the_next_gateway() {
         assert_eq!((&state["cause"], &state["reason"]), (&cause, &json!(reason)));
         assert!(!reserve.was_opened(), "{}", reason);
     }
+}
+
+/// Por TCP, o gateway que recusa a senha pode fechar a conexão enquanto o cliente ainda escreve. A recusa não pode
+/// virar uma falha de rede, que levaria a senha ao gateway seguinte. É uma corrida: daí as repetições.
+#[tokio::test]
+async fn password_does_not_go_on_to_the_next_gateway_when_the_refusing_one_closes_the_connection() {
+    let reserve = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    for refuse_at_once in [true, false] {
+        let first = FakeOpenVpn::start(OpenVpnOptions { password: true, refuse_at_once, slam: true, ..Default::default() }).await;
+        for _ in 0..30 {
+            let (state, _, _) = connect_soon(several_cmd(&[&first, &reserve], "wrong")).await;
+            let reason = state["reason"].as_str().unwrap();
+            // O sistema que derruba a conexão pode descartar a recusa que o cliente ainda não leu.
+            let lost = state["cause"].is_null() && reason.ends_with(": the gateway may have refused the login");
+            assert!(lost || (&state["cause"], reason) == (&json!("login-failed"), "The gateway refused the login"), "{}", state);
+            assert!(!reserve.was_opened());
+        }
+    }
+}
+
+/// Sem uma palavra do gateway, a conexão fechada depois da senha pode ser a recusa dela; sem senha, é falha de rede.
+#[tokio::test]
+async fn connection_closed_after_the_login_ends_it_only_if_a_password_went_out() {
+    let first = FakeOpenVpn::start(OpenVpnOptions { hang_up: true, client_cert: true, ..Default::default() }).await;
+    let reserve = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    let mut cmd = several_cmd(&[&first, &reserve], PASSWORD);
+    cmd["profile"]["openvpn"]["cert"] = json!([first.client_cert]);
+    cmd["private_key"] = json!(first.client_key);
+    let (state, _, _) = connect_soon(cmd.clone()).await;
+    assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!("Connection closed by the gateway: the gateway may have refused the login")));
+    assert!(!reserve.was_opened());
+
+    cmd["profile"]["auth"] = json!("certificate");
+    let (state, _, _) = connect_soon(cmd).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+    assert!(reserve.was_opened());
 }
 
 #[tokio::test]
