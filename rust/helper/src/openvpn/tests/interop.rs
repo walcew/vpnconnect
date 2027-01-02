@@ -1,0 +1,353 @@
+//! O Engine diante do servidor openvpn da comunidade, que não saiu da nossa leitura do protocolo. Cada teste sobe
+//! os servidores dele em contêineres, com certificados feitos na hora, e fala com eles pela sessão do Helper, com o
+//! `FakeOs`. Pede só um docker; `interop/Dockerfile` tem a receita da imagem.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use data_encoding::BASE64;
+use rcgen::ExtendedKeyUsagePurpose;
+
+use super::*;
+use crate::net::Packets;
+
+const LABEL: &str = "vpnconnect=openvpn-interop";
+/// O endereço do servidor dentro do túnel.
+const SERVER_IP: Ipv4Addr = Ipv4Addr::new(10, 8, 0, 1);
+/// O que o contêiner põe no log se o servidor sair, como numa configuração inválida.
+const EXITED: &str = "openvpn-exited";
+/// O que toda configuração tem; o `verb 6` põe no log cada pacote, com o tipo dele.
+const BASE: &str = "port 1194\nproto tcp-server\ndev tun\nserver 10.8.0.0 255.255.255.0\ndh none\nkeepalive 10 60\nverb 6\n";
+
+/// Uma versão do servidor.
+struct Version {
+    number: &'static str,
+    /// O SHA-256 do tarball oficial.
+    sha256: &'static str,
+    /// Um Alpine com um OpenSSL que esta versão aceita.
+    alpine: &'static str,
+    /// Tira as chaves do exportador do TLS; sem isso, saem da PRF.
+    exporter: bool,
+    built: OnceLock<()>,
+}
+
+/// A estável de hoje.
+static STABLE: Version = Version {
+    number: "2.7.10",
+    sha256: "0584613ade97a5ab67bf3e7b99feaaf6a70d50f8a2600a66cc32ed2458d64d63",
+    alpine: "3.25",
+    exporter: true,
+    built: OnceLock::new(),
+};
+/// A última 2.4, das que ainda existem em firewalls.
+static OLD: Version = Version {
+    number: "2.4.12",
+    sha256: "66952d9c95490e5875f04c9f8fa313b5e816d1b7b4d6cda3fb2ff749ad405dee",
+    alpine: "3.16",
+    exporter: false,
+    built: OnceLock::new(),
+};
+
+impl Version {
+    /// A imagem desta versão, montada na primeira vez e depois tirada do cache do docker.
+    fn image(&self) -> String {
+        let image = format!("vpnconnect-openvpn-interop:{}", self.number);
+        self.built.get_or_init(|| {
+            let args = [("VERSION", self.number), ("SHA256", self.sha256), ("ALPINE", self.alpine)].map(|(k, v)| format!("--build-arg={}={}", k, v));
+            let mut build = docker(&["build", "--label", LABEL, "--tag", &image]).args(args).arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("docker is needed");
+            build.stdin.take().unwrap().write_all(include_bytes!("interop/Dockerfile")).unwrap();
+            let output = build.wait_with_output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        });
+        image
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Login {
+    Certificate,
+    Password,
+    Both,
+}
+
+/// Uma configuração do servidor e o que o Profile tem de diferente para ela.
+#[derive(Clone, Copy)]
+struct Scenario {
+    name: &'static str,
+    versions: &'static [&'static Version],
+    login: Login,
+    /// Linhas da configuração do servidor, depois do que todas têm.
+    server: &'static str,
+    /// Muda o corpo do `connect`.
+    client: fn(&mut Value),
+}
+
+const PLAIN: Scenario = Scenario { name: "certificate", versions: &[&STABLE, &OLD], login: Login::Certificate, server: "", client: |_| {} };
+
+/// Os cenários em que só importa conectar, trocar pacotes e desconectar. Os que conferem mais têm um teste próprio.
+const SCENARIOS: &[Scenario] = &[
+    PLAIN,
+    Scenario { name: "password", login: Login::Password, ..PLAIN },
+    Scenario { name: "certificate and password", login: Login::Both, ..PLAIN },
+    Scenario { name: "TLS 1.2", server: "tls-version-max 1.2", ..PLAIN },
+    Scenario { name: "AES-128-GCM", server: "ncp-ciphers AES-128-GCM", ..PLAIN },
+    Scenario {
+        name: "no cipher negotiation",
+        versions: &[&OLD],
+        server: "ncp-disable\ncipher AES-128-GCM\ntopology subnet",
+        client: |cmd| cmd["profile"]["openvpn"]["cipher"] = json!("AES-128-GCM"),
+        ..PLAIN
+    },
+];
+
+fn docker(args: &[&str]) -> Command {
+    let mut docker = Command::new("docker");
+    docker.args(args);
+    docker
+}
+
+fn pem(kind: &str, der: &[u8]) -> String {
+    let text = BASE64.encode(der);
+    let lines: Vec<_> = text.as_bytes().chunks(64).map(|l| std::str::from_utf8(l).unwrap()).collect();
+    format!("-----BEGIN {0}-----\n{1}\n-----END {0}-----\n", kind, lines.join("\n"))
+}
+
+/// Um servidor num contêiner próprio, que some com ele.
+struct Server {
+    /// O `docker run`, preso ao contêiner. A stdin aberta é o que o mantém de pé: se este processo morrer, ele some.
+    container: Child,
+    name: String,
+    log: Arc<Mutex<String>>,
+    /// O `connect` deste cenário.
+    cmd: Value,
+}
+
+impl Server {
+    async fn start(scenario: &Scenario, version: &Version) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        println!("{} on openvpn {}", scenario.name, version.number);
+        let name = format!("vpnconnect-openvpn-interop-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let image = version.image();
+        // Só IPv4 em loopback, numa porta livre. O NET_ADMIN e o tun valem dentro do contêiner.
+        let mut container = docker(&["run", "--rm", "--interactive", "--name", &name, "--label", LABEL, "--publish", "127.0.0.1::1194"])
+            .args(["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun", &image])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("docker is needed");
+
+        let authority = Authority::new();
+        let (cert, key) = authority.issue(GATEWAY_NAME, Some(ExtendedKeyUsagePurpose::ServerAuth));
+        let login = match scenario.login {
+            Login::Certificate => "",
+            // O `cmp` compara com o arquivo que o servidor faz, de duas linhas: usuário e senha.
+            Login::Both => "script-security 2\nauth-user-pass-verify \"/usr/bin/cmp -s /run/login\" via-file\n",
+            Login::Password => "script-security 2\nauth-user-pass-verify \"/usr/bin/cmp -s /run/login\" via-file\nverify-client-cert none\nusername-as-common-name\n",
+        };
+        let script = format!(
+            "cat > /run/login <<'EOF'\n{}\n{}\nEOF\ncat > /run/server.conf <<'EOF'\n{}{}{}\n<ca>\n{}</ca>\n<cert>\n{}</cert>\n<key>\n{}</key>\nEOF\n\
+             (openvpn --config /run/server.conf 2>&1 </dev/null; echo {}) &\n",
+            USERNAME,
+            PASSWORD,
+            BASE,
+            login,
+            scenario.server,
+            pem("CERTIFICATE", authority.cert.der()),
+            pem("CERTIFICATE", &cert),
+            pem("PRIVATE KEY", key.secret_der()),
+            EXITED,
+        );
+        container.stdin.as_mut().unwrap().write_all(script.as_bytes()).unwrap();
+
+        let log = Arc::new(Mutex::new(String::new()));
+        let (lines, writing) = (BufReader::new(container.stdout.take().unwrap()).lines(), log.clone());
+        std::thread::spawn(move || lines.map_while(Result::ok).for_each(|line| *writing.lock().unwrap() += &format!("{}\n", line)));
+        let mut server = Self { container, name, log, cmd: Value::Null };
+        server.logged(&["Initialization Sequence Completed"]).await;
+        let port = server.port().await;
+
+        let mut profile = json!({
+            "id": PROFILE_ID, "engine": "openvpn", "host": "127.0.0.1", "port": port, "auth": "password", "username": USERNAME,
+            "openvpn": {
+                "remotes": [{"host": "127.0.0.1", "port": port, "proto": "tcp"}],
+                "ca": [BASE64.encode(authority.cert.der())],
+                "remote_cert_tls": true,
+            }
+        });
+        let (cert, key) = authority.issue(USERNAME, Some(ExtendedKeyUsagePurpose::ClientAuth));
+        if scenario.login != Login::Password {
+            profile["openvpn"]["cert"] = json!([BASE64.encode(&cert)]);
+        }
+        if scenario.login == Login::Certificate {
+            profile["auth"] = json!("certificate");
+        }
+        server.cmd = connect_cmd(profile, PASSWORD, &BASE64.encode(key.secret_der()));
+        (scenario.client)(&mut server.cmd);
+        server
+    }
+
+    /// A porta que o docker deu em loopback. Numa VM, o encaminhamento até ela pode demorar um pouco.
+    async fn port(&self) -> u16 {
+        let output = docker(&["port", &self.name, "1194/tcp"]).output().unwrap();
+        let address = String::from_utf8(output.stdout).unwrap();
+        let port = address.trim().rsplit(':').next().unwrap().parse().expect("the container has no port");
+        for _ in 0..100 {
+            if TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok() {
+                return port;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the port of the container is not reachable");
+    }
+
+    fn log(&self) -> String {
+        self.log.lock().unwrap().clone()
+    }
+
+    /// Espera o servidor registrar uma linha com todos estes textos.
+    async fn logged(&self, texts: &[&str]) {
+        // Com a máquina carregada, um contêiner já levou mais de 10 s para subir.
+        for _ in 0..1200 {
+            if self.log().lines().any(|line| texts.iter().all(|t| line.contains(t))) {
+                return;
+            }
+            assert!(!self.log().contains(EXITED), "the server exited");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the server never logged {:?}", texts);
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = docker(&["rm", "--force", &self.name]).output();
+        // O `docker run` só volta depois que o contêiner some.
+        let _ = self.container.wait();
+        if std::thread::panicking() {
+            println!("{}", self.log());
+        }
+    }
+}
+
+/// Uma Sessão no ar contra um servidor.
+struct Tunnel {
+    server: Server,
+    client: Client,
+    os: Arc<FakeOs>,
+    iface: Packets,
+    ip: Ipv4Addr,
+}
+
+impl Tunnel {
+    async fn open(scenario: &Scenario, version: &Version) -> Self {
+        let server = Server::start(scenario, version).await;
+        let (path, _session, os) = start_with_os(FakeOs::default()).await;
+        let mut client = client(&path).await;
+        let (state, frames) = connect(&mut client, server.cmd.clone()).await;
+        assert_eq!(state["state"], "connected", "{:?}", lines(&frames));
+        Self { server, client, iface: os.take_packets(), os, ip: state["ip"].as_str().unwrap().parse().unwrap() }
+    }
+
+    /// O kernel do servidor responde a um ICMP echo mandado pelo túnel.
+    async fn echo(&mut self, content: &[u8]) {
+        self.iface.tx.send(icmp(8, self.ip, SERVER_IP, content)).await.unwrap();
+        let reply = inbound(&mut self.iface).await;
+        // O cabeçalho do IP da resposta é do kernel; daqui importam os endereços e o que vem depois.
+        assert_eq!(reply[12..], icmp(0, SERVER_IP, self.ip, content)[12..]);
+    }
+
+    /// Desconecta, espera o servidor encerrar este cliente e devolve o log dele, que antes disso pode estar incompleto.
+    async fn close(mut self) -> String {
+        assert_eq!(disconnect(&mut self.client).await["reason"], Value::Null);
+        assert!(self.os.applied().is_empty(), "{:?}", self.os.applied());
+        // O nome do cliente na linha separa esta conexão da que só conferiu a porta.
+        self.server.logged(&[&format!("{}/", USERNAME), "client-instance restarting"]).await;
+        self.server.log()
+    }
+}
+
+/// Um ICMP echo em IPv4: tipo 8 no pedido e 0 na resposta.
+fn icmp(kind: u8, from: Ipv4Addr, to: Ipv4Addr, content: &[u8]) -> Vec<u8> {
+    let checksum = |bytes: &[u8]| {
+        let sum: u32 = bytes.chunks(2).map(|c| u32::from(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]))).sum();
+        let sum = (sum & 0xffff) + (sum >> 16);
+        (!(sum + (sum >> 16)) as u16).to_be_bytes()
+    };
+    let mut icmp = [&[kind, 0, 0, 0, 0, 1, 0, 1][..], content].concat();
+    let sum = checksum(&icmp);
+    icmp[2..4].copy_from_slice(&sum);
+    let len = (20 + icmp.len() as u16).to_be_bytes();
+    let mut ip = [&[0x45, 0, len[0], len[1], 0, 1, 0, 0, 64, 1, 0, 0][..], &from.octets(), &to.octets()].concat();
+    let sum = checksum(&ip);
+    ip[10..12].copy_from_slice(&sum);
+    [ip, icmp].concat()
+}
+
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn every_scenario_connects_and_exchanges_packets_both_ways() {
+    for scenario in SCENARIOS {
+        for version in scenario.versions {
+            let mut tunnel = Tunnel::open(scenario, version).await;
+            tunnel.echo(b"first").await;
+            // O maior pacote que o MTU de 1422 deixa passar.
+            tunnel.echo(&[7; 1422 - 28]).await;
+            let log = tunnel.close().await;
+            assert_eq!(log.contains("tls-ekm"), version.exporter);
+            let tls = if scenario.server.contains("tls-version-max 1.2") { "TLSv1.2" } else { "TLSv1.3" };
+            assert!(log.lines().any(|l| l.contains(&format!("Control Channel: {}", tls))), "not {}", tls);
+            // Sem negociação, os dois lados têm a mesma cifra na configuração, e o servidor não pode ver diferença.
+            assert!(!scenario.server.contains("ncp-disable") || !log.contains("'cipher' is used inconsistently"));
+            for direction in ["READ", "WRITE"] {
+                let data: Vec<_> = log.lines().filter(|l| l.contains(direction) && l.contains(" P_DATA_")).collect();
+                assert!(!data.is_empty() && data.iter().all(|l| l.contains(" P_DATA_V2 ")), "{} {:?}", direction, data);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn configuration_in_several_parts_reaches_the_network() {
+    let push: String = (100..160).map(|n| format!("push \"route 10.{}.0.0 255.255.0.0\"\n", n)).collect();
+    let scenario = Scenario { name: "60 routes", server: format!("topology subnet\n{}", push).leak(), ..PLAIN };
+    let expected: Vec<Route> = [route(TUNNEL_NET)].into_iter().chain((100..160).map(|n| route(&format!("10.{}.0.0/16", n)))).collect();
+    for version in scenario.versions {
+        let tunnel = Tunnel::open(&scenario, version).await;
+        assert_eq!(routes(&tunnel.os.calls()), expected);
+        assert!(tunnel.close().await.contains("push-continuation 2"));
+    }
+}
+
+/// Cada lado derruba o outro se não ouvir nada: o Engine em 4 s e o servidor, que dobra o prazo, em 8.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn idle_session_stays_up_by_the_pings_of_both_sides() {
+    let scenario = Scenario { name: "keepalive", server: "keepalive 1 4\nverb 7", ..PLAIN };
+    for version in scenario.versions {
+        let mut tunnel = Tunnel::open(&scenario, version).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        tunnel.echo(b"still up").await;
+        // Qualquer pacote conta como vida; o servidor diz se reconheceu a sondagem.
+        assert!(tunnel.close().await.contains("RECEIVED PING PACKET"));
+    }
+}
+
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn wrong_password_ends_with_login_failed() {
+    for login in [Login::Password, Login::Both] {
+        let scenario = Scenario { name: "wrong password", login, client: |cmd| cmd["password"] = json!("wrong"), ..PLAIN };
+        for version in scenario.versions {
+            let server = Server::start(&scenario, version).await;
+            let (path, _session, os) = start_with_os(FakeOs::default()).await;
+            let (state, _) = connect(&mut client(&path).await, server.cmd.clone()).await;
+            assert_eq!((&state["state"], &state["cause"]), (&json!("disconnected"), &json!("login-failed")), "{}", state);
+            assert_eq!(state["reason"], "The gateway refused the login");
+            assert!(os.calls().is_empty(), "{:?}", os.calls());
+        }
+    }
+}

@@ -129,11 +129,17 @@ impl OpenVpn {
         format!("IV_GUI_VER=VPN Connect {}\nIV_PROTO={}\n{}IV_CIPHERS={}\n", env!("CARGO_PKG_VERSION"), PROTOCOL_FLAGS, both, ciphers.join(":"))
     }
 
+    /// A cifra que o arquivo manda usar com um gateway que não negocia.
+    fn fallback(&self) -> Option<&String> {
+        self.file.data_ciphers_fallback.as_ref().or(self.file.cipher.as_ref())
+    }
+
     /// A mensagem de chaves do cliente, que leva também o usuário, a senha e as informações dele.
     fn key_message(&self, source: &KeySource, password: &str) -> Result<Vec<u8>, LoginError> {
         let (username, password) = if self.auth == Auth::Password { (self.username.as_str(), password) } else { ("", "") };
         // O gateway compara a linha com a dele e só registra as diferenças.
-        let cipher = self.ciphers[0];
+        let fallback = self.fallback().and_then(|name| CIPHERS.iter().find(|c| c.name.eq_ignore_ascii_case(name)));
+        let cipher = fallback.unwrap_or(self.ciphers[0]);
         let options = format!(
             "V4,dev-type tun,tun-mtu 1500,proto TCPv4_CLIENT,cipher {},auth [null-digest],keysize {},key-method 2,tls-client",
             cipher.name,
@@ -173,7 +179,7 @@ impl OpenVpn {
             })?,
             // Sem negociação vale a do arquivo.
             None => {
-                let name = self.file.data_ciphers_fallback.as_ref().or(self.file.cipher.as_ref()).ok_or_else(|| {
+                let name = self.fallback().ok_or_else(|| {
                     Failed("The gateway picked no cipher and the .ovpn file has no fallback one".into())
                 })?;
                 CIPHERS.iter().find(|c| c.name.eq_ignore_ascii_case(name)).ok_or_else(|| Failed(format!("The cipher {} is not supported yet", clean(name))))?
