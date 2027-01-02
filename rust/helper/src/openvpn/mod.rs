@@ -847,7 +847,7 @@ impl Established {
         let packet = data.seal(content)?;
         let sent = data.sent();
         // A anterior já passou da conta: ela segue, porque o gateway que ainda não aceitou a nova descartaria o que fosse com
-        // ela. No fim da folga, outra renovação: o 2.4 que decide o login depois só aceita a nova quando a seguinte começa.
+        // ela. No fim da folga, outra renovação: ao começar, ela faz o 2.4 aceitar a nova, se o login dela já foi decidido.
         let slack = if self.renewal.switch_at.is_some() { OLD_KEY_SLACK } else { 1 };
         if sent >= self.renewal.max_packets.saturating_mul(slack) && self.channel.new.is_none() {
             // Um pacote atrás do outro não pode empurrar o pedido para a frente.

@@ -935,7 +935,8 @@ impl Peer {
                 if self.wire.is_udp() {
                     assert!(id < self.expected + 4, "more than 4 packets without an ack");
                 } else {
-                    assert_eq!(id, self.expected, "packet out of order");
+                    // O reset pode vir de novo, se o nosso cruzou com ele.
+                    assert!(id == self.expected || id == 0, "packet out of order");
                 }
                 if id >= self.expected {
                     self.early.insert(id, packet[at + 4..].to_vec());

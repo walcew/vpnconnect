@@ -883,7 +883,7 @@ async fn cipher_the_server_did_not_take_from_the_client_is_named_when_the_tunnel
 /// 100 pacotes na fila da interface dele: o kernel do servidor perderia os outros, sem culpa de ninguém.
 const MAX_UNANSWERED: usize = 64;
 
-/// Manda um ICMP echo a cada 5 ms até o servidor ler um com a chave de id `last`, e confere que cada um voltou, uma vez só.
+/// Manda um ICMP echo a cada 5 ms até o servidor ler e mandar com a chave de id `last`, e confere que cada um voltou, uma vez só.
 async fn flood_until(tunnel: &mut Tunnel, last: u8) {
     let id = format!(" P_DATA_V2 kid={} ", last);
     let (mut ticker, mut look) = (tokio::time::interval(Duration::from_millis(5)), tokio::time::interval(Duration::from_millis(250)));
@@ -895,7 +895,10 @@ async fn flood_until(tunnel: &mut Tunnel, last: u8) {
                 sent += 1;
             }
             reply = inbound(&mut tunnel.iface) => assert!(back.insert(reply[28..].to_vec()), "a packet came twice"),
-            _ = look.tick(), if !done => done = tunnel.server.log.lock().unwrap().lines().any(|l| l.contains("READ") && l.contains(&id)),
+            _ = look.tick(), if !done => {
+                let log = tunnel.server.log.lock().unwrap();
+                done = ["READ", "WRITE"].iter().all(|d| log.lines().any(|l| l.contains(d) && l.contains(&id)));
+            }
         }
     }
 }
@@ -927,9 +930,11 @@ async fn keys_are_renewed_several_times_without_losing_a_packet() {
         Scenario { name: "keys renewed by the client", server: "reneg-sec 0\nhand-window 2", client: |cmd| set(cmd, "reneg_sec", json!(3)), ..PLAIN },
         // Com o mesmo prazo nos dois lados, um não atrapalha o outro.
         by_server("keys renewed by both sides", "", Scenario { client: |cmd| set(cmd, "reneg_sec", json!(5)), ..password }),
+        // O 2.7 ignora o pedido do cliente, cedo demais, e pede ele mesmo com essa tentativa ainda aberta.
+        Scenario { name: "keys renewed by both sides, the client too early", server: "reneg-sec 12\nhand-window 5", client: |cmd| set(cmd, "reneg_sec", json!(3)), ..PLAIN },
     ];
     for scenario in scenarios {
-        // Cada um leva uns 25 s, quase todos de espera.
+        // Cada um leva uns 25 s, e o último, o dobro, quase todos de espera.
         let mut runs = tokio::task::JoinSet::new();
         for (version, udp) in scenario.runs() {
             runs.spawn(async move {
@@ -948,7 +953,7 @@ async fn keys_are_renewed_several_times_without_losing_a_packet() {
 }
 
 /// O Engine renova pela conta de pacotes, e o servidor leva 2 s para decidir cada login: até lá, descarta a chave nova. O
-/// 2.4 só a aceita quando a renovação seguinte começa.
+/// 2.4, com estes prazos curtos, só a aceita quando a renovação seguinte começa.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs the openvpn server in docker"]
 async fn keys_renewed_by_the_packet_count_wait_for_a_slow_login_decision() {

@@ -310,13 +310,13 @@ Corre junto do túnel, na mesma sessão. Os pacotes e a sondagem não esperam po
 
 **Quando.** O Engine pede no prazo do `reneg-sec`, o do gateway ou, sem ele, o do arquivo; sem nenhum, 3600 s (**doc**). `0` deixa o pedido só com o gateway. Ele espera 1 s a mais, para não pedir junto de um gateway com o mesmo prazo (**inf**). Se os dois pedem ao mesmo tempo, o id é o mesmo, e cada pedido vale de resposta ao outro (**inf**).
 
-**O pedido cedo demais.** O 2.7 ignora, sem dizer nada, um pedido do cliente enquanto ele mesmo ainda não passou à chave em uso (**srv**). Por UDP o reenvio resolve; por TCP, a tentativa seguinte.
+**O pedido cedo demais.** O 2.7 ignora, sem dizer nada, um pedido do cliente enquanto ele mesmo ainda não passou à chave em uso (**srv**). Por UDP o reenvio resolve. Por TCP, o Engine manda o pedido de novo se o do gateway chega com a tentativa ainda aberta, porque o gateway espera por ele até fechar a conexão (**srv**); sem isso, vale a tentativa seguinte.
 
 **Qual chave manda.**
 
 - Os dois servidores seguem mandando com a anterior por um tempo depois de ter a nova: o menor entre o `hand-window`, de 60 s, e a metade do `reneg-sec` (**srv**).
 - O Engine manda com a anterior até receber o primeiro pacote com a nova, porque o gateway pode ainda estar decidindo o login. Se não chega nenhum pacote dele em 60 s, passa à nova (**inf**). Ele também passa quando outra renovação começa, porque o gateway só guarda duas chaves.
-- O 2.4 que deixa a decisão do login para depois só usa e aceita a chave nova quando a renovação seguinte começa (**srv**). Até lá, os dois lados seguem com a anterior.
+- O 2.4 que deixa a decisão do login para depois passa à chave nova em até 60 s, com o `hand-window` padrão. Com um de poucos segundos, só quando a renovação seguinte começa (**srv**). Até lá, os dois lados seguem com a anterior.
 - Se a renovação foi pela conta de pacotes, a anterior já passou dela e pode ir até 2³¹, a metade dos números. Ali o Engine começa outra renovação (**inf**). Com os maiores pacotes, são entre 2³⁷ e 2³⁸ blocos, acima dos 2³⁶ que a conta de 2²⁹ respeita no AES-GCM: a vantagem de quem ataca a cifra passa dos 2⁻⁵⁷ desse limite a uns 2⁻⁵⁴. Sem a folga, o tráfego se perderia com uma chave que o gateway ainda não aceita.
 - Para receber valem as duas, cada uma com o contador e a janela de repetição dela.
 - A anterior é apagada 3600 s depois do pedido, o `tran-window` do openvpn (**doc**), ou quando a renovação seguinte termina.
@@ -338,7 +338,7 @@ Token e senha ficam só na memória do Helper, e nunca vão a log nem a evento.
 
 **O 2.4 não diz que recusou**: termina a troca, segue com a chave anterior e, na renovação seguinte, encerra o cliente; por UDP, só se cala (**srv**). Se, 90 s depois da renovação, o gateway ainda manda com a chave anterior e então o túnel cai, o Engine conta a queda como recusa da senha ou do token: `cause: expired` e `it may have refused the login when the keys were renewed; connect again` no fim do motivo, também com ` with a new code` se o login levou um código (**inf**).
 
-**O limite disso.** O 2.4 que [deixa a decisão do login para depois](#renovação-das-chaves) dá o mesmo sinal com o login aceito (**srv**), e o Engine não tem como separar os dois. Nesse gateway, num Profile com senha, de 90 s depois de cada renovação até a seguinte, qualquer queda termina a Sessão assim, mesmo a que é só da rede, e a Reconexão automática não age. A alternativa seria repetir em silêncio uma senha que pode ter sido recusada.
+**O limite disso.** O 2.4 que [deixa a decisão do login para depois](#renovação-das-chaves) e tem um `hand-window` de poucos segundos dá o mesmo sinal com o login aceito (**srv**), e o Engine não tem como separar os dois. Nesse gateway, num Profile com senha, de 90 s depois de cada renovação até a seguinte, qualquer queda termina a Sessão assim, mesmo a que é só da rede, e a Reconexão automática não age. Com o `hand-window` padrão isso não acontece: ele passa à chave nova antes dos 90 s (**srv**). A alternativa seria repetir em silêncio uma senha que pode ter sido recusada.
 
 ## Sondagem, queda e despedida
 

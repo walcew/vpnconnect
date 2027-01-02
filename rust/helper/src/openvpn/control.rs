@@ -68,7 +68,8 @@ struct Unacked {
     id: u32,
     op: u8,
     payload: Vec<u8>,
-    resend_at: Instant,
+    /// None por TCP, que não perde nada.
+    resend_at: Option<Instant>,
     wait: Duration,
 }
 
@@ -176,6 +177,9 @@ impl Control {
             self.expected += 1;
             if op == CONTROL_V1 {
                 tls.extend(payload);
+            } else if op == SOFT_RESET_V1 {
+                // O 2.7 joga fora o pedido que chega antes de ele aceitar outra chave, também por TCP. Agora ele a aceita.
+                self.unacked.iter_mut().for_each(|sent| sent.resend_at = Some(Instant::now()));
             } else if self.sends_wrapped_key && asks_for_the_key(&payload) {
                 // Sai antes do TLS, vazio, com a confirmação deste pacote. O resto do conteúdo não serve para nada aqui.
                 self.queue.push_back((CONTROL_WKC_V1, Vec::new()));
@@ -186,7 +190,7 @@ impl Control {
 
     /// Quando reenviar o que o gateway não confirmou; None se não há o que reenviar.
     pub fn resend_at(&self) -> Option<Instant> {
-        self.unacked.iter().map(|sent| sent.resend_at).min().filter(|_| self.proto == Proto::Udp)
+        self.unacked.iter().filter_map(|sent| sent.resend_at).min()
     }
 
     /// O gateway ainda não confirmou tudo.
@@ -201,9 +205,9 @@ impl Control {
         let mut out = Vec::new();
         let mut unacked = std::mem::take(&mut self.unacked);
         let udp = self.proto == Proto::Udp;
-        for sent in unacked.iter_mut().filter(|sent| udp && sent.resend_at <= now) {
+        for sent in unacked.iter_mut().filter(|sent| sent.resend_at.is_some_and(|at| at <= now)) {
             sent.wait = (sent.wait * 2).min(MAX_RESEND);
-            sent.resend_at = now + sent.wait;
+            sent.resend_at = udp.then(|| now + sent.wait);
             out.push(wrap.seal(self.packet(sent.op, sent.id, &sent.payload)));
         }
         while unacked.first().is_none_or(|oldest: &Unacked| self.next_id < oldest.id + WINDOW) {
@@ -211,7 +215,7 @@ impl Control {
             let id = self.next_id;
             self.next_id += 1;
             out.push(wrap.seal(self.packet(op, id, &payload)));
-            unacked.push(Unacked { id, op, payload, resend_at: now + FIRST_RESEND, wait: FIRST_RESEND });
+            unacked.push(Unacked { id, op, payload, resend_at: udp.then(|| now + FIRST_RESEND), wait: FIRST_RESEND });
         }
         self.unacked = unacked;
         if self.new_acks > 0 {

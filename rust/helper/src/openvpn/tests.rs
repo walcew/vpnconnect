@@ -1391,6 +1391,17 @@ async fn renewal_the_gateway_ignores_is_tried_again_while_the_tunnel_goes_on() {
     renewed(&gw, &mut iface, 2).await;
 }
 
+/// O gateway ignora o pedido do Engine e, com essa tentativa aberta, pede ele mesmo: por TCP, só um pedido repetido chega.
+#[tokio::test]
+async fn request_the_gateway_ignored_goes_again_when_the_gateway_asks() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions { deaf_renewals: 1, ..Default::default() }).await;
+    let (_c, mut iface, _os) = up_with(connect_cmd(gw.profile_with("reneg_sec", json!(1)), PASSWORD, ""), Tuning::default()).await;
+    // O pedido do Engine sai em 2 s, e a tentativa dele vale por 60 s.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    gw.renew_keys();
+    renewed(&gw, &mut iface, 2).await;
+}
+
 #[tokio::test]
 async fn keys_that_are_never_renewed_drop_the_session_when_they_expire() {
     let push = PUSH.replace("ping-restart 120", "ping-restart 0");
