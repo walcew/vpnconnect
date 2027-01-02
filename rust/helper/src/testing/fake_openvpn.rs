@@ -1214,8 +1214,14 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
                 let message = peer.read(packet).await?;
                 if message.starts_with(&[0; 4]) {
                     let (source, accepted, answer) = take_keys(&message, &peer, &shared);
-                    if let Some(Answer::Silence) = answer {
-                        continue;
+                    match answer {
+                        Some(Answer::Silence) => continue,
+                        Some(Answer::HangUp) => {
+                            drop(orders);
+                            peer.wire.hang_up().await;
+                            return peer.stay_mute().await;
+                        }
+                        _ => {}
                     }
                     peer.say(&our_keys(options)).await;
                     match answer {

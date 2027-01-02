@@ -1126,7 +1126,7 @@ fn engine(gw: &FakeCheckpoint) -> super::CheckPoint {
 async fn engine_login(engine: &mut super::CheckPoint) -> Result<(), String> {
     use crate::engine::{Credentials, Engine, LoginError};
     let credentials = Credentials { password: CP_PASSWORD.into(), ..Default::default() };
-    engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::MaybeRefused(e) | LoginError::Spent(e) | LoginError::Unwanted(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e) | LoginError::NeedsOption(e, _))| e)
+    engine.login(&credentials, &|_| {}).await.map_err(LoginError::reason)
 }
 
 async fn open(engine: &super::CheckPoint) -> Result<crate::engine::Tunnel, TunnelError> {

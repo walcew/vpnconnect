@@ -100,11 +100,12 @@ pub struct OpenVpn {
     otp_timeout: Duration,
     max_packets: u32,
     roams: bool,
+    addresses: Option<&'static [SocketAddr]>,
     established: Mutex<Option<Established>>,
     /// Com que reabrir o túnel que caiu, no lugar da senha; None pede um login à sessão.
     reopens_with: Arc<Mutex<Option<Login>>>,
-    /// Por onde a conexão seguinte começa, em relação ao gateway da anterior; None segue a ordem do arquivo.
-    starts_at: Arc<Mutex<Option<(Remote, First)>>>,
+    /// Por onde a conexão seguinte começa, em relação ao gateway e ao endereço da anterior; None segue a ordem do arquivo.
+    starts_at: Arc<Mutex<Option<(Remote, SocketAddr, First)>>>,
     /// A senha já saiu neste login, para algum gateway.
     password_out: AtomicBool,
     /// O túnel anterior caiu sem resposta de um gateway que pode estar com outra cifra (`other_cipher`).
@@ -213,9 +214,7 @@ impl Failure {
     fn reason(self) -> String {
         match self {
             Self::Network(reason) | Self::Halt(reason) => reason,
-            Self::Login(LoginError::Refused(reason) | LoginError::MaybeRefused(reason) | LoginError::Failed(reason)) => reason,
-            Self::Login(LoginError::Spent(reason) | LoginError::Unwanted(reason)) => reason,
-            Self::Login(LoginError::NeedsOtp(reason) | LoginError::Unsupported(reason) | LoginError::NeedsOption(reason, _)) => reason,
+            Self::Login(error) => error.reason(),
             Self::Challenge(_) => "The gateway asked for a code".into(),
         }
     }
@@ -271,6 +270,7 @@ impl OpenVpn {
             max_packets: tuning.max_packets.unwrap_or(MAX_PACKETS),
             established: Mutex::new(None),
             roams: tuning.roams,
+            addresses: tuning.addresses,
             reopens_with: Arc::default(),
             starts_at: Arc::default(),
             password_out: AtomicBool::default(),
@@ -334,7 +334,7 @@ impl OpenVpn {
         if self.file.remote_random {
             shuffle(&mut remotes)?;
         }
-        if let Some((last, first)) = &*self.starts_at.lock().unwrap() {
+        if let Some((last, _, first)) = &*self.starts_at.lock().unwrap() {
             if let Some(at) = remotes.iter().position(|r| r == last) {
                 remotes.rotate_left(at + usize::from(*first == First::Next));
             }
@@ -371,18 +371,23 @@ impl OpenVpn {
             LoginError::Unwanted(reason) => TunnelError::Unwanted(reason),
             // O token não é a senha: a recusa dele não conta contra a conta da pessoa, e o login em silêncio ainda pode servir.
             // Sem resposta, ele também não se repete: o 2.4 o entrega como senha a quem confere o login.
-            LoginError::Refused(reason)
-            | LoginError::MaybeRefused(reason)
-            | LoginError::NeedsOtp(reason)
-            | LoginError::Unsupported(reason)
-            | LoginError::NeedsOption(reason, _) => TunnelError::Refused(reason),
+            error => TunnelError::Refused(error.reason()),
         })
     }
 
     /// Tenta cada endereço do gateway, cada um com o seu prazo.
     async fn try_gateway(&self, remote: &Remote, login: &Login, waiting: Option<&(dyn Fn(Waiting) + Sync)>) -> Result<Established, Failure> {
-        let resolved = async { link::resolve(remote).await.map_err(Failure::Network) };
-        let addresses = within(Instant::now() + self.step_timeout, resolved).await?;
+        let resolved = async {
+            match self.addresses {
+                Some(addresses) => Ok(addresses.to_vec()),
+                None => link::resolve(remote).await.map_err(Failure::Network),
+            }
+        };
+        let mut addresses = within(Instant::now() + self.step_timeout, resolved).await?;
+        if let Some((last, address, First::Same)) = &*self.starts_at.lock().unwrap() {
+            // Atrás de um nome só pode haver vários gateways. Se ele já não traz este, fica a ordem do sistema.
+            addresses.sort_by_key(|a| remote != last || a != address);
+        }
         let (last, others) = addresses.split_last().expect("resolve returns at least one address");
         for address in others {
             match self.log_in(remote, *address, login, waiting).await {
@@ -442,7 +447,7 @@ impl OpenVpn {
             failure => failure,
         })?;
         let (settings, renewal, other_cipher) = negotiated;
-        Ok(Established { remote: remote.clone(), channel, settings, renewal, other_cipher, first: None, roams: self.roams, log: self.log.clone() })
+        Ok(Established { remote: remote.clone(), address, channel, settings, renewal, other_cipher, first: None, roams: self.roams, log: self.log.clone() })
     }
 
     /// Troca as chaves, com as credenciais, e espera a configuração. Devolve também a dúvida sobre a cifra (`other_cipher`).
@@ -919,6 +924,7 @@ impl Renewal {
 /// Uma conexão com o login aceito e a configuração recebida.
 struct Established {
     remote: Remote,
+    address: SocketAddr,
     channel: Channel,
     settings: Settings,
     renewal: Renewal,
@@ -989,6 +995,13 @@ impl Established {
             self.channel.key.control.ask_for_ack();
         }
         self.channel.flush().await.map_err(Failure::Network)
+    }
+
+    /// O gateway ainda não mostrou que aceitou o login de uma renovação: a mensagem de chaves dele não diz, e só usar a chave
+    /// nova mostra. Depois dela, o token não conta: ele pode ir de novo na volta, que um servidor que recomeçou aceita.
+    fn awaits_verdict(&self) -> bool {
+        let unanswered = self.channel.new.as_ref().is_some_and(|new| new.source.is_some());
+        unanswered || (self.renewal.switch_at.is_some() && !self.renewal.login.is_token)
     }
 
     /// Os pacotes da chave com que se manda agora.
@@ -1348,6 +1361,7 @@ impl engine::Engine for OpenVpn {
     /// Usa a conexão do login e, depois que ela cai, abre outra.
     async fn open_tunnel(&self, _: DateTime<Utc>) -> Result<(TunnelConfig, Packets, Tunnel), TunnelError> {
         let from_login = self.established.lock().unwrap().take();
+        let reopened = from_login.is_none();
         let mut established = match from_login {
             Some(established) => established,
             None => self.reopen().await?,
@@ -1366,7 +1380,7 @@ impl engine::Engine for OpenVpn {
             let login = established.renewal.reopens_with();
             // O token, em geral, só vale no gateway que o deu.
             let same = login.as_ref().filter(|login| login.is_token).map(|_| First::Same);
-            *starts_at.lock().unwrap() = established.first.or(same).map(|first| (established.remote.clone(), first));
+            *starts_at.lock().unwrap() = established.first.or(same).map(|first| (established.remote.clone(), established.address, first));
             *reopens_with.lock().unwrap() = login;
             // Quem desiste é o Engine: o gateway está vivo e, por UDP, só sabe da saída pelo aviso.
             if over.get().is_some() && established.says_goodbye() {
@@ -1374,10 +1388,11 @@ impl engine::Engine for OpenVpn {
             }
             let unanswered = established.sending().is_unanswered();
             let renewal = &established.renewal;
-            let refusal = renewal.refusal().filter(|_| renewal.unused && !renewal.login.password.is_empty() && over.get().is_none());
+            // O 2.4 recusa sem dizer nada: segue vivo e nunca usa a chave nova. Há quem feche a conexão.
+            let suspect = renewal.unused || (established.channel.link.hung_up() && established.awaits_verdict());
+            let refusal = renewal.refusal().filter(|_| suspect && !renewal.login.password.is_empty() && over.get().is_none());
             if let Some(refusal) = refusal {
-                // O gateway estava vivo e nunca usou a chave nova, que é como o 2.4 recusa: um login em silêncio repetiria
-                // a senha, se foi ela que não serviu.
+                // Um login em silêncio repetiria a senha, se foi ela que não serviu.
                 let _ = over.set(refusal);
                 return format!("{}: it may have refused the login when the keys were renewed; {}", reason, renewal.connect_again());
             }
@@ -1396,6 +1411,7 @@ impl engine::Engine for OpenVpn {
             }
         });
         let tunnel = Tunnel::new(task, probe).with_hopeless(hopeless);
+        let tunnel = if reopened { tunnel.with_pause() } else { tunnel };
         Ok((config, Packets { tx, rx }, if says_goodbye { tunnel.with_stop(stop) } else { tunnel }))
     }
 

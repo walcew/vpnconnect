@@ -343,6 +343,8 @@ Token e senha ficam só na memória do Helper, e nunca vão a log nem a evento.
 
 **O limite disso.** O 2.4 que [deixa a decisão do login para depois](#renovação-das-chaves) e tem um `hand-window` de poucos segundos dá o mesmo sinal com o login aceito (**srv**), e o Engine não tem como separar os dois. Nesse gateway, num Profile com senha e sem token, de 90 s depois de cada renovação até a seguinte, qualquer queda termina a Sessão assim, mesmo a que é só da rede, e a Reconexão automática não age. Com o `hand-window` padrão isso não acontece: ele passa à chave nova antes dos 90 s (**srv**). A alternativa seria repetir em silêncio uma senha que pode ter sido recusada.
 
+**Conexão fechada.** Por TCP, o gateway também pode recusar fechando a conexão, como no [primeiro login](#gateways). Se ela se fecha depois de o login da renovação sair e antes de o gateway usar a chave nova, conta como recusa, com o mesmo fim de motivo (**inf**). O token só conta assim até a mensagem de chaves do gateway: depois dela é uma queda comum, e ele vai de novo na volta. O custo: o servidor da comunidade leva [até 60 s](#renovação-das-chaves) para usar a chave nova, e o que recomeça nesse minuto termina a Sessão que só tem a senha.
+
 ## Sondagem, queda e despedida
 
 A sondagem é um pacote de dados com este conteúdo no lugar do IP (**rfc**): `2a 18 7b f3 64 1e b4 cb 07 ed 2d 0a 98 1f c7 48`. Não tem resposta: cada lado manda a sua.
@@ -380,12 +382,12 @@ Por TCP, ou sem o id do par, não há como mudar de endereço: só o prazo encur
 
 ### Reabertura do túnel
 
-O que vale para os três Engines está no [contrato da Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexão-automática). No OpenVPN não há túnel sem login: reabrir é fazer outra conexão completa, pelos [gateways do arquivo](#gateways), do primeiro em diante. Com um token, ela começa pelo gateway da Sessão, que é quem o deu, e segue pelos que vêm depois: os outros só o aceitam se o administrador repetiu neles o `auth-gen-token-secret`. IP, rotas e DNS são os que ela trouxer. No lugar da senha vai:
+O que vale para os três Engines está no [contrato da Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexão-automática). No OpenVPN não há túnel sem login: reabrir é fazer outra conexão completa, pelos [gateways do arquivo](#gateways), do primeiro em diante. Com um token, ela começa pelo gateway da Sessão, que é quem o deu, e segue pelos que vêm depois: os outros só o aceitam se o administrador repetiu neles o `auth-gen-token-secret`. De um nome com vários endereços, o da Sessão vai primeiro, se o nome ainda o devolve. A exceção é o [`RESTART,[N]`](#sondagem-queda-e-despedida): ela começa pelo `remote` seguinte, e o token que ele recuse não volta ao gateway que o deu. IP, rotas e DNS são os que ela trouxer. No lugar da senha vai:
 
 - **o token**, o último que o gateway mandou, também num Profile que conectou com código;
 - **nada além do certificado**, num Profile que só tem ele, mesmo que o gateway tenha mandado um token.
 
-Sem token, ou com ele recusado, o login é refeito em silêncio com a senha, só num Profile que conectou sem código. Nos outros, a Sessão termina com `cause: expired`. O 2.7 com `auth-gen-token-secret` aceita o token depois de recomeçar; sem essa opção, e sempre no 2.4, o servidor que recomeçou o recusa (**srv**).
+Sem token, ou com ele recusado, o login é refeito em silêncio com a senha, só num Profile que conectou sem código. Nos outros, a Sessão termina com `cause: expired`. Cada login em silêncio é uma passada pelos gateways do arquivo: como no primeiro, o que se cala depois da senha dá a vez ao seguinte, que também a recebe. O 2.7 com `auth-gen-token-secret` aceita o token depois de recomeçar; sem essa opção, e sempre no 2.4, o servidor que recomeçou o recusa (**srv**).
 
 | Na volta | Com o token | Com a senha |
 |---|---|---|
@@ -397,6 +399,8 @@ Sem token, ou com ele recusado, o login é refeito em silêncio com a senha, só
 | `RESTART`, falha da rede, silêncio ou configuração que não serve, depois das credenciais | tenta de novo | tenta de novo, até 3 logins na janela, com os que deram certo |
 
 A conexão fechada pode ser a recusa da senha, e por isso não se repete; a que se perde por erro da rede, não (**inf**).
+
+**Espera.** A volta com o token ou só com o certificado é um login no gateway e não conta no teto dos três. Para um túnel que volta assim e logo cai não girar no ritmo da rede, a primeira tentativa de cada queda seguinte espera 1 s, dobrando até 15 s, ou uma troca de rede, até o túnel ficar 1 minuto de pé. A espera nunca passa da metade do que resta da janela: toda queda nela tem ao menos uma tentativa. Com a senha, e nos outros Engines, a primeira sai sempre na hora.
 
 ## Conferido com o openvpn da comunidade
 

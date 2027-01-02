@@ -97,9 +97,9 @@ struct Window {
     deadline: Duration,
     /// Os que deram certo e os que falharam depois de a senha sair.
     logins: u32,
-    /// A espera antes da próxima tentativa; None na primeira da janela. O túnel que volta não a zera, para um que cai em
-    /// seguida não girar no ritmo da rede.
-    wait: Option<Duration>,
+    /// A espera antes da primeira tentativa da próxima queda, só depois de um túnel que a pede (`Tunnel::with_pause`): um
+    /// que volta e logo cai não gira no ritmo da rede.
+    pause: Option<Duration>,
 }
 
 /// Uma tentativa da reconexão que não trouxe o túnel de volta.
@@ -570,15 +570,8 @@ impl Session {
             r = engine.login(credentials, &waiting) => match r {
                 Ok(()) => {}
                 Err(LoginError::Refused(e)) => return End::Refused(e),
-                Err(
-                    LoginError::Failed(e)
-                    | LoginError::MaybeRefused(e)
-                    | LoginError::Spent(e)
-                    | LoginError::Unwanted(e)
-                    | LoginError::NeedsOtp(e)
-                    | LoginError::Unsupported(e),
-                ) => return End::Failed(e),
                 Err(LoginError::NeedsOption(e, options)) => return End::NeedsOption(e, options),
+                Err(error) => return End::Failed(error.reason()),
             },
             _ = cancel.notified() => return End::Stopped,
         };
@@ -609,12 +602,20 @@ impl Session {
             if (self.awake)().saturating_sub(up) >= self.reconnect.stable {
                 current = None;
             }
-            let window = current.get_or_insert_with(|| Window { deadline: (self.awake)() + self.reconnect.window, logins: 0, wait: None });
+            let window = current.get_or_insert_with(|| Window { deadline: (self.awake)() + self.reconnect.window, logins: 0, pause: None });
             opened = match self.resume(profile, engine, credentials, silent, cause, reason, &mut login_started, window, cancel).await {
                 Ok(opened) => opened,
                 Err(end) => return end,
             };
+            if opened.2.pauses() {
+                window.pause = Some(self.longer(window.pause));
+            }
         }
+    }
+
+    /// A espera que vem depois desta.
+    fn longer(&self, wait: Option<Duration>) -> Duration {
+        wait.map_or(self.reconnect.first_wait, |wait| (wait * 2).min(self.reconnect.max_wait))
     }
 
     /// Aplica a rede do túnel aberto, anuncia `connected` e acompanha o túnel até ele cair, expirar ou
@@ -773,8 +774,8 @@ impl Session {
         }
     }
 
-    /// Tenta até o túnel voltar, a reconexão desistir ou a janela acabar: a primeira tentativa da janela na hora,
-    /// as seguintes depois de uma espera que dobra, ou logo depois de uma troca de rede.
+    /// Tenta até o túnel voltar, a reconexão desistir ou a janela acabar: a primeira tentativa na hora, salvo com
+    /// `Window::pause`, as seguintes depois de uma espera que dobra, ou logo depois de uma troca de rede.
     #[allow(clippy::too_many_arguments)]
     async fn retry<E: Engine>(
         &self,
@@ -789,15 +790,17 @@ impl Session {
         // Na expiração a autenticação já acabou: direto ao login.
         let mut need_login = expired;
         let (deadline, mut last) = (window.deadline, reason);
+        // A pausa nunca toma todo o resto da janela: a queda tem ao menos uma tentativa.
+        let mut wait = window.pause.map(|pause| pause.min(deadline.saturating_sub((self.awake)()) / 2));
         loop {
-            if let Some(wait) = window.wait {
+            if let Some(wait) = wait {
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
                     _ = self.network_settled() => self.log("network changed: trying to reconnect now"),
                     _ = self.awake_until(deadline) => break,
                 }
             }
-            window.wait = Some(window.wait.map_or(self.reconnect.first_wait, |wait| (wait * 2).min(self.reconnect.max_wait)));
+            wait = Some(self.longer(wait));
             let attempt = tokio::select! {
                 biased;
                 r = self.attempt(engine, credentials, silent, &mut need_login, login_started, window) => r,
@@ -901,9 +904,7 @@ impl Session {
                 self.log(format!("automatic login without an answer: {}", e));
                 Err(Retry::GiveUp(End::Lost("The gateway may have refused the saved password; connect again".into(), Cause::Expired)))
             }
-            Err(LoginError::Failed(e) | LoginError::Spent(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e) | LoginError::NeedsOption(e, _)) => {
-                Err(Retry::Later(e))
-            }
+            Err(error) => Err(Retry::Later(error.reason())),
         }
     }
 
@@ -2553,17 +2554,22 @@ mod tests {
         assert_eq!(gw.logouts(), 0);
     }
 
+    /// A espera é de cada queda: a seguinte começa na hora, ainda que a volta anterior tenha demorado.
     #[tokio::test]
-    async fn tunnel_that_comes_back_and_drops_waits_longer_each_time() {
-        let reconnect = Reconnect { first_wait: Duration::from_millis(200), max_wait: Duration::from_millis(400), ..quick_reconnect() };
+    async fn each_drop_is_answered_at_once_however_long_the_last_one_took() {
+        let reconnect = Reconnect { first_wait: Duration::from_secs(2), max_wait: Duration::from_secs(60), ..quick_reconnect() };
         let (gw, mut c, _os, _, _) = resumable(GatewayOptions::default(), |s| s.with_reconnect(reconnect), None).await;
-        for wait in [0, 200, 400, 400] {
+        for offline in [true, false, false] {
+            gw.set_offline(offline);
             gw.close_tunnel();
             assert_resuming(&mut c).await;
+            if offline {
+                wait_until("no attempt with the gateway out", || gw.offline_attempts() > 0).await;
+                gw.set_offline(false);
+            }
             let dropped = Instant::now();
             assert_back(&mut c).await;
-            // Com folga para o tempo de o aviso da queda chegar ao teste.
-            assert!(dropped.elapsed() + Duration::from_millis(50) >= Duration::from_millis(wait), "{:?} of {} ms", dropped.elapsed(), wait);
+            assert!(offline || dropped.elapsed() < Duration::from_secs(1), "{:?}", dropped.elapsed());
         }
         assert_eq!(gw.logins(), 1);
     }

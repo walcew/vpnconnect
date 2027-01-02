@@ -49,7 +49,10 @@ pub enum Cmd {
         gateway could not be reached for 5 minutes or the tunnel kept dropping. An OpenVPN session that another connection \
         would not fix ends at once with \"tunnel-dropped\", and the reason says what to fix: the gateway compresses packets, its \
         compression setting does not match the .ovpn file, it may use another cipher, or it does not want this client back. \
-        One whose gateway refuses the password when the keys are renewed ends at once with \"expired\".\n\n\
+        One whose gateway refuses the password when the keys are renewed ends at once with \"expired\". \
+        \"Could not reconnect after 3 automatic logins\" means that the password went to an OpenVPN gateway three times \
+        and the login failed each time: read the rest of the reason before you connect again, because the gateway may \
+        be refusing it.\n\n\
         With --json, prints the Helper's state as-is (state, profile_id, resuming, ip, since, expires_at, \
         dns_servers, dns_suffixes, full_tunnel, url, prompt, hidden, reason, cause, cert_digest, login_options; only the fields of the \
         current state) plus \"profile\": {\"id\", \"name\"}, or null when no session is active. \"name\" is \

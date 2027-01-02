@@ -2,6 +2,7 @@
 //! O que o login produz (cookie, chave de sessão) fica dentro do Engine.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -91,6 +92,15 @@ pub enum LoginError {
     NeedsOption(String, Vec<LoginOption>),
 }
 
+impl LoginError {
+    pub fn reason(self) -> String {
+        match self {
+            Self::Refused(reason) | Self::MaybeRefused(reason) | Self::Spent(reason) | Self::Unwanted(reason) | Self::Failed(reason) => reason,
+            Self::NeedsOtp(reason) | Self::Unsupported(reason) | Self::NeedsOption(reason, _) => reason,
+        }
+    }
+}
+
 /// Por que a abertura do túnel falhou.
 pub enum TunnelError {
     /// O gateway recusou a autenticação do login, que precisa ser refeito. No Fortinet: a
@@ -121,6 +131,8 @@ pub struct Tuning {
     pub max_packets: Option<u32>,
     /// OpenVPN: age como se o endereço local mudasse a cada troca de rede, o que em loopback nunca acontece.
     pub roams: bool,
+    /// OpenVPN: os endereços do nome de um gateway, no lugar dos que o sistema devolve: em loopback, é um só.
+    pub addresses: Option<&'static [SocketAddr]>,
 }
 
 /// Por que outra conexão com a mesma autenticação não traria o túnel de volta. Só no `Token` a Reconexão automática ainda age.
@@ -158,12 +170,13 @@ pub struct Tunnel {
     /// Pede à task que se despeça do gateway pelo túnel e termine.
     stop: Option<Arc<Notify>>,
     hopeless: Arc<OnceLock<Hopeless>>,
+    pauses: bool,
 }
 
 impl Tunnel {
     /// `task` conduz o túnel e devolve o motivo da queda; `probe` dispara uma sondagem imediata.
     pub fn new(task: JoinHandle<String>, probe: Arc<Notify>) -> Self {
-        Self { task, probe, stop: None, hopeless: Arc::default() }
+        Self { task, probe, stop: None, hopeless: Arc::default(), pauses: false }
     }
 
     /// Para o Engine cujo túnel tem despedida (o `disconnect` do Check Point): `close` notifica
@@ -182,6 +195,17 @@ impl Tunnel {
 
     pub fn hopeless(&self) -> Option<Hopeless> {
         self.hopeless.get().copied()
+    }
+
+    /// Para o Engine em que reabrir o túnel é outro login no gateway (OpenVPN), fora do teto dos que levam a senha: se este
+    /// logo cair, a Reconexão automática espera antes de tentar de novo.
+    pub fn with_pause(mut self) -> Self {
+        self.pauses = true;
+        self
+    }
+
+    pub fn pauses(&self) -> bool {
+        self.pauses
     }
 
     /// Fecha o túnel. Com `stop`, a task tem até `deadline` para se despedir do gateway; depois

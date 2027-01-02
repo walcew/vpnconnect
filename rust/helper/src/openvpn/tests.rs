@@ -2,7 +2,7 @@
 
 mod interop;
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use super::link;
 use crate::engine::Tuning;
 use crate::net::Route;
 use crate::profile::{Proto, Remote};
-use crate::session::{Event, Session, State};
+use crate::session::{Event, Reconnect, Session, State};
 use crate::testing::fake_gateway::{FakeGateway, GatewayOptions, PROFILE_ID};
 use crate::testing::fake_openvpn::*;
 use crate::testing::fake_os::{FakeOs, OsCall};
@@ -1386,6 +1386,49 @@ async fn gateway_that_never_uses_the_new_key_may_have_refused_the_login() {
     }
 }
 
+/// Por TCP, a recusa da renovação também pode ser só a conexão fechada, antes ou depois da mensagem de chaves do gateway:
+/// até ele usar a chave nova, não há como saber, e a senha não vai de novo.
+#[tokio::test]
+async fn connection_closed_during_the_renewal_may_be_a_refused_login() {
+    let token = format!("{},auth-token t0ken", PUSH);
+    let reason = "Tunnel dropped: Connection closed by the gateway: it may have refused the login when the keys were renewed; connect again";
+    let new_code = format!("{} with a new code", reason);
+    for (second, password, push, otp, sent, end) in [
+        (Answer::HangUp, PASSWORD, PUSH, None, &[PASSWORD][..], Some(reason)),
+        (Answer::Accept, PASSWORD, PUSH, None, &[PASSWORD], Some(reason)),
+        // O token recusado não é a senha, que vai no lugar dele se o login não levou um código.
+        (Answer::HangUp, PASSWORD, &token, None, &["t0ken", PASSWORD], None),
+        (Answer::HangUp, PASSWORD, &token, Some("482913"), &["t0ken"], Some(&new_code)),
+        // Com as chaves trocadas, o mais provável é que o gateway só tenha saído, e o token ainda serve.
+        (Answer::Accept, PASSWORD, &token, Some("482913"), &["t0ken", "t0ken"], None),
+        // Só com o certificado não há senha que ele recuse.
+        (Answer::HangUp, "", PUSH, None, &["", ""], None),
+    ] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![push.into()], answers: vec![Answer::Accept, second], ..Default::default() }).await;
+        let cmd = match otp {
+            Some(_) => static_cmd(&gw, otp),
+            None if password.is_empty() => connect_cmd(certificate_profile(&gw), "", &gw.client_key),
+            None => connect_cmd(gw.profile(), password, ""),
+        };
+        let (mut c, _iface, os) = up_with(resumable(cmd), Tuning::default()).await;
+        gw.renew_keys();
+        if let Answer::Accept = second {
+            while gw.logins().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            gw.hang_up();
+        }
+        match end {
+            Some(reason) => {
+                assert_gives_up(&mut c, "expired", reason).await;
+                assert!(os.applied().is_empty(), "{:?}", os.applied());
+            }
+            None => drop(assert_back(&mut c).await),
+        }
+        assert_eq!(gw.logins()[1..].iter().map(|login| &login.password[..]).collect::<Vec<_>>(), sent);
+    }
+}
+
 #[tokio::test]
 async fn renewal_the_gateway_ignores_is_tried_again_while_the_tunnel_goes_on() {
     let gw = FakeOpenVpn::start(OpenVpnOptions { deaf_renewals: 2, ..Default::default() }).await;
@@ -2410,6 +2453,27 @@ async fn tunnel_reopens_with_the_certificate_alone() {
     assert!(gw.logins().iter().all(|login| login.certificate && login.password.is_empty()));
 }
 
+/// Sem a senha não há teto de logins: o túnel que volta e logo cai espera cada vez mais antes da nova tentativa. A espera
+/// nunca toma o fim da janela inteiro: com o gateway no ar, a Sessão volta.
+#[tokio::test]
+async fn tunnel_that_comes_back_without_the_password_and_drops_waits_longer_each_time() {
+    let ms = Duration::from_millis;
+    let growing = Reconnect { first_wait: ms(200), max_wait: ms(400), ..quick_reconnect() };
+    let short_window = Reconnect { window: ms(3000), first_wait: ms(60_000), max_wait: ms(60_000), ..quick_reconnect() };
+    for (reconnect, waits) in [(growing, [0, 200, 400, 400]), (short_window, [0, 500, 200, 50])] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+        let (path, _session) = start_session(allow_all(), Session::new(Arc::new(FakeOs::default())).with_reconnect(reconnect)).await;
+        let mut c = client(&path).await;
+        connect(&mut c, resumable(connect_cmd(certificate_profile(&gw), "", &gw.client_key))).await;
+        for wait in waits {
+            let dropped = Instant::now();
+            gw.hang_up();
+            assert_back(&mut c).await;
+            assert!(dropped.elapsed() >= ms(wait), "{:?} of {} ms", dropped.elapsed(), wait);
+        }
+    }
+}
+
 /// Token recusado não é senha recusada: o login em silêncio a leva uma vez. Se o login pediu um código, a Sessão termina.
 #[tokio::test]
 async fn refused_token_gives_way_to_the_password_unless_the_login_took_a_code() {
@@ -2560,6 +2624,27 @@ async fn token_goes_first_to_the_gateway_that_gave_it() {
         }
         assert!(first.logins().is_empty() && second.logins()[1..].iter().all(|login| login.password == "t0ken"));
     }
+}
+
+/// O mesmo vale entre os endereços de um nome só: a volta começa pelo que deu o token, e não pelo primeiro que o sistema diz.
+#[tokio::test]
+async fn token_goes_first_to_the_address_that_gave_it() {
+    let first = FakeOpenVpn::start(OpenVpnOptions { udp: true, password: true, ..Default::default() }).await;
+    let second = FakeOpenVpn::start(OpenVpnOptions { udp: true, push: vec![format!("{},auth-token t0ken", PUSH)], ..Default::default() }).await;
+    let mut cmd = resumable(static_cmd(&second, Some("482913")));
+    cmd["profile"]["openvpn"]["ca"] = json!([first.ca(), second.ca()]);
+    first.close_port().await;
+    let addresses: &[SocketAddr] = Box::leak(Box::new([&first, &second].map(|gw| (Ipv4Addr::LOCALHOST, gw.port).into())));
+    let (mut c, _iface, _os) = up_with(cmd, Tuning { addresses: Some(addresses), ..Default::default() }).await;
+    first.reopen_port().await;
+    for _ in 0..2 {
+        second.say("RESTART");
+        assert_back(&mut c).await;
+        second.send_ip(EXIT.to_vec());
+        assert_back(&mut c).await;
+    }
+    assert!(first.logins().is_empty(), "{:?}", first.logins());
+    assert!(second.logins()[1..].iter().all(|login| login.password == "t0ken"));
 }
 
 /// O gateway diz por que sai, pelo canal de controle ou, com o túnel por UDP, pelo de dados. O texto é dele, e chega limpo.
