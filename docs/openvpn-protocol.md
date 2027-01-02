@@ -317,11 +317,11 @@ Corre junto do túnel, na mesma sessão. Os pacotes e a sondagem não esperam po
 - Os dois servidores seguem mandando com a anterior por um tempo depois de ter a nova: o menor entre o `hand-window`, de 60 s, e a metade do `reneg-sec` (**srv**).
 - O Engine manda com a anterior até receber o primeiro pacote com a nova, porque o gateway pode ainda estar decidindo o login. Se não chega nenhum pacote dele em 60 s, passa à nova (**inf**). Ele também passa quando outra renovação começa, porque o gateway só guarda duas chaves.
 - O 2.4 que deixa a decisão do login para depois só usa e aceita a chave nova quando a renovação seguinte começa (**srv**). Até lá, os dois lados seguem com a anterior.
-- Se a renovação foi pela conta de pacotes, a anterior já passou dela e pode ir até 2³¹, a metade dos números. Ali o Engine começa outra renovação (**inf**).
+- Se a renovação foi pela conta de pacotes, a anterior já passou dela e pode ir até 2³¹, a metade dos números. Ali o Engine começa outra renovação (**inf**). Com os maiores pacotes, são entre 2³⁷ e 2³⁸ blocos, acima dos 2³⁶ que a conta de 2²⁹ respeita no AES-GCM: a vantagem de quem ataca a cifra passa dos 2⁻⁵⁷ desse limite a uns 2⁻⁵⁴. Sem a folga, o tráfego se perderia com uma chave que o gateway ainda não aceita.
 - Para receber valem as duas, cada uma com o contador e a janela de repetição dela.
 - A anterior é apagada 3600 s depois do pedido, o `tran-window` do openvpn (**doc**), ou quando a renovação seguinte termina.
 
-**Sem resposta.** Cada tentativa tem 60 s. Passado o prazo, sai outra, enquanto a chave em uso vale: 3600 s desde a primeira. Depois, a Sessão cai com `Tunnel dropped: Could not renew the keys: The gateway did not answer in time`. Se a senha já tinha ido, não há outra tentativa, que a repetiria: a queda é na hora, e o motivo acrescenta `it may have refused the login` (**inf**). É uma queda comum, e a Reconexão automática age.
+**Sem resposta.** Cada tentativa tem 60 s. Passado o prazo, sai outra, enquanto a chave em uso vale: 3600 s desde a primeira. Depois, a Sessão cai com `Tunnel dropped: Could not renew the keys: The gateway did not answer in time`. Se a senha já tinha ido, não há outra tentativa, que a repetiria a cada 60 s sem saber se ela foi recusada: a queda é na hora, e o motivo acrescenta `it may have refused the login` (**inf**). Nos dois casos é uma queda comum, e a Reconexão automática age. O silêncio costuma ser da rede, porque nenhum dos dois servidores recusa assim (**srv**), e o login dela tem resposta: se o gateway recusar a senha, ela para ali.
 
 ### Login da renovação
 
@@ -337,6 +337,8 @@ Token e senha ficam só na memória do Helper, e nunca vão a log nem a evento.
 **Falha do TLS novo**, como um certificado do gateway que não confere: nada foi recusado, e a senha nem saiu. É uma queda comum, `Tunnel dropped: Could not renew the keys: <motivo>`, e a Reconexão automática age (**inf**).
 
 **O 2.4 não diz que recusou**: termina a troca, segue com a chave anterior e, na renovação seguinte, encerra o cliente; por UDP, só se cala (**srv**). Se, 90 s depois da renovação, o gateway ainda manda com a chave anterior e então o túnel cai, o Engine conta a queda como recusa da senha ou do token: `cause: expired` e `it may have refused the login when the keys were renewed; connect again` no fim do motivo, também com ` with a new code` se o login levou um código (**inf**).
+
+**O limite disso.** O 2.4 que [deixa a decisão do login para depois](#renovação-das-chaves) dá o mesmo sinal com o login aceito (**srv**), e o Engine não tem como separar os dois. Nesse gateway, num Profile com senha, de 90 s depois de cada renovação até a seguinte, qualquer queda termina a Sessão assim, mesmo a que é só da rede, e a Reconexão automática não age. A alternativa seria repetir em silêncio uma senha que pode ter sido recusada.
 
 ## Sondagem, queda e despedida
 

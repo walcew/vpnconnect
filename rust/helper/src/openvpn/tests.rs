@@ -1121,21 +1121,23 @@ async fn keys_the_engine_renews_enter_without_losing_a_packet_even_if_both_sides
         let gw = FakeOpenVpn::start(OpenVpnOptions { udp, password: true, ..Default::default() }).await;
         // A cada 20 pacotes, sem esperar o fim dos números.
         let (_c, mut iface, _os) = up_with(connect_cmd(gw.profile(), PASSWORD, ""), Tuning { max_packets: Some(20), ..Default::default() }).await;
-        for n in 0..200u8 {
-            let used = gw.data_keys();
+        let mut used = Vec::new();
+        // Quantos pacotes saem enquanto uma troca corre depende da máquina. O teto só não deixa o teste sem fim.
+        for n in 0..2000u32 {
+            used = gw.data_keys();
             let key = used.last().copied().unwrap_or_default();
+            if key == 7 {
+                break;
+            }
             if key % 2 == 1 && used.iter().rev().take_while(|k| **k == key).count() == 20 {
                 // Na hora em que o Engine também pede: os dois pedidos podem se cruzar.
                 gw.renew_keys();
             }
-            exchange(&gw, &mut iface, &[n]).await;
-        }
-        let used = gw.data_keys();
-        for key in 0..=7 {
             // O gateway falso confere que nenhum número se repete nem falta.
-            let count = used.iter().filter(|k| **k == key).count();
-            assert!(count > 0 && count < 60, "{} packets with the key {}: {:?}", count, key, used);
+            exchange(&gw, &mut iface, &n.to_be_bytes()).await;
         }
+        used.dedup();
+        assert_eq!(used, [0, 1, 2, 3, 4, 5, 6, 7]);
     }
 }
 
@@ -1376,8 +1378,9 @@ async fn gateway_that_never_uses_the_new_key_may_have_refused_the_login() {
 #[tokio::test]
 async fn renewal_the_gateway_ignores_is_tried_again_while_the_tunnel_goes_on() {
     let gw = FakeOpenVpn::start(OpenVpnOptions { deaf_renewals: 2, ..Default::default() }).await;
-    let (_c, mut iface, _os) = up_with(connect_cmd(gw.profile_with("reneg_sec", json!(1)), PASSWORD, ""), short_login()).await;
+    // Antes da conexão: o prazo da renovação conta do fim do login, e a máquina pode demorar a chegar aqui depois dele.
     let start = Instant::now();
+    let (_c, mut iface, _os) = up_with(connect_cmd(gw.profile_with("reneg_sec", json!(1)), PASSWORD, ""), short_login()).await;
     while gw.logins().len() < 2 {
         exchange(&gw, &mut iface, b"going on").await;
         assert!(start.elapsed() < Duration::from_secs(8), "the renewal was not tried again");
@@ -1408,16 +1411,27 @@ async fn keys_that_are_never_renewed_drop_the_session_when_they_expire() {
     assert_eq!((&state["cause"], &state["reason"]), (&json!("tunnel-dropped"), &json!("Tunnel dropped: Could not renew the keys: The gateway did not answer in time")));
 }
 
-/// O silêncio depois da senha pode ser a recusa dela: outra tentativa a repetiria.
+/// O silêncio depois da senha pode ser a recusa dela: outra tentativa a repetiria. O login da Reconexão automática pode,
+/// porque o gateway o responde.
 #[tokio::test]
 async fn renewal_without_an_answer_after_the_password_drops_the_session() {
-    let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Accept, Answer::Silence], ..Default::default() }).await;
-    let (mut c, _iface, _os) = up_with(connect_cmd(gw.profile(), PASSWORD, ""), short_login()).await;
-    gw.renew_keys();
-    let state = next_state(&mut c).await;
-    let reason = "Tunnel dropped: Could not renew the keys: The gateway did not answer in time: it may have refused the login";
-    assert_eq!((&state["cause"], &state["reason"]), (&json!("tunnel-dropped"), &json!(reason)));
-    assert_eq!(gw.logins().len(), 2);
+    for auto_reconnect in [false, true] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Accept, Answer::Silence], ..Default::default() }).await;
+        let mut cmd = connect_cmd(gw.profile(), PASSWORD, "");
+        cmd["auto_reconnect"] = json!(auto_reconnect);
+        let (mut c, _iface, _os) = up_with(cmd, short_login()).await;
+        gw.renew_keys();
+        let state = next_state(&mut c).await;
+        if auto_reconnect {
+            assert_eq!((&state["state"], &state["resuming"]), (&json!("connecting"), &json!(true)), "{}", state);
+            assert_eq!(next_state(&mut c).await["state"], "connected");
+            assert_eq!(gw.logins().len(), 3);
+        } else {
+            let reason = "Tunnel dropped: Could not renew the keys: The gateway did not answer in time: it may have refused the login";
+            assert_eq!((&state["cause"], &state["reason"]), (&json!("tunnel-dropped"), &json!(reason)));
+            assert_eq!(gw.logins().len(), 2);
+        }
+    }
 }
 
 #[tokio::test]

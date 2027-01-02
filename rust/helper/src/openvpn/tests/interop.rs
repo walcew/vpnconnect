@@ -879,6 +879,10 @@ async fn cipher_the_server_did_not_take_from_the_client_is_named_when_the_tunnel
     }
 }
 
+/// Quantos ICMP echos podem esperar resposta. Depois de uma pausa da máquina, os atrasados saem juntos, e o 2.4 deixa só
+/// 100 pacotes na fila da interface dele: o kernel do servidor perderia os outros, sem culpa de ninguém.
+const MAX_UNANSWERED: usize = 64;
+
 /// Manda um ICMP echo a cada 5 ms até o servidor ler um com a chave de id `last`, e confere que cada um voltou, uma vez só.
 async fn flood_until(tunnel: &mut Tunnel, last: u8) {
     let id = format!(" P_DATA_V2 kid={} ", last);
@@ -886,7 +890,7 @@ async fn flood_until(tunnel: &mut Tunnel, last: u8) {
     let (mut sent, mut back, mut done) = (0u32, HashSet::new(), false);
     while !done || back.len() < sent as usize {
         tokio::select! {
-            _ = ticker.tick(), if !done => {
+            _ = ticker.tick(), if !done && sent as usize - back.len() < MAX_UNANSWERED => {
                 tunnel.iface.tx.send(icmp(8, tunnel.ip, SERVER_IP, &sent.to_be_bytes())).await.unwrap();
                 sent += 1;
             }

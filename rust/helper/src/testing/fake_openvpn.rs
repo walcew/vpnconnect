@@ -902,7 +902,10 @@ impl Peer {
         assert!(acks <= 8, "{} acks in a packet", acks);
         let mut at = 10 + 4 * acks;
         let numbers: Vec<u32> = packet[10..at].chunks(4).map(|n| u32::from_be_bytes(n.try_into().unwrap())).collect();
-        self.unacked.retain(|(id, _)| !numbers.contains(id));
+        // Cada chave tem os seus números: a confirmação atrasada da anterior não vale para os da nova.
+        if packet[0] & 7 == self.key_id {
+            self.unacked.retain(|(id, _)| !numbers.contains(id));
+        }
         if acks > 0 {
             assert_eq!(packet[at..at + 8], SESSION, "acks for another session");
             at += 8;

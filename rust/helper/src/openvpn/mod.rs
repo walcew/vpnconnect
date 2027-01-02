@@ -56,6 +56,8 @@ const RENEW_MARGIN: Duration = Duration::from_secs(1);
 /// abaixo dos 2^36 blocos em que o AES-GCM ainda tem folga.
 const MAX_PACKETS: u32 = 1 << 29;
 /// Quantas vezes essa conta a chave anterior pode somar à espera de o gateway usar a nova: até 2^31, a metade dos números.
+/// Com os maiores pacotes, isso passa dos 2^36 blocos. Vale a pena: a vantagem de quem ataca a cifra passa dos 2^-57
+/// desse limite a uns 2^-54, e sem a folga o tráfego se perderia com uma chave que o gateway ainda não aceita.
 const OLD_KEY_SLACK: u32 = 4;
 /// Quantos códigos seguidos o gateway pode pedir num login.
 const MAX_CHALLENGES: usize = 5;
@@ -976,7 +978,8 @@ impl Established {
             return Err(silent(""));
         }
         if self.channel.new.is_some() && past(Some(self.renewal.attempt_ends)) {
-            // O silêncio pode ser a recusa da senha, que outra tentativa repetiria.
+            // O silêncio pode ser a recusa da senha, e cada tentativa a repetiria sem saber. A Reconexão automática pode
+            // agir: o login dela tem resposta e para na primeira recusa.
             if self.channel.new.take().is_some_and(|new| new.source.is_some()) && !self.renewal.login.password.is_empty() {
                 return Err(silent(": it may have refused the login"));
             }
@@ -1147,7 +1150,8 @@ impl engine::Engine for OpenVpn {
             let unanswered = established.sending().is_unanswered();
             let renewal = &established.renewal;
             if renewal.unused && !renewal.login.password.is_empty() && over.get().is_none() {
-                // Um login em silêncio repetiria a senha.
+                // O gateway estava vivo e nunca usou a chave nova, que é como o 2.4 recusa: um login em silêncio repetiria
+                // a senha.
                 let _ = over.set(Hopeless::Login);
                 return format!("{}: it may have refused the login when the keys were renewed; {}", reason, renewal.connect_again());
             }
