@@ -24,6 +24,9 @@ md-5 = "0.10"
 # O tls-crypt do OpenVPN usa o AES-CTR, que o ring não expõe.
 aes = "0.8"
 ctr = "0.9"
+# Duas cifras do canal de dados do OpenVPN que o ring não tem: o AES-CBC e o AES-GCM com chave de 192 bits.
+cbc = { version = "0.1", features = ["alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 x509-parser = "0.18.1"
 data-encoding = "2.12.0"
 roxmltree = "0.21"

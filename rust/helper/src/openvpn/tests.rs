@@ -98,6 +98,82 @@ async fn password_login_connects_by_udp_and_packets_flow_both_ways() {
     assert!(os.applied().is_empty(), "{:?}", os.applied());
 }
 
+/// As cifras que o cliente anuncia para este Profile, e se ele se diz capaz de trocar as duas AES-GCM.
+async fn announced_ciphers(file: Value) -> (String, bool) {
+    let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+    let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+    let mut profile = gw.profile();
+    profile["openvpn"].as_object_mut().unwrap().extend(file.as_object().unwrap().clone());
+    connect(&mut client(&path).await, connect_cmd(profile, PASSWORD, "")).await;
+    let info = gw.logins().remove(0).peer_info;
+    let ciphers = info.lines().find_map(|l| l.strip_prefix("IV_CIPHERS=")).expect("no list of ciphers");
+    (ciphers.into(), info.contains("IV_NCP=2\n"))
+}
+
+#[tokio::test]
+async fn only_the_ciphers_of_the_file_are_announced() {
+    for (file, ciphers, both_gcm) in [
+        (json!({}), "AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305", true),
+        // Sem a lista, a única do arquivo entra com as do protocolo.
+        (json!({"cipher": "AES-256-CBC"}), "AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC", true),
+        (json!({"cipher": "AES-256-CBC", "data_ciphers": ["AES-128-GCM", "AES-256-GCM"]}), "AES-256-GCM:AES-128-GCM", true),
+        (json!({"data_ciphers": ["CHACHA20-POLY1305", "AES-256-GCM"]}), "AES-256-GCM:CHACHA20-POLY1305", false),
+        (json!({"data_ciphers": ["AES-192-GCM", "BF-CBC"]}), "AES-192-GCM", false),
+        (json!({"data_ciphers": ["AES-128-CBC", "AES-192-CBC", "AES-256-CBC"]}), "AES-256-CBC:AES-192-CBC:AES-128-CBC", false),
+    ] {
+        assert_eq!(announced_ciphers(file.clone()).await, (ciphers.to_string(), both_gcm), "{}", file);
+    }
+}
+
+/// Sem o nome da cifra no `PUSH_REPLY`, como num gateway que não negocia.
+const PUSH_NO_CIPHER: &str = "PUSH_REPLY,topology subnet,ifconfig 10.8.0.6 255.255.255.0,peer-id 7";
+
+#[tokio::test]
+async fn aes_cbc_carries_packets_with_each_key_size_and_digest() {
+    for cipher in ["AES-128-CBC", "AES-192-CBC", "AES-256-CBC"] {
+        for digest in ["SHA1", "SHA256", "SHA384", "SHA512"] {
+            let pushed = format!("{},cipher {}", PUSH_NO_CIPHER, cipher);
+            for (push, field) in [
+                (PUSH_NO_CIPHER, "cipher"),
+                (PUSH_NO_CIPHER, "data_ciphers_fallback"),
+                // O formato antigo do pacote, sem o id do par.
+                (PUSH_NO_CIPHER.trim_end_matches(",peer-id 7"), "cipher"),
+                (&pushed, "data_ciphers"),
+            ] {
+                let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![push.into()], cipher, digest, ..Default::default() }).await;
+                let (path, _session, os) = start_with_os(FakeOs::default()).await;
+                let mut profile = gw.profile_with(field, if field == "data_ciphers" { json!([cipher]) } else { json!(cipher) });
+                // O SHA-1 é o do arquivo sem `auth`.
+                profile["openvpn"]["auth"] = if digest == "SHA1" { Value::Null } else { json!(digest) };
+                let (state, _) = connect(&mut client(&path).await, connect_cmd(profile, PASSWORD, "")).await;
+                assert_eq!(state["state"], "connected", "{} {}: {}", cipher, digest, state);
+                let mut iface = os.take_packets();
+                // Um bloco inteiro de tamanhos: o preenchimento vai de 1 a 16 bytes.
+                for len in 0..16 {
+                    iface.tx.send(ip_packet(&vec![9; len])).await.unwrap();
+                    assert_eq!(gw.recv().await, ip_packet(&vec![9; len]));
+                    gw.send_ip(ip_packet(&vec![8; len]));
+                    assert_eq!(inbound(&mut iface).await, ip_packet(&vec![8; len]));
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn forged_malformed_and_repeated_aes_cbc_packets_are_dropped() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![PUSH_NO_CIPHER.into()], cipher: "AES-256-CBC", ..Default::default() }).await;
+    let (path, _session, os) = start_with_os(FakeOs::default()).await;
+    let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile_with("cipher", json!("AES-256-CBC")), PASSWORD, "")).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+    let mut iface = os.take_packets();
+    gw.send_bad_cbc();
+    gw.send_twice(ip_packet(b"once"));
+    gw.send_ip(ip_packet(b"last"));
+    assert_eq!(inbound(&mut iface).await, ip_packet(b"once"));
+    assert_eq!(inbound(&mut iface).await, ip_packet(b"last"));
+}
+
 /// A camada de rede só leva IPv4, e o sistema põe na frente o IPv6 de um nome que tem os dois.
 #[tokio::test]
 async fn gateway_name_with_both_addresses_is_reached_by_ipv4() {
@@ -134,7 +210,7 @@ async fn certificate_login_sends_no_user_or_password_and_identifies_as_vpn_conne
     assert!(login.certificate);
     assert_eq!((login.username.as_str(), login.password.as_str()), ("", ""));
     assert!(login.options.starts_with("V4,dev-type tun,tun-mtu 1500,proto TCPv4_CLIENT,cipher AES-256-GCM,"), "{}", login.options);
-    assert_eq!(login.peer_info, format!("IV_GUI_VER=VPN Connect {}\nIV_PROTO=138\nIV_NCP=2\nIV_CIPHERS=AES-256-GCM:AES-128-GCM\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(login.peer_info, format!("IV_GUI_VER=VPN Connect {}\nIV_PROTO=138\nIV_NCP=2\nIV_CIPHERS=AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305\n", env!("CARGO_PKG_VERSION")));
     assert_eq!(disconnect(&mut c).await["reason"], Value::Null);
 }
 
@@ -522,7 +598,9 @@ async fn configuration_in_several_parts_is_joined() {
 /// Um gateway que não negocia a cifra compara a linha de opções com a dele e avisa no log se ela difere.
 #[tokio::test]
 async fn options_announce_the_fallback_cipher_of_the_file() {
-    for (fallback, announced) in [("aes-128-gcm", "cipher AES-128-GCM,auth [null-digest],keysize 128,"), ("BF-CBC", "cipher AES-256-GCM,auth [null-digest],keysize 256,")] {
+    for (fallback, announced) in [("aes-128-gcm", "cipher AES-128-GCM,auth [null-digest],keysize 128,"), ("BF-CBC", "cipher AES-256-GCM,auth [null-digest],keysize 256,"),
+        // Em CBC, o `auth` é o HMAC dos pacotes.
+        ("AES-192-CBC", "cipher AES-192-CBC,auth SHA1,keysize 192,")] {
         let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
         let (path, _session, _os) = start_with_os(FakeOs::default()).await;
         let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile_with("cipher", json!(fallback)), PASSWORD, "")).await;
@@ -696,13 +774,17 @@ async fn packets_flow_both_ways_with_keys_from_the_prf_and_from_the_tls_exporter
         "peer-id 7,cipher AES-128-GCM",
         // Sem o id do par, o formato antigo do pacote.
         "cipher AES-256-GCM",
+        "peer-id 7,cipher AES-192-GCM",
+        "peer-id 7,cipher CHACHA20-POLY1305",
+        "cipher CHACHA20-POLY1305",
         "peer-id 7,cipher AES-256-GCM,key-derivation tls-ekm",
         "peer-id 7,cipher AES-128-GCM,protocol-flags tls-ekm",
     ] {
         for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
             let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![format!("{},{}", base, options)], tls: vec![version], ..Default::default() }).await;
             let (path, _session, os) = start_with_os(FakeOs::default()).await;
-            let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile(), PASSWORD, "")).await;
+            let ciphers = json!(["AES-256-GCM", "AES-192-GCM", "AES-128-GCM", "CHACHA20-POLY1305"]);
+            let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile_with("data_ciphers", ciphers), PASSWORD, "")).await;
             assert_eq!(state["state"], "connected", "{}: {}", options, state);
             let mut iface = os.take_packets();
             for content in [&b"first"[..], b"second"] {
@@ -1178,7 +1260,8 @@ async fn what_the_engine_does_not_do_yet_is_refused_before_any_connection() {
     for (field, value, reason) in [
         ("remotes", json!([]), "The Profile has no gateway"),
         ("remotes", json!([{"host": "127.0.0.1", "port": gw.port, "proto": "tcp"}, {"host": "bad host", "port": 1, "proto": "udp"}]), "Invalid host: bad host"),
-        ("data_ciphers", json!(["AES-256-CBC", "CHACHA20-POLY1305"]), "None of the Profile's ciphers is supported yet: AES-256-CBC, CHACHA20-POLY1305"),
+        ("data_ciphers", json!(["BF-CBC", "CAMELLIA-256-GCM"]), "None of the Profile's ciphers is supported: BF-CBC, CAMELLIA-256-GCM"),
+        ("auth", json!("MD5"), "The digest MD5 is not supported"),
         ("compress", json!("stub-v2"), "This gateway uses compression framing, which is not supported yet"),
         ("static_challenge", json!({"text": "Code", "echo": true}), "This gateway asks for a code along with the password, which is not supported yet"),
         ("ca", json!([]), "The Profile has no certificate authority to check the gateway with"),
@@ -1253,10 +1336,10 @@ async fn gateway_cipher_outside_the_file_and_compression_end_the_login() {
         let state = failed_login(options, |gw| connect_cmd(gw.profile_with("data_ciphers", json!(["AES-256-GCM"])), PASSWORD, "")).await;
         assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(reason)));
     }
-    // Sem negociação e com uma cifra que o Engine ainda não fala, o motivo diz qual.
+    // Sem negociação e com uma cifra que o Engine não fala, o motivo diz qual.
     let options = OpenVpnOptions { push: vec![PUSH.replace(",cipher AES-256-GCM", "")], ..Default::default() };
-    let state = failed_login(options, |gw| connect_cmd(gw.profile_with("cipher", json!("AES-256-CBC")), PASSWORD, "")).await;
-    assert_eq!(state["reason"], "The cipher AES-256-CBC is not supported yet");
+    let state = failed_login(options, |gw| connect_cmd(gw.profile_with("cipher", json!("BF-CBC")), PASSWORD, "")).await;
+    assert_eq!(state["reason"], "The cipher BF-CBC is not supported");
 }
 
 #[tokio::test]

@@ -20,6 +20,17 @@ const STATIC_KEY_LEN: usize = 256;
 /// embrulhada de novo. Os seguintes continuam a partir dele.
 const RESEND_SUPPORTED: u32 = 0x0f00_0000;
 
+/// O HMAC do `auth` do arquivo; sem ele, vale o SHA-1.
+pub fn digest(name: Option<&str>) -> Result<hmac::Algorithm, String> {
+    Ok(match name {
+        None | Some("SHA1") => HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+        Some("SHA256") => HMAC_SHA256,
+        Some("SHA384") => HMAC_SHA384,
+        Some("SHA512") => HMAC_SHA512,
+        Some(other) => return Err(format!("The digest {} is not supported", clean(other))),
+    })
+}
+
 /// A chave de um sentido.
 #[derive(Clone)]
 struct Direction {
@@ -46,8 +57,8 @@ pub struct ControlKey {
 }
 
 impl ControlKey {
-    /// `key`, em base64, é a do cofre. `digest` é o `auth` do arquivo, que só o `tls-auth` usa.
-    pub fn new(file: &profile::ControlKey, digest: Option<&str>, key: Option<&str>) -> Result<Self, String> {
+    /// `key`, em base64, é a do cofre. `digest` é o do arquivo, que aqui só o `tls-auth` usa.
+    pub fn new(file: &profile::ControlKey, digest: hmac::Algorithm, key: Option<&str>) -> Result<Self, String> {
         let crypt = match file.kind.as_str() {
             "tls-auth" => false,
             "tls-crypt" | "tls-crypt-v2" => true,
@@ -60,14 +71,8 @@ impl ControlKey {
             (false, Some(1)) | (true, _) => (1, 0),
             (false, Some(other)) => return Err(format!("Invalid key direction: {}", other)),
         };
-        let (algorithm, mac_len) = match digest {
-            _ if crypt => (HMAC_SHA256, 32),
-            None | Some("SHA1") => (HMAC_SHA1_FOR_LEGACY_USE_ONLY, 20),
-            Some("SHA256") => (HMAC_SHA256, 32),
-            Some("SHA384") => (HMAC_SHA384, 48),
-            Some("SHA512") => (HMAC_SHA512, 64),
-            Some(other) => return Err(format!("The digest {} is not supported", clean(other))),
-        };
+        let algorithm = if crypt { HMAC_SHA256 } else { digest };
+        let mac_len = algorithm.digest_algorithm().output_len();
         let key = key.filter(|k| !k.is_empty()).ok_or_else(|| format!("The Profile needs its {} key", file.kind))?;
         let invalid = || format!("Invalid {} key", file.kind);
         let mut key = BASE64.decode(key.as_bytes()).map_err(|_| invalid())?;
