@@ -543,6 +543,21 @@ fn an_openvpn_profile_with_a_certificate_only_connects_without_user_or_password(
     assert_eq!(request["private_key"], BASE64.encode(&key(2375)));
 }
 
+/// O Helper recusaria o código: pedi-lo gastaria um à toa.
+#[test]
+fn a_profile_that_needs_a_code_with_the_password_is_refused_before_the_code_is_asked() {
+    let home = Home::new();
+    let out = home.import(&office().replace("auth-user-pass\n", "auth-user-pass\nstatic-challenge \"Enter the code\" 1\n"), &["--name", "Office", "--username", "john.doe"]);
+    assert_eq!((out.status.code(), &json_out(&out)["otp_required"]), (Some(0), &json!(true)), "{}", text(&out.stderr));
+    let helper = FakeHelper::idle(&home.socket(), vec![]);
+    for flags in [&[][..], &["--otp", "123456"]] {
+        let out = home.run(&[&["connect", "Office", "--json"], flags].concat());
+        assert_refused(&out, 1, "CONNECT_FAILED");
+        assert_eq!(refusal_of(&out), "This gateway asks for a code along with the password, which is not supported yet");
+    }
+    assert_eq!(helper.commands(), [""; 0]);
+}
+
 #[test]
 fn a_key_missing_from_the_vault_stops_the_connect_before_the_helper() {
     for (item, name) in [("key", "private key"), ("control-key", "control channel key")] {

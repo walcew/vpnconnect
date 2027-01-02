@@ -1389,15 +1389,25 @@ fn an_openvpn_profile_shows_in_the_window_survives_a_save_and_connects_with_its_
     }
 }
 
-/// Sem a chave no cofre não há o que mandar ao gateway.
+/// Sem a chave no cofre não há o que mandar ao gateway, e o código junto da senha ainda não é atendido: nenhum dos dois
+/// chega ao Helper, e o código nem é pedido.
 #[test]
-fn an_openvpn_profile_without_its_key_in_the_vault_says_so() {
-    let openvpn = crate::models::OpenVpn { cert: vec!["AQ==".into()], ..Default::default() };
-    let profile = VpnProfile { engine: Engine::Openvpn, auth_type: AuthType::Certificate, openvpn: Some(openvpn), ..profile("alpha") };
-    let (shell, helper) = Shell::with_helper(&[profile], idle());
-    shell.until("the Helper", |s| !header(s).buttons.is_empty() && header(s).buttons[0].enabled);
-    shell.press("Connect");
-    let s = shell.until("the reason", |s| header(s).tone == Tone::Failed);
-    assert!(header(&s).subtitle.contains("No private key stored for profile 'alpha'. Import its .ovpn file again."), "{:?}", header(&s));
-    assert!(!helper.commands().contains(&"connect".to_string()));
+fn an_openvpn_profile_that_cannot_connect_says_why_before_asking_for_a_code() {
+    use crate::models::{OpenVpn, StaticChallenge};
+    let no_key = OpenVpn { cert: vec!["AQ==".into()], ..Default::default() };
+    let with_code = OpenVpn { static_challenge: Some(StaticChallenge { text: "Code".into(), echo: true }), ..Default::default() };
+    for (openvpn, auth_type, reason) in [
+        (no_key, AuthType::Certificate, "No private key stored for profile 'alpha'. Import its .ovpn file again."),
+        (with_code, AuthType::Password, "This gateway asks for a code along with the password, which is not supported yet"),
+    ] {
+        let otp_required = openvpn.static_challenge.is_some();
+        let profile = VpnProfile { engine: Engine::Openvpn, auth_type, username: Some("j.doe".into()), otp_required, openvpn: Some(openvpn), ..profile("alpha") };
+        let (shell, helper) = Shell::with_helper(&[profile], idle());
+        std::fs::write(shell.dir.join("vpn-alpha"), "pw").unwrap();
+        shell.until("the Helper", |s| !header(s).buttons.is_empty() && header(s).buttons[0].enabled);
+        shell.press("Connect");
+        let s = shell.until("the reason", |s| s.request.is_some() || header(s).tone == Tone::Failed);
+        assert!(s.request.is_none() && header(&s).subtitle.contains(reason), "{:?}", header(&s));
+        assert!(!helper.commands().contains(&"connect".to_string()));
+    }
 }
