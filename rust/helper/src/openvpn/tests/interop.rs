@@ -546,9 +546,11 @@ async fn configuration_in_several_parts_reaches_the_network() {
 #[tokio::test]
 #[ignore = "runs the openvpn server in docker"]
 async fn idle_session_stays_up_by_the_pings_of_both_sides() {
-    let scenario = Scenario { name: "keepalive", server: "keepalive 1 4\nverb 7", ..PLAIN };
-    for (version, udp) in scenario.runs() {
-        let mut tunnel = Tunnel::open(&scenario, version, udp).await;
+    let plain = Scenario { name: "keepalive", server: "keepalive 1 4\nverb 7", ..PLAIN };
+    // O enquadramento de compressão vale também para a sondagem.
+    let framed = Scenario { name: "keepalive with comp-lzo no", server: "keepalive 1 4\nverb 7\ncomp-lzo no", client: |cmd| set(cmd, "compress", json!("lzo")), ..PLAIN };
+    for (scenario, (version, udp)) in [plain, framed].iter().flat_map(|s| s.runs().map(move |run| (s, run))) {
+        let mut tunnel = Tunnel::open(scenario, version, udp).await;
         tokio::time::sleep(Duration::from_secs(10)).await;
         tunnel.echo(b"still up").await;
         // Qualquer pacote conta como vida; o servidor diz se reconheceu a sondagem.
