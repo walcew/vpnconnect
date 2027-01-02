@@ -11,14 +11,15 @@ use crate::validation::is_valid_hostname;
 use crate::LogFn;
 
 const DEFAULT_MTU: u32 = 1500;
-/// O pacote cifrado cabe inteiro numa rede física de 1500. Por UDP, saem os cabeçalhos do IP e do UDP; por TCP, o
-/// IP, o TCP com as opções e o tamanho que o protocolo põe antes de cada pacote.
-const MAX_MTU_UDP: u32 = 1500 - 20 - 8 - data::OVERHEAD as u32;
+/// O pacote cifrado cabe inteiro na rede física. Por UDP, conta-se com os 1492 do PPPoE, onde ele sairia em dois
+/// fragmentos, e saem os cabeçalhos do IP e do UDP. Por TCP, que se ajusta sozinho à rede, são 1500, e saem o IP, o
+/// TCP com as opções e o tamanho que o protocolo põe antes de cada pacote.
+const MAX_MTU_UDP: u32 = 1492 - 20 - 8 - data::OVERHEAD as u32;
 const MAX_MTU_TCP: u32 = 1500 - 20 - 32 - 2 - data::OVERHEAD as u32;
 /// O menor que o IPv4 garante.
 const MIN_MTU: u32 = 576;
-/// Itens de uma lista, que pode ter milhares, que uma linha mostra.
-const MAX_LISTED: usize = 20;
+/// Opções ignoradas que uma linha do log mostra.
+const MAX_LOGGED: usize = 20;
 /// O `ping-restart` do protocolo para quem não diz outro, em segundos.
 const DEFAULT_PING_RESTART: u32 = 120;
 
@@ -117,8 +118,14 @@ impl Settings {
                 [] => {}
             }
         }
-        for (what, options) in ignored {
-            log(format!("ignoring from the gateway {}: {}", what, listed(options)));
+        for (what, mut options) in ignored {
+            // O gateway pode mandar milhares.
+            let left_out = options.len().saturating_sub(MAX_LOGGED);
+            if left_out > 0 {
+                options.truncate(MAX_LOGGED);
+                options.push(format!("and {} more", left_out));
+            }
+            log(format!("ignoring from the gateway {}: {}", what, options.join("; ")));
         }
         for route in &file.routes {
             add(&mut tunnel.routes, file_route(route)?);
@@ -142,16 +149,6 @@ impl Settings {
             exit_notices: number("explicit-exit-notify").or(file.explicit_exit_notify).unwrap_or(1).min(MAX_EXIT_NOTICES),
         })
     }
-}
-
-/// Os itens numa linha, até o teto, e quantos ficaram de fora.
-fn listed(mut items: Vec<String>) -> String {
-    let left_out = items.len().saturating_sub(MAX_LISTED);
-    if left_out > 0 {
-        items.truncate(MAX_LISTED);
-        items.push(format!("and {} more", left_out));
-    }
-    items.join("; ")
 }
 
 /// Uma rota do arquivo, em CIDR. Ao contrário das Redes pela VPN, a /0 vale.

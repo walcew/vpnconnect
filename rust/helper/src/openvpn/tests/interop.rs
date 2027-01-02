@@ -24,8 +24,8 @@ const EXITED: &str = "openvpn-exited";
 /// O que toda configuração tem; o `verb 6` põe no log cada pacote, com o tipo dele.
 const BASE: &str = "port 1194\ndev tun\nserver 10.8.0.0 255.255.255.0\ndh none\nkeepalive 10 60\nverb 6\n";
 
-/// O maior datagrama que uma rede física de 1500 leva inteiro.
-const MAX_DATAGRAM: usize = 1472;
+/// O maior datagrama que uma rede física de 1492, a do PPPoE, leva inteiro.
+const MAX_DATAGRAM: usize = 1464;
 /// O lado de dentro do contêiner do `relay`: datagramas pela stdin e pela stdout, cada um atrás do tamanho dele.
 const RELAY: &str = r#"
 import socket, sys, threading
@@ -412,8 +412,8 @@ async fn every_scenario_connects_and_exchanges_packets_both_ways() {
         for (version, udp) in scenario.runs() {
             let mut tunnel = Tunnel::open(&scenario, version, udp).await;
             tunnel.echo(b"first").await;
-            // O maior pacote que o MTU deixa passar, e que por UDP enche um datagrama sem passar da rede de 1500.
-            let mtu = if udp { 1448 } else { 1422 };
+            // O maior pacote que o MTU deixa passar, e que por UDP enche um datagrama sem passar da rede de 1492.
+            let mtu = if udp { 1440 } else { 1422 };
             tunnel.echo(&vec![7; mtu - 28]).await;
             let largest = tunnel.server.largest.clone();
             let log = tunnel.close().await;

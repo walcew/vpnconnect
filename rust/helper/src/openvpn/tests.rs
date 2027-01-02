@@ -658,10 +658,10 @@ async fn interface_mtu_is_the_smaller_of_the_configured_one_and_what_fits_the_ph
     }
 }
 
-/// O gateway falso recusa um datagrama maior que os 1472 bytes que uma rede de 1500 leva sem fragmentar.
+/// O gateway falso recusa um datagrama maior que os 1464 bytes que uma rede de 1492, a do PPPoE, leva sem fragmentar.
 #[tokio::test]
 async fn interface_mtu_by_udp_fills_the_physical_network_without_fragments() {
-    for (file, mtu) in [(Value::Null, 1448), (json!(1300), 1300)] {
+    for (file, mtu) in [(Value::Null, 1440), (json!(1300), 1300)] {
         let gw = FakeOpenVpn::start(OpenVpnOptions { udp: true, ..Default::default() }).await;
         let (path, _session, os) = start_with_os(FakeOs::default()).await;
         let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile_with("tun_mtu", file), PASSWORD, "")).await;

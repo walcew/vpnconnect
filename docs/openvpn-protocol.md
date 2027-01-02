@@ -192,7 +192,7 @@ O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids 
 | `redirect-gateway` | Full tunnel, salvo com a opção `!ipv4` |
 | `dhcp-option DNS <ip>` | servidor de DNS |
 | `dhcp-option DOMAIN`, `DOMAIN-SEARCH` ou `ADAPTER_DOMAIN_SUFFIX` | sufixo do split DNS |
-| `tun-mtu <n>` | o MTU, entre 576 e 1448 por UDP ou 1422 por TCP |
+| `tun-mtu <n>` | o MTU, entre 576 e 1440 por UDP ou 1422 por TCP |
 | `ping <s>`, `ping-restart <s>` | a sondagem e o prazo sem resposta |
 | `peer-id <n>` | o id do par; com ele os dados saem em `DATA_V2` |
 | `cipher <nome>` | a cifra, que tem de ser uma das oferecidas |
@@ -206,7 +206,7 @@ O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids 
 - **O Profile prevalece.** As Redes pela VPN substituem as rotas, e os domínios, os sufixos; isso é da camada de rede, igual nos três Engines.
 - **Cifra.** Se o gateway não mandar nenhuma, vale a `data-ciphers-fallback` do arquivo ou, sem ela, a `cipher`. Se não for AES-GCM, é erro.
 - **O que fica de fora** vai para o log numa linha por motivo: IPv6, rota por fora da VPN, DNS que não é IPv4, domínio inválido. A linha mostra até 20 opções e quantas mais houve. De uma opção sem uso aqui só o nome aparece, porque o valor pode ser segredo, como o de `auth-token`.
-- **MTU.** O teto faz o pacote cifrado caber numa rede física de 1500 sem fragmentar: dos 1500 saem os 24 bytes do canal de dados e, por UDP, os 28 do IP e do UDP, o que dá 1448; por TCP, os 52 do IP e do TCP com as opções e os 2 do tamanho, o que dá 1422. Isso ocupa o lugar do `mssfix`, que não tem efeito aqui. Com 1448, o maior datagrama tem 1472 bytes nos dois sentidos (**srv**).
+- **MTU.** O teto faz o pacote cifrado caber na rede física sem fragmentar. Por UDP, ela é a de 1492 do PPPoE: saem os 24 bytes do canal de dados e os 28 do IP e do UDP, o que dá 1440. Por TCP, que se ajusta sozinho, é a de 1500: saem os 24, os 52 do IP e do TCP com as opções e os 2 do tamanho, o que dá 1422. Isso ocupa o lugar do `mssfix`, que não tem efeito aqui. Com 1440, o maior datagrama tem 1464 bytes nos dois sentidos (**srv**).
 
 ## Canal de dados
 

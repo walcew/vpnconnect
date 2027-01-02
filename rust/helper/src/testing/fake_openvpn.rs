@@ -41,8 +41,8 @@ pub const PING: [u8; 16] = [0x2a, 0x18, 0x7b, 0xf3, 0x64, 0x1e, 0xb4, 0xcb, 0x07
 
 /// O conteúdo do aviso de saída que vai pelo canal de dados.
 pub const EXIT: [u8; 17] = [0x28, 0x7f, 0x34, 0x6b, 0xd4, 0xef, 0x7a, 0x81, 0x2d, 0x56, 0xb8, 0xd3, 0xaf, 0xc5, 0x45, 0x9c, 6];
-/// O maior datagrama que uma rede física de 1500 leva inteiro: saem os cabeçalhos do IP e do UDP.
-const MAX_DATAGRAM: usize = 1472;
+/// O maior datagrama que uma rede física de 1492, a do PPPoE, leva inteiro: saem os cabeçalhos do IP e do UDP.
+const MAX_DATAGRAM: usize = 1464;
 /// Espera do gateway para mandar de novo, por UDP, o que o cliente não confirmou.
 const RESEND: Duration = Duration::from_millis(200);
 
