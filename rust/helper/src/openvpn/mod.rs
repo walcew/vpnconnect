@@ -103,11 +103,20 @@ pub struct OpenVpn {
     established: Mutex<Option<Established>>,
     /// Com que reabrir o túnel que caiu, no lugar da senha; None pede um login à sessão.
     reopens_with: Arc<Mutex<Option<Login>>>,
-    /// Por onde a conexão seguinte começa, se o gateway disse: por ele (0) ou pelo que vem depois dele (1).
-    starts_at: Arc<Mutex<Option<(Remote, usize)>>>,
+    /// Por onde a conexão seguinte começa, em relação ao gateway da anterior; None segue a ordem do arquivo.
+    starts_at: Arc<Mutex<Option<(Remote, First)>>>,
+    /// A senha já saiu neste login, para algum gateway.
+    password_out: AtomicBool,
     /// O túnel anterior caiu sem resposta de um gateway que pode estar com outra cifra (`other_cipher`).
     doubted: Arc<AtomicBool>,
     log: LogFn,
+}
+
+/// O gateway por onde a conexão seguinte começa: o mesmo ou o que vem depois dele no arquivo.
+#[derive(Clone, Copy, PartialEq)]
+enum First {
+    Same,
+    Next,
 }
 
 /// O que a mensagem de chaves leva para o gateway conferir; vazio no login só por certificado.
@@ -115,8 +124,6 @@ pub struct OpenVpn {
 struct Login {
     username: String,
     password: String,
-    /// A senha leva um código de uso único, que não pode ir a mais nenhum gateway.
-    with_code: bool,
     /// O login da Sessão levou um código, e outro pede um novo, ainda que aqui vá um token.
     took_code: bool,
     /// A senha é o token do gateway.
@@ -124,6 +131,11 @@ struct Login {
 }
 
 impl Login {
+    /// A senha leva um código de uso único, que não pode ir a mais nenhum gateway.
+    fn with_code(&self) -> bool {
+        self.took_code && !self.is_token
+    }
+
     /// Guarda o token que o gateway manda para valer no lugar da senha enquanto a Sessão durar.
     fn take_token<'a>(&mut self, options: impl Iterator<Item = &'a str> + Clone) {
         let value = |name| options.clone().filter_map(|o| o.split_once(' ')).filter(|(n, _)| *n == name).last().map(|(_, value)| value.trim());
@@ -132,7 +144,7 @@ impl Login {
             self.username = user.unwrap_or_else(|| std::mem::take(&mut self.username));
             // Sem um usuário, o login é só por certificado, e o token não tem onde entrar.
             if !self.username.is_empty() {
-                (self.password, self.with_code, self.is_token) = (token.into(), false, true);
+                (self.password, self.is_token) = (token.into(), true);
             }
         }
     }
@@ -170,7 +182,7 @@ impl Challenge {
 
     fn answer(self, code: &str) -> Login {
         let password = format!("CRV1::{}::{}", self.state_id, code);
-        Login { username: self.username, password, with_code: true, took_code: true, is_token: false }
+        Login { username: self.username, password, took_code: true, is_token: false }
     }
 }
 
@@ -202,6 +214,7 @@ impl Failure {
         match self {
             Self::Network(reason) | Self::Halt(reason) => reason,
             Self::Login(LoginError::Refused(reason) | LoginError::MaybeRefused(reason) | LoginError::Failed(reason)) => reason,
+            Self::Login(LoginError::Spent(reason) | LoginError::Unwanted(reason)) => reason,
             Self::Login(LoginError::NeedsOtp(reason) | LoginError::Unsupported(reason) | LoginError::NeedsOption(reason, _)) => reason,
             Self::Challenge(_) => "The gateway asked for a code".into(),
         }
@@ -260,6 +273,7 @@ impl OpenVpn {
             roams: tuning.roams,
             reopens_with: Arc::default(),
             starts_at: Arc::default(),
+            password_out: AtomicBool::default(),
             doubted: Arc::default(),
             log,
             file,
@@ -311,7 +325,7 @@ impl OpenVpn {
         let code = credentials.otp.as_deref().map(str::trim).filter(|code| !code.is_empty());
         let code = code.ok_or_else(|| LoginError::NeedsOtp("This gateway asks for a code along with the password, and none was given".into()))?;
         let password = format!("SCRV1:{}:{}", BASE64.encode(credentials.password.as_bytes()), BASE64.encode(code.as_bytes()));
-        Ok(Login { username, password, with_code: true, took_code: true, is_token: false })
+        Ok(Login { username, password, took_code: true, is_token: false })
     }
 
     /// Tenta os gateways do arquivo, um a um, até um aceitar o login. Sem `waiting`, um que peça um código encerra a tentativa.
@@ -320,9 +334,9 @@ impl OpenVpn {
         if self.file.remote_random {
             shuffle(&mut remotes)?;
         }
-        if let Some((last, skip)) = &*self.starts_at.lock().unwrap() {
+        if let Some((last, first)) = &*self.starts_at.lock().unwrap() {
             if let Some(at) = remotes.iter().position(|r| r == last) {
-                remotes.rotate_left(at + skip);
+                remotes.rotate_left(at + usize::from(*first == First::Next));
             }
         }
         let mut failures = Vec::new();
@@ -331,8 +345,7 @@ impl OpenVpn {
             match self.try_gateway(remote, login, waiting).await {
                 Ok(established) => return Ok(established),
                 Err(Failure::Login(error)) => return Err(error),
-                // Mandado embora no meio do login, repeti-lo também não serve.
-                Err(Failure::Halt(reason)) => return Err(LoginError::MaybeRefused(reason)),
+                Err(Failure::Halt(reason)) => return Err(LoginError::Unwanted(reason)),
                 Err(Failure::Challenge(_)) => return Err(LoginError::NeedsOtp("The gateway kept asking for another code".into())),
                 Err(Failure::Network(reason)) => {
                     (self.log)(format!("gateway {}: {}", remote, reason));
@@ -354,7 +367,8 @@ impl OpenVpn {
         let login = self.reopens_with.lock().unwrap().clone();
         let login = login.ok_or_else(|| TunnelError::Refused("The gateway gave no token to reopen the tunnel with".into()))?;
         self.connect(&login, None).await.map_err(|error| match error {
-            LoginError::Failed(reason) => TunnelError::Failed(reason),
+            LoginError::Failed(reason) | LoginError::Spent(reason) => TunnelError::Failed(reason),
+            LoginError::Unwanted(reason) => TunnelError::Unwanted(reason),
             // O token não é a senha: a recusa dele não conta contra a conta da pessoa, e o login em silêncio ainda pode servir.
             // Sem resposta, ele também não se repete: o 2.4 o entrega como senha a quem confere o login.
             LoginError::Refused(reason)
@@ -424,11 +438,11 @@ impl OpenVpn {
         };
         let negotiated = within(Instant::now() + self.login_timeout, negotiated).await.map_err(|failure| match failure {
             // O gateway que se cala pode ter gastado o código.
-            Failure::Network(reason) if login.with_code => Failure::end(format!("{}: connect again with a new code", reason)),
+            Failure::Network(reason) if login.with_code() => Failure::end(format!("{}: connect again with a new code", reason)),
             failure => failure,
         })?;
         let (settings, renewal, other_cipher) = negotiated;
-        Ok(Established { remote: remote.clone(), channel, settings, renewal, other_cipher, starts_at: None, roams: self.roams, log: self.log.clone() })
+        Ok(Established { remote: remote.clone(), channel, settings, renewal, other_cipher, first: None, roams: self.roams, log: self.log.clone() })
     }
 
     /// Troca as chaves, com as credenciais, e espera a configuração. Devolve também a dúvida sobre a cifra (`other_cipher`).
@@ -436,6 +450,7 @@ impl OpenVpn {
         let ours = key_source()?;
         let proto = channel.link.proto();
         let message = key_message(&ours, &self.options(self.line_cipher(), proto), login, &peer_info(&self.ciphers))?;
+        self.password_out.store(true, Ordering::Relaxed);
         channel.say(&message).await.map_err(Failure::Network)?;
         let message = loop {
             match channel.key.messages.pop_front() {
@@ -634,8 +649,8 @@ fn check_refusal(message: &[u8]) -> Result<(), Failure> {
 }
 
 /// O gateway encerra a conexão e diz por quê: `RESTART` e `EXIT` contam como queda, e o `HALT` não quer a volta. Com o
-/// `RESTART`, vem também por onde recomeçar: pelo mesmo gateway (0) ou, com a opção `N`, pelo seguinte (1).
-fn farewell(message: &[u8]) -> Option<(Failure, Option<usize>)> {
+/// `RESTART`, vem também por onde recomeçar: pelo mesmo gateway ou, com a opção `N`, pelo seguinte.
+fn farewell(message: &[u8]) -> Option<(Failure, Option<First>)> {
     let text = String::from_utf8_lossy(message);
     let text = text.trim_end_matches('\0');
     let (kind, rest) = text.split_once(',').unwrap_or((text, ""));
@@ -643,7 +658,10 @@ fn farewell(message: &[u8]) -> Option<(Failure, Option<usize>)> {
     let said = clean(said.trim_start_matches(','));
     let with = |what: &str| if said.is_empty() { what.to_string() } else { format!("{}: {}", what, said) };
     match kind {
-        "RESTART" => Some((Failure::Network(with("The gateway asked to reconnect")), Some(usize::from(flags.contains('N'))))),
+        "RESTART" => {
+            let first = if flags.contains('N') { First::Next } else { First::Same };
+            Some((Failure::Network(with("The gateway asked to reconnect")), Some(first)))
+        }
         "EXIT" => Some((Failure::Network(with("The gateway left the session")), None)),
         "HALT" => Some((Failure::Halt(with("The gateway ended the session and does not want this client back")), None)),
         _ => None,
@@ -907,7 +925,7 @@ struct Established {
     /// O que dizer se o gateway não responder: ele pode estar com outra cifra, sem ter como saber antes dos pacotes dele.
     other_cipher: Option<String>,
     /// O que o gateway disse ao encerrar sobre por onde recomeçar (`farewell`).
-    starts_at: Option<usize>,
+    first: Option<First>,
     roams: bool,
     log: LogFn,
 }
@@ -945,9 +963,10 @@ impl Established {
         Ok(())
     }
 
-    /// O gateway encerrou a conexão e disse por quê: nem a cifra nem um login recusado em silêncio são suspeitos.
-    fn left(&mut self, (failure, starts_at): (Failure, Option<usize>)) -> Failure {
-        (self.starts_at, self.other_cipher, self.renewal.unused) = (starts_at, None, false);
+    /// O gateway encerrou a conexão e disse por quê: a cifra não é suspeita, e não há a quem avisar da saída. O login de uma
+    /// renovação que ele nunca usou continua suspeito.
+    fn left(&mut self, (failure, first): (Failure, Option<First>)) -> Failure {
+        (self.first, self.other_cipher, self.settings.exit_notices) = (first, None, 0);
         failure
     }
 
@@ -1216,8 +1235,8 @@ fn dropped(failure: Failure, renewal: &Renewal, hopeless: &OnceLock<Hopeless>) -
 }
 
 /// Conduz o túnel até ele cair e devolve o motivo. Uma sondagem sai depois de `ping` sem nada mandar e a
-/// cada `probe`; `ping-restart` sem ouvir o gateway derruba o túnel, ou, depois de um `probe`, dois `ping`. `stop` avisa o gateway da saída e termina.
-/// `hopeless` sai preenchido se outra conexão não traria o túnel de volta.
+/// cada `probe`; `ping-restart` sem ouvir o gateway derruba o túnel, ou, depois de um `probe`, dois `ping`. `stop` avisa
+/// o gateway da saída e termina. `hopeless` sai preenchido se outra conexão com a mesma autenticação não serve.
 async fn run(
     established: &mut Established,
     hopeless: &OnceLock<Hopeless>,
@@ -1312,9 +1331,13 @@ async fn run(
 impl engine::Engine for OpenVpn {
     async fn login(&mut self, credentials: &Credentials, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<(), LoginError> {
         let login = self.first_login(credentials)?;
-        let mut established = self.connect(&login, Some(waiting)).await?;
+        self.password_out.store(false, Ordering::Relaxed);
+        let mut established = self.connect(&login, Some(waiting)).await.map_err(|error| match error {
+            LoginError::Failed(reason) if self.password_out.load(Ordering::Relaxed) => LoginError::Spent(reason),
+            error => error,
+        })?;
         let login = &mut established.renewal.login;
-        if login.with_code {
+        if login.with_code() {
             // O código já foi usado: uma renovação sem token leva só a senha.
             (login.username, login.password) = (self.username.clone(), credentials.password.clone());
         }
@@ -1340,10 +1363,13 @@ impl engine::Engine for OpenVpn {
         let (reopens_with, starts_at) = (self.reopens_with.clone(), self.starts_at.clone());
         let task = tokio::spawn(async move {
             let reason = run(&mut established, &over, probing, stopping, to_iface, from_iface).await;
-            *reopens_with.lock().unwrap() = established.renewal.reopens_with();
-            *starts_at.lock().unwrap() = established.starts_at.map(|skip| (established.remote.clone(), skip));
+            let login = established.renewal.reopens_with();
+            // O token, em geral, só vale no gateway que o deu.
+            let same = login.as_ref().filter(|login| login.is_token).map(|_| First::Same);
+            *starts_at.lock().unwrap() = established.first.or(same).map(|first| (established.remote.clone(), first));
+            *reopens_with.lock().unwrap() = login;
             // Quem desiste é o Engine: o gateway está vivo e, por UDP, só sabe da saída pelo aviso.
-            if over.get().is_some() && says_goodbye {
+            if over.get().is_some() && established.says_goodbye() {
                 let _ = tokio::time::timeout(GOODBYE_TIMEOUT, established.say_goodbye()).await;
             }
             let unanswered = established.sending().is_unanswered();

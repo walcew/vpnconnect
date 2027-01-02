@@ -1356,11 +1356,14 @@ async fn keep_the_old_key(gw: &FakeOpenVpn, iface: &mut crate::net::Packets) {
 /// O openvpn 2.4 não diz que recusou: segue com a chave anterior e um dia fecha a conexão.
 #[tokio::test]
 async fn gateway_that_never_uses_the_new_key_may_have_refused_the_login() {
-    for (password, otp, cause, reason) in [
-        (PASSWORD, None, "expired", "Tunnel dropped: Connection closed by the gateway: it may have refused the login when the keys were renewed; connect again"),
-        (PASSWORD, Some("482913"), "expired", "Tunnel dropped: Connection closed by the gateway: it may have refused the login when the keys were renewed; connect again with a new code"),
+    for (password, otp, notice, cause, reason) in [
+        (PASSWORD, None, None, "expired", "Tunnel dropped: Connection closed by the gateway: it may have refused the login when the keys were renewed; connect again"),
+        (PASSWORD, Some("482913"), None, "expired", "Tunnel dropped: Connection closed by the gateway: it may have refused the login when the keys were renewed; connect again with a new code"),
+        // O motivo que ele dá para sair não diz nada do login da renovação.
+        (PASSWORD, None, Some("RESTART"), "expired", "Tunnel dropped: The gateway asked to reconnect: it may have refused the login when the keys were renewed; connect again"),
+        (PASSWORD, None, Some("EXIT"), "expired", "Tunnel dropped: The gateway left the session: it may have refused the login when the keys were renewed; connect again"),
         // Só com o certificado não há senha que ele recuse.
-        ("", None, "tunnel-dropped", "Tunnel dropped: Connection closed by the gateway"),
+        ("", None, None, "tunnel-dropped", "Tunnel dropped: Connection closed by the gateway"),
     ] {
         let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
         let mut cmd = match otp {
@@ -1373,7 +1376,10 @@ async fn gateway_that_never_uses_the_new_key_may_have_refused_the_login() {
         gw.renew_keys();
         keep_the_old_key(&gw, &mut iface).await;
         assert_eq!(gw.data_keys(), [0; 9]);
-        gw.hang_up();
+        match notice {
+            Some(notice) => gw.say(notice),
+            None => gw.hang_up(),
+        }
         let state = next_state(&mut c).await;
         assert_eq!((&state["state"], &state["cause"], &state["reason"]), (&json!("disconnected"), &json!(cause), &json!(reason)));
         assert_eq!(gw.logins().len(), 2);
@@ -2376,8 +2382,8 @@ fn credentials(gw: &FakeOpenVpn) -> Vec<(String, String)> {
 #[tokio::test]
 async fn tunnel_reopens_with_the_token_of_the_gateway() {
     let push = format!("{},auth-token t0ken,auth-token-user YW5hLnRva2Vu", PUSH);
-    for (udp, otp) in [(false, None), (false, Some("482913"))] {
-        let gw = FakeOpenVpn::start(OpenVpnOptions { udp, push: vec![push.clone()], ..Default::default() }).await;
+    for otp in [None, Some("482913")] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![push.clone()], ..Default::default() }).await;
         let cmd = if otp.is_some() { static_cmd(&gw, otp) } else { connect_cmd(gw.profile(), PASSWORD, "") };
         let (mut c, _iface, os) = up_with(resumable(cmd), Tuning::default()).await;
         for _ in 0..2 {
@@ -2456,20 +2462,40 @@ async fn token_refused_at_the_renewal_logs_in_again_with_the_password() {
 }
 
 /// Na volta, a senha recusada encerra a reconexão na hora. A conexão que o gateway fecha depois de a senha sair pode ser a
-/// mesma recusa, e um aviso para parar também encerra.
+/// mesma recusa.
 #[tokio::test]
 async fn password_that_was_or_may_have_been_refused_is_not_repeated() {
     let maybe = "The gateway may have refused the saved password; connect again";
     for (answer, reason) in [
         (Answer::Say("AUTH_FAILED"), "The gateway refused the saved password; connect again"),
         (Answer::HangUp, maybe),
-        (Answer::Say("HALT,maintenance"), maybe),
     ] {
         let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Accept, answer], ..Default::default() }).await;
         let (mut c, _iface, os) = up_with(resumable(connect_cmd(gw.profile(), PASSWORD, "")), Tuning::default()).await;
         gw.hang_up();
         assert_gives_up(&mut c, "expired", reason).await;
         assert_eq!(gw.logins().len(), 2);
+        assert!(os.applied().is_empty(), "{:?}", os.applied());
+    }
+}
+
+/// Depois que a senha sai, a volta que falha também conta nos três logins da janela: cada um pode ser um aviso no celular
+/// da pessoa ou uma recusa que o gateway não disse.
+#[tokio::test]
+async fn silent_logins_that_fail_after_the_password_went_out_stop_at_three() {
+    let unusable = "PUSH_REPLY,ifconfig 10.8.0.6 255.255.255.0,topology subnet,peer-id 7,cipher BF-CBC";
+    for (answer, reason) in [
+        (Answer::Say("RESTART"), "The gateway asked to reconnect: the gateway may have refused the login"),
+        (Answer::Say(unusable), "The gateway picked the cipher BF-CBC, which is weak or not supported"),
+        (Answer::Silence, "The gateway did not answer in time"),
+    ] {
+        let answers = [vec![Answer::Accept], vec![answer; 9]].concat();
+        let gw = FakeOpenVpn::start(OpenVpnOptions { answers, ..Default::default() }).await;
+        let tuning = if let Answer::Silence = answer { short_login() } else { Tuning::default() };
+        let (mut c, _iface, os) = up_with(resumable(connect_cmd(gw.profile(), PASSWORD, "")), tuning).await;
+        gw.hang_up();
+        assert_gives_up(&mut c, "tunnel-dropped", &format!("Could not reconnect after 3 automatic logins: {}", reason)).await;
+        assert_eq!(gw.logins().len(), 4);
         assert!(os.applied().is_empty(), "{:?}", os.applied());
     }
 }
@@ -2515,6 +2541,27 @@ async fn reconnection_goes_through_the_gateways_of_the_file() {
     assert!(applied.contains(&OsCall::AddRoute(route("10.2.0.0/16"))) && !applied.contains(&OsCall::AddRoute(route("10.1.0.0/16"))), "{:?}", applied);
 }
 
+/// O token só vale, em geral, no gateway que o deu: a volta começa por ele, e não pelo primeiro do arquivo.
+#[tokio::test]
+async fn token_goes_first_to_the_gateway_that_gave_it() {
+    for remote_random in [false, true] {
+        let first = FakeOpenVpn::start(OpenVpnOptions { udp: true, password: true, ..Default::default() }).await;
+        let second = FakeOpenVpn::start(OpenVpnOptions { push: vec![format!("{},auth-token t0ken", PUSH)], ..Default::default() }).await;
+        let mut cmd = resumable(several_cmd(&[&first, &second], PASSWORD));
+        cmd["profile"]["openvpn"]["static_challenge"] = json!({"text": "Code", "echo": true});
+        cmd["profile"]["openvpn"]["remote_random"] = json!(remote_random);
+        cmd["otp"] = json!("482913");
+        first.close_port().await;
+        let (mut c, _iface, _os) = up_with(cmd, Tuning::default()).await;
+        first.reopen_port().await;
+        for _ in 0..4 {
+            second.hang_up();
+            assert_back(&mut c).await;
+        }
+        assert!(first.logins().is_empty() && second.logins()[1..].iter().all(|login| login.password == "t0ken"));
+    }
+}
+
 /// O gateway diz por que sai, pelo canal de controle ou, com o túnel por UDP, pelo de dados. O texto é dele, e chega limpo.
 #[tokio::test]
 async fn notice_of_the_gateway_to_restart_or_leave_is_a_drop_with_its_reason() {
@@ -2551,28 +2598,47 @@ async fn gateway_that_sends_the_client_away_ends_the_session() {
         ("HALT", "Tunnel dropped: The gateway ended the session and does not want this client back"),
         ("HALT,blocked by the administrator", "Tunnel dropped: The gateway ended the session and does not want this client back: blocked by the administrator"),
     ] {
-        let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+        for udp in [false, true] {
+            let gw = FakeOpenVpn::start(OpenVpnOptions { udp, ..Default::default() }).await;
+            let (mut c, _iface, _os) = up_with(resumable(connect_cmd(gw.profile(), PASSWORD, "")), Tuning::default()).await;
+            gw.say(notice);
+            let state = next_state(&mut c).await;
+            assert_eq!((&state["state"], &state["cause"], &state["reason"]), (&json!("disconnected"), &json!("tunnel-dropped"), &json!(reason)));
+            assert_eq!(gw.logins().len(), 1);
+            // Quem encerrou foi ele: não há a quem avisar da saída.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(gw.received(), 0);
+        }
+    }
+    // Na volta, em resposta ao token ou à senha, vale o mesmo: depois do token, a senha não vai.
+    let token = format!("{},auth-token t0ken", PUSH);
+    for push in [PUSH, &token] {
+        let answers = vec![Answer::Accept, Answer::Say("HALT,blocked by the administrator")];
+        let gw = FakeOpenVpn::start(OpenVpnOptions { push: vec![push.into()], answers, ..Default::default() }).await;
         let (mut c, _iface, _os) = up_with(resumable(connect_cmd(gw.profile(), PASSWORD, "")), Tuning::default()).await;
-        gw.say(notice);
-        let state = next_state(&mut c).await;
-        assert_eq!((&state["state"], &state["cause"], &state["reason"]), (&json!("disconnected"), &json!("tunnel-dropped"), &json!(reason)));
-        assert_eq!(gw.logins().len(), 1);
+        gw.hang_up();
+        let reason = "Could not reconnect: The gateway ended the session and does not want this client back: blocked by the administrator";
+        assert_gives_up(&mut c, "tunnel-dropped", reason).await;
+        assert_eq!(gw.logins().len(), 2);
     }
 }
 
-/// O `RESTART` diz por onde começar: com `[N]`, pelo gateway seguinte; sem ele, pelo mesmo. Uma queda comum volta à ordem.
+/// O `RESTART` diz por onde começar: com `[N]`, pelo gateway seguinte; sem ele, pelo mesmo. Uma queda comum volta à ordem
+/// do arquivo, salvo com um token, que vai ao gateway que o deu.
 #[tokio::test]
 async fn restart_says_which_gateway_comes_first() {
     for code in [None, Some("482913")] {
-        let token = |ip: &str| OpenVpnOptions { push: vec![format!("{},auth-token t0ken", PUSH.replace("10.8.0.6", ip))], ..Default::default() };
-        let (first, second) = (FakeOpenVpn::start(token("10.8.0.1")).await, FakeOpenVpn::start(token("10.8.0.2")).await);
+        let token = if code.is_some() { ",auth-token t0ken" } else { "" };
+        let options = |ip: &str| OpenVpnOptions { push: vec![PUSH.replace("10.8.0.6", ip) + token], ..Default::default() };
+        let (first, second) = (FakeOpenVpn::start(options("10.8.0.1")).await, FakeOpenVpn::start(options("10.8.0.2")).await);
+        let usual = if code.is_some() { "10.8.0.2" } else { "10.8.0.1" };
         let mut cmd = resumable(several_cmd(&[&first, &second], PASSWORD));
         if let Some(code) = code {
             cmd["profile"]["openvpn"]["static_challenge"] = json!({"text": "Code", "echo": true});
             cmd["otp"] = json!(code);
         }
         let (mut c, _iface, _os) = up_with(cmd, Tuning::default()).await;
-        for (gateway, notice, back) in [(&first, Some("RESTART,[N]"), "10.8.0.2"), (&second, Some("RESTART"), "10.8.0.2"), (&second, None, "10.8.0.1"), (&first, Some("RESTART"), "10.8.0.1")] {
+        for (gateway, notice, back) in [(&first, Some("RESTART,[N]"), "10.8.0.2"), (&second, Some("RESTART"), "10.8.0.2"), (&second, None, usual)] {
             match notice {
                 Some(notice) => gateway.say(notice),
                 None => gateway.hang_up(),

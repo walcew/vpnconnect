@@ -85,9 +85,9 @@ pub enum Cmd {
         down: try again later, then check with the administrator whether the gateway is up and the file is current. The keys \
         are renewed while the session is up, and the gateway checks the login again each time, with the token it gave or the \
         password, never with a used code. If it refuses the password, the session ends with cause \"expired\" and the reason. \
-        After a drop, with auto-reconnect on, the session comes back with that token or with the certificate alone, trying \
-        the gateways of the file again. Without a token that the gateway takes, a session that needed a code ends with cause \
-        \"expired\", and you connect again.\n\n\
+        After a drop, with auto-reconnect on, the session comes back with that token, with the certificate alone or \
+        with the saved password, trying the gateways of the file again. Without a token that the gateway takes, a session \
+        that needed a code ends with cause \"expired\", and you connect again.\n\n\
         If the session comes up in full tunnel (all of this machine's traffic through the VPN), a warning \
         goes to stderr; the exit code is still 0.\n\n\
         SAML (Fortinet or Check Point): opens the login URL in the default browser and prints it on stderr. \
@@ -175,7 +175,8 @@ pub enum Cmd {
         back by itself instead of ending it (state \"connecting\" with \"resuming\": true, then \"connected\" again). It \
         reopens the tunnel and, for a Profile that logs in with a saved password and no OTP, logs in again silently. A \
         Profile that needs the browser, a code or a phone approval is never reconnected by itself: the session ends \
-        \"disconnected\" with the reason and cause \"expired\", and you connect again. An OpenVPN session that another \
+        \"disconnected\" with the reason and cause \"expired\", and you connect again. An OpenVPN session also comes back with \
+        the token the gateway gave, even if the login took a code, or with the certificate alone. One that another \
         connection would not fix also ends: see `status --help`. The setting applies from the next connection, not to a session \
         already up.")]
     Settings(SettingsCmd),

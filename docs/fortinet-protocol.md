@@ -122,7 +122,7 @@ Com `auto_reconnect` no `connect`, a queda do túnel e a expiração de uma Sess
 - **Login em silêncio.** Com o cookie recusado, e só num Profile `auth: "password"` que conectou sem OTP e sem esperar push, o Engine refaz o `login` com as credenciais do `connect` (em memória, nunca em disco), troca o cookie e abre o túnel. Na expiração, o cookie já acabou e o Helper vai direto ao login. Profile SAML, ou com senha e OTP ou push, não refaz o login: a recusa termina a Sessão.
 - **Espera pelo usuário encerra a reconexão.** No login em silêncio, o gateway que exige OTP sem push (`LoginError::NeedsOtp`) ou oferece push (`waiting-push`) encerra a reconexão, que nunca emite um estado `waiting-*`. O SAML não chega a rodar. Senha, OTP ou push recusados (`LoginError::Refused`) também encerram, sem outra tentativa, para o gateway não bloquear a conta. Falha de rede ou de prazo no login segue a espera.
 - **`expires_at`.** Com o mesmo cookie, o `auth-timeout` da configuração conta do início do login original, e `expires_at` continua o mesmo; depois de um login em silêncio, conta do login novo. O `expiring` sai uma vez por `expires_at`. `since` e os contadores de tráfego recomeçam.
-- **Tentativas.** A janela é de 5 minutos de Mac acordado, a primeira tentativa na hora e as seguintes depois de 1 s, dobrando até 15 s, ou logo depois de uma troca de rede. Até três logins em silêncio por janela. A janela só recomeça depois de o túnel ficar 1 minuto de pé.
+- **Tentativas.** A janela é de 5 minutos de Mac acordado, a primeira tentativa dela na hora e as seguintes depois de 1 s, dobrando até 15 s, ou logo depois de uma troca de rede. Se o túnel volta e cai na mesma janela, a espera continua de onde estava. Até três logins em silêncio por janela. A janela só recomeça depois de o túnel ficar 1 minuto de pé.
 - **`disconnect` e `cancel`** durante a reconexão param as tentativas e fazem o logout da seção 4 (prazo de 2 s; com o cookie já recusado, o erro é ignorado).
 
 
@@ -147,10 +147,11 @@ Este é o único lugar do contrato da Reconexão automática: o [protocolo Check
 | OpenVPN: login recusado ao [renovar as chaves](openvpn-protocol.md#login-da-renovação) | `expired` | `Could not renew the keys: <motivo>; connect again`, com ` with a new code` se o login levou um código. Se o recusado é um token e há login em silêncio, ele vem antes |
 | OpenVPN: queda depois de uma renovação que o gateway nunca usou | `expired` | `Tunnel dropped: <motivo da queda>: it may have refused the login when the keys were renewed; connect again`, com ` with a new code` se o login levou um código. O token, como acima |
 | Túnel caiu de novo depois de 3 logins em silêncio na janela | `tunnel-dropped` | `The tunnel kept dropping after 3 automatic logins; connect again` |
+| OpenVPN: o terceiro login em silêncio da janela falhou [depois de a senha sair](openvpn-protocol.md#reabertura-do-túnel) | `tunnel-dropped` | `Could not reconnect after 3 automatic logins: <último erro>` |
 | Janela de 5 minutos sem o túnel voltar | `tunnel-dropped` | `Could not reconnect: <último erro>` |
 | OpenVPN: o gateway comprime | `tunnel-dropped` | `Tunnel dropped: The gateway compresses packets, which is not supported` |
 | OpenVPN: a opção de compressão do gateway não é a do arquivo | `tunnel-dropped` | `Tunnel dropped: The gateway's compression setting does not match the .ovpn file` |
-| OpenVPN: o gateway [não quer o cliente de volta](openvpn-protocol.md#sondagem-queda-e-despedida) | `tunnel-dropped` | `Tunnel dropped: The gateway ended the session and does not want this client back`, com o texto dele no fim |
+| OpenVPN: o gateway [não quer o cliente de volta](openvpn-protocol.md#sondagem-queda-e-despedida) | `tunnel-dropped` | `Tunnel dropped: The gateway ended the session and does not want this client back`, com o texto dele no fim; na volta, com `Could not reconnect` no começo |
 | OpenVPN: segunda queda seguida sem resposta, e o gateway pode estar com outra cifra | `tunnel-dropped` | `Tunnel dropped: <motivo da queda>: it may use the cipher <outra> instead of <a nossa>` |
 
 ## 4. Logout

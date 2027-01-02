@@ -1126,7 +1126,7 @@ fn engine(gw: &FakeCheckpoint) -> super::CheckPoint {
 async fn engine_login(engine: &mut super::CheckPoint) -> Result<(), String> {
     use crate::engine::{Credentials, Engine, LoginError};
     let credentials = Credentials { password: CP_PASSWORD.into(), ..Default::default() };
-    engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::MaybeRefused(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e) | LoginError::NeedsOption(e, _))| e)
+    engine.login(&credentials, &|_| {}).await.map_err(|(LoginError::Refused(e) | LoginError::MaybeRefused(e) | LoginError::Spent(e) | LoginError::Unwanted(e) | LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e) | LoginError::NeedsOption(e, _))| e)
 }
 
 async fn open(engine: &super::CheckPoint) -> Result<crate::engine::Tunnel, TunnelError> {
@@ -1158,7 +1158,7 @@ async fn expired_session_key_is_refused_without_a_new_login() {
     gw.expire_session();
     match open(&engine).await {
         Err(TunnelError::Refused(e)) => assert!(e.starts_with("Gateway refused the tunnel (") && e.contains("201"), "{}", e),
-        Err(TunnelError::Failed(e)) => panic!("failed instead of refused: {}", e),
+        Err(TunnelError::Unwanted(e) | TunnelError::Failed(e)) => panic!("failed instead of refused: {}", e),
         Ok(_) => panic!("expired session key opened the tunnel"),
     }
     assert_eq!(gw.logins(), 1);

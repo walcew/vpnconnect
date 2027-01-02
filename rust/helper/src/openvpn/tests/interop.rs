@@ -1098,22 +1098,22 @@ async fn session_comes_back_after_the_server_restarts() {
     let password = Scenario { login: Login::Password, ..PLAIN };
     let server = |lines: &str| -> &'static str { format!("keepalive 1 4\n{}", lines).leak() };
     let refused = "AUTH_FAILED";
-    for (scenario, token_is_refused) in [
-        (Scenario { name: "restarted, certificate", server: server(""), ..PLAIN }, false),
-        (Scenario { name: "restarted, password", server: server(""), ..password }, false),
+    for (scenario, silent_login, token_is_refused) in [
+        (Scenario { name: "restarted, certificate", server: server(""), ..PLAIN }, false, false),
+        (Scenario { name: "restarted, password", server: server(""), ..password }, true, false),
         // O token é do servidor que o deu: o que recomeça o recusa, e vai a senha.
-        (Scenario { name: "restarted, old token", server: server("auth-gen-token"), ..password }, true),
-        (Scenario { name: "restarted, token", versions: ONLY_STABLE, server: server(&token_key()), ..password }, false),
+        (Scenario { name: "restarted, old token", server: server("auth-gen-token"), ..password }, true, true),
+        (Scenario { name: "restarted, token", versions: ONLY_STABLE, server: server(&token_key()), ..password }, false, false),
         // Com um código no login, só o token traz a Sessão de volta.
-        (Scenario { name: "restarted, code and token", versions: ONLY_STABLE, server: server(&token_key()), ..code }, false),
+        (Scenario { name: "restarted, code and token", versions: ONLY_STABLE, server: server(&token_key()), ..code }, false, false),
     ] {
         for (version, udp) in scenario.runs() {
             let server = Server::start(&scenario, version, udp).await;
             let mut session = Resumable::open(&server.cmd, None).await;
             server.signal("HUP");
             session.comes_back().await;
-            let silent_login = session.lines.iter().any(|l| l == "logged in again with the saved password");
-            assert_eq!(silent_login, scenario.name.ends_with("password") || token_is_refused, "{:?}", session.lines);
+            let logged_in = session.lines.iter().any(|l| l == "logged in again with the saved password");
+            assert_eq!(logged_in, silent_login, "{:?}", session.lines);
             assert_eq!(server.log().contains(refused), token_is_refused);
             session.session.shutdown().await;
         }

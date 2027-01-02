@@ -71,8 +71,12 @@ pub enum LoginError {
     /// SAML sem cookie de sessão. No OpenVPN: `AUTH_FAILED`.
     Refused(String),
     /// O login se perdeu depois de a senha sair, e pode ter sido a recusa dela (OpenVPN): o gateway fechou a conexão sem
-    /// dizer nada, ou mandou parar. A Reconexão automática desiste, para não a repetir.
+    /// dizer nada. A Reconexão automática desiste, para não a repetir.
     MaybeRefused(String),
+    /// Outra falha, mas depois de a senha sair (OpenVPN). A Reconexão automática tenta de novo, dentro do teto de logins.
+    Spent(String),
+    /// O gateway não quer este cliente de volta (`HALT` do OpenVPN). A Reconexão automática desiste.
+    Unwanted(String),
     /// Qualquer outra falha. No Fortinet: rede, TLS e o resto do SAML (porta local ocupada, prazo
     /// do navegador).
     Failed(String),
@@ -94,6 +98,8 @@ pub enum TunnelError {
     /// resposta ao `client_hello`. No OpenVPN: o token do gateway ou o certificado recusado, ou nenhum
     /// dos dois para abrir outra conexão.
     Refused(String),
+    /// O gateway não quer este cliente de volta (`HALT` do OpenVPN): nem um login novo serve.
+    Unwanted(String),
     /// Qualquer outra falha: rede, TLS, prazo, PPP ou resposta inesperada.
     Failed(String),
 }
@@ -117,7 +123,7 @@ pub struct Tuning {
     pub roams: bool,
 }
 
-/// Por que outra conexão com a mesma autenticação não traria o túnel de volta.
+/// Por que outra conexão com a mesma autenticação não traria o túnel de volta. Só no `Token` a Reconexão automática ainda age.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Hopeless {
     /// Ela cairia do mesmo jeito, ou o gateway não a quer: a Reconexão automática não insiste.

@@ -359,7 +359,7 @@ O gateway também avisa quando encerra a conexão (**doc**). O texto dele, depoi
 | `EXIT`, pelo canal de controle ou, como o do [Engine](#sondagem-queda-e-despedida), pelo de dados | `Tunnel dropped: The gateway left the session` | queda |
 | `HALT` ou `HALT,<texto>` | `Tunnel dropped: The gateway ended the session and does not want this client back` | fim da Sessão, com `cause: tunnel-dropped`, sem Reconexão automática: o cliente oficial também sai (**doc**) |
 
-O 2.7 e o 2.4 mandam o `RESTART`, ou o `HALT`, quando o administrador derruba o cliente pela interface de gerência, e, por UDP, o `RESTART,[N]` quando saem com `explicit-exit-notify 2` (**srv**). A opção `P`, que manda guardar o login, não tem efeito (**inf**). Os mesmos avisos no meio do login: `RESTART` e `EXIT` valem como a conexão que cai, e o `HALT` termina o login (**inf**).
+O 2.7 e o 2.4 mandam o `RESTART`, ou o `HALT`, quando o administrador derruba o cliente pela interface de gerência, e, por UDP, o `RESTART,[N]` quando saem com `explicit-exit-notify 2` (**srv**). A opção `P`, que manda guardar o login, não tem efeito (**inf**). Os mesmos avisos no meio do login: `RESTART` e `EXIT` valem como a conexão que cai, e o `HALT` termina o login (**inf**). Eles não inocentam a senha: depois de uma renovação que o gateway nunca usou, valem como [a recusa dela](#login-da-renovação).
 
 Por TCP não há despedida: o servidor encerra o cliente assim que a conexão fecha (**srv**). Por UDP, o Engine avisa da saída no `disconnect` e quando desiste de um gateway que [comprime ou enquadra de outro jeito](#enquadramento-de-compressão), mesmo sem `explicit-exit-notify` no arquivo, e só o valor `0` o dispensa (**inf**):
 
@@ -372,7 +372,7 @@ O aviso tem 1 s; no `disconnect`, dentro do prazo que a sessão dá ao encerrame
 
 Quando a rede muda ou o sistema acorda, a Sessão primeiro refaz a rota até o gateway por fora do túnel. Depois o Engine:
 
-1. Por UDP e com o id do par, abre outro socket para o gateway. Se o endereço local dele é outro, a mesma sessão segue por ele; senão, fica o de antes, e uma Sessão boa não sente nada. O gateway reconhece o cliente pelo id, num pacote de dados autêntico, e passa a responder ao endereço novo (**srv**).
+1. Por UDP e com o id do par, abre outro socket para o gateway. Se o endereço local dele é outro, a mesma sessão segue por ele; senão, fica o de antes, e uma Sessão boa não sente nada. Também fica se o endereço novo é o do próprio túnel: em Full tunnel, é o sinal de que falta a rota até o gateway. O gateway reconhece o cliente pelo id, num pacote de dados autêntico, e passa a responder ao endereço novo (**srv**).
 2. Manda uma sondagem, que serve a isso, e um `CONTROL_V1` sem TLS. A sondagem não tem resposta, mas esse pacote o gateway confirma na hora (**srv**). No meio de uma renovação ele não vai, porque já há pacotes a confirmar.
 3. Espera um sinal do gateway por dois intervalos de `ping`. O intervalo é o do gateway ou o do arquivo; sem nenhum, ou com `0`, 10 s, o costume do protocolo (**inf**). Sem sinal, o túnel cai com `Tunnel dropped: No response from the gateway after the network changed or the machine woke up`. O `ping-restart` segue valendo, se acabar antes.
 
@@ -380,7 +380,7 @@ Por TCP, ou sem o id do par, não há como mudar de endereço: só o prazo encur
 
 ### Reabertura do túnel
 
-O que vale para os três Engines está no [contrato da Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexão-automática). No OpenVPN não há túnel sem login: reabrir é fazer outra conexão completa, pelos [gateways do arquivo](#gateways), do primeiro em diante. IP, rotas e DNS são os que ela trouxer. No lugar da senha vai:
+O que vale para os três Engines está no [contrato da Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexão-automática). No OpenVPN não há túnel sem login: reabrir é fazer outra conexão completa, pelos [gateways do arquivo](#gateways), do primeiro em diante. Com um token, ela começa pelo gateway da Sessão, que é quem o deu, e segue pelos que vêm depois: os outros só o aceitam se o administrador repetiu neles o `auth-gen-token-secret`. IP, rotas e DNS são os que ela trouxer. No lugar da senha vai:
 
 - **o token**, o último que o gateway mandou, também num Profile que conectou com código;
 - **nada além do certificado**, num Profile que só tem ele, mesmo que o gateway tenha mandado um token.
@@ -391,8 +391,10 @@ Sem token, ou com ele recusado, o login é refeito em silêncio com a senha, só
 |---|---|---|
 | `AUTH_FAILED` | vai a senha | fim, com `cause: expired` |
 | pedido de código ou passo por fora da senha | vai a senha | fim, com `cause: expired` |
-| o gateway fecha a conexão TCP depois das credenciais, ou manda `HALT` | vai a senha | fim, com `cause: expired` e `The gateway may have refused the saved password; connect again` |
-| gateway fora do ar, falha da rede ou silêncio depois das credenciais | tenta de novo | tenta de novo, até 3 logins na janela |
+| `HALT` | fim, com `cause: tunnel-dropped` e o texto do gateway | o mesmo |
+| o gateway fecha a conexão TCP depois das credenciais | vai a senha | fim, com `cause: expired` e `The gateway may have refused the saved password; connect again` |
+| gateway fora do ar ou falha da rede antes das credenciais | tenta de novo | tenta de novo, até o fim da janela |
+| `RESTART`, falha da rede, silêncio ou configuração que não serve, depois das credenciais | tenta de novo | tenta de novo, até 3 logins na janela, com os que deram certo |
 
 A conexão fechada pode ser a recusa da senha, e por isso não se repete; a que se perde por erro da rede, não (**inf**).
 

@@ -209,4 +209,17 @@ mod tests {
         // A conexão continua aberta do outro lado, e mesmo assim a espera acaba.
         assert!(link.recv().await.unwrap_err().starts_with("Write failed: "));
     }
+
+    /// Sem a rota até o gateway, em Full tunnel, o caminho seria o próprio túnel: o socket de antes fica.
+    #[tokio::test]
+    async fn udp_link_moves_only_to_an_address_outside_the_tunnel() {
+        let gateway = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = gateway.local_addr().unwrap();
+        let remote = Remote { host: "127.0.0.1".into(), port: address.port(), proto: Proto::Udp };
+        let mut link = Link::connect(&remote, address).await.unwrap();
+        let other = Ipv4Addr::new(10, 8, 0, 6);
+        for (tunnel, anyway, moves) in [(Ipv4Addr::LOCALHOST, true, false), (other, false, false), (other, true, true)] {
+            assert_eq!(link.roam(tunnel, anyway).await.unwrap(), moves);
+        }
+    }
 }
