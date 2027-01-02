@@ -711,8 +711,8 @@ impl Session {
                 }
             }
         };
-        // Sem logout na queda nem na expiração: o gateway não responde ou já encerrou a sessão,
-        // e o prazo do logout só atrasaria o `disconnected`.
+        // Sem logout na queda nem na expiração: o gateway não responde, já encerrou a sessão ou já teve o
+        // aviso do Engine que desistiu do túnel, e o prazo do logout só atrasaria o `disconnected`.
         self.finish(tunnel, engine, matches!(end, End::Stopped)).await;
         end
     }

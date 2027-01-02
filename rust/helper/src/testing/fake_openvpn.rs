@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aes::cipher::block_padding::Pkcs7;
-use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, StreamCipher};
+use aes::cipher::{BlockCipher, BlockDecrypt, BlockDecryptMut, BlockEncrypt, BlockEncryptMut, KeyIvInit, StreamCipher};
 use aes_gcm::{AeadInPlace, KeyInit};
 use data_encoding::BASE64;
 use rcgen::{BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
@@ -1173,10 +1173,16 @@ impl Data {
         self.sent += 1;
         let id = self.sent.to_be_bytes();
         if self.is_cbc() {
-            return self.seal_cbc(&aes_cbc(&self.cipher, &self.to_client, &[&id[..], content].concat()));
+            return self.seal_cbc(&self.encrypt_cbc(&[&id[..], content].concat()));
         }
         let (tag, sealed) = self.aead(&self.to_client, id, content, None);
         [&self.header[..], &id, &tag, &sealed].concat()
+    }
+
+    /// O IV, sempre o mesmo, e o texto cifrado.
+    fn encrypt_cbc(&self, text: &[u8]) -> Vec<u8> {
+        let iv = [0x3c; 16];
+        [&iv[..], &aes_cbc(&self.cipher, &self.to_client, &iv, text, true)].concat()
     }
 
     /// Autenticação, IV e o texto cifrado, nesta ordem; o cabeçalho não é autenticado.
@@ -1190,14 +1196,7 @@ impl Data {
         hmac::verify(&self.mac(&self.from_client), body, tag).expect("forged packet");
         let (iv, text) = body.split_at(16);
         assert_ne!(std::mem::replace(&mut self.last_iv, iv.to_vec()), iv, "repeated IV");
-        let key = &self.from_client;
-        let text = match &self.cipher[..] {
-            "AES-128-CBC" => cbc::Decryptor::<aes::Aes128>::new_from_slices(&key[..16], iv).unwrap().decrypt_padded_vec_mut::<Pkcs7>(text),
-            "AES-192-CBC" => cbc::Decryptor::<aes::Aes192>::new_from_slices(&key[..24], iv).unwrap().decrypt_padded_vec_mut::<Pkcs7>(text),
-            "AES-256-CBC" => cbc::Decryptor::<aes::Aes256>::new_from_slices(&key[..32], iv).unwrap().decrypt_padded_vec_mut::<Pkcs7>(text),
-            other => panic!("unknown cipher {}", other),
-        };
-        let text = text.expect("bad padding");
+        let text = aes_cbc(&self.cipher, &self.from_client, iv, text, false);
         (text[..4].try_into().unwrap(), text[4..].to_vec())
     }
 
@@ -1242,7 +1241,7 @@ impl Data {
     }
 
     fn bad_cbc(&mut self) -> Vec<Vec<u8>> {
-        let good = aes_cbc(&self.cipher, &self.to_client, b"0123 a content that is long enough");
+        let good = self.encrypt_cbc(b"0123 a content that is long enough");
         let sealed = self.seal_cbc(&good);
         // O corpo intacto: só a conferência do HMAC o pega, e não o preenchimento.
         let mut other_mac = sealed.clone();
@@ -1254,7 +1253,7 @@ impl Data {
             self.seal_cbc(&good[..3]),
             self.seal_cbc(&good[..good.len() - 16]),
             // Autêntico, mas curto demais para ter um número.
-            self.seal_cbc(&aes_cbc(&self.cipher, &self.to_client, b"abc")),
+            self.seal_cbc(&self.encrypt_cbc(b"abc")),
             // Com a autenticação errada, e cortados antes do fim dela.
             forged(&sealed),
             other_mac,
@@ -1264,14 +1263,18 @@ impl Data {
     }
 }
 
-/// O IV, sempre o mesmo, e o texto cifrado com o começo do material.
-fn aes_cbc(cipher: &str, key: &[u8], text: &[u8]) -> Vec<u8> {
-    let iv = [0x3c; 16];
-    let sealed = match cipher {
-        "AES-128-CBC" => cbc::Encryptor::<aes::Aes128>::new_from_slices(&key[..16], &iv).unwrap().encrypt_padded_vec_mut::<Pkcs7>(text),
-        "AES-192-CBC" => cbc::Encryptor::<aes::Aes192>::new_from_slices(&key[..24], &iv).unwrap().encrypt_padded_vec_mut::<Pkcs7>(text),
-        "AES-256-CBC" => cbc::Encryptor::<aes::Aes256>::new_from_slices(&key[..32], &iv).unwrap().encrypt_padded_vec_mut::<Pkcs7>(text),
+/// Cifra ou decifra com o começo do material.
+fn aes_cbc(cipher: &str, key: &[u8], iv: &[u8], text: &[u8], encrypt: bool) -> Vec<u8> {
+    fn run<C: BlockCipher + BlockEncrypt + BlockDecrypt + KeyInit>(key: &[u8], iv: &[u8], text: &[u8], encrypt: bool) -> Vec<u8> {
+        if encrypt {
+            return cbc::Encryptor::<C>::new_from_slices(key, iv).unwrap().encrypt_padded_vec_mut::<Pkcs7>(text);
+        }
+        cbc::Decryptor::<C>::new_from_slices(key, iv).unwrap().decrypt_padded_vec_mut::<Pkcs7>(text).expect("bad padding")
+    }
+    match cipher {
+        "AES-128-CBC" => run::<aes::Aes128>(&key[..16], iv, text, encrypt),
+        "AES-192-CBC" => run::<aes::Aes192>(&key[..24], iv, text, encrypt),
+        "AES-256-CBC" => run::<aes::Aes256>(&key[..32], iv, text, encrypt),
         other => panic!("unknown cipher {}", other),
-    };
-    [&iv[..], &sealed].concat()
+    }
 }

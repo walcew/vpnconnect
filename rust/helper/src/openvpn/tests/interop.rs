@@ -199,6 +199,34 @@ const CIPHER_SCENARIOS: &[Scenario] = &[
         },
         ..PLAIN
     },
+    // Os arquivos sem `cipher` nem `data-ciphers-fallback`: o 2.4 usa a dele, que aqui é a do arquivo.
+    Scenario {
+        name: "AES-256-CBC, no cipher negotiation and no fallback",
+        cipher: Some("AES-256-CBC"),
+        versions: ONLY_OLD,
+        server: "ncp-disable\ncipher AES-256-CBC",
+        client: |cmd| set(cmd, "data_ciphers", json!(["AES-256-CBC"])),
+        ..PLAIN
+    },
+    // Ele passa à da nossa linha, diga a dele uma cifra fora do arquivo (BF-CBC) ou uma dele.
+    Scenario { name: "AES-256-GCM, no fallback", cipher: Some("AES-256-GCM"), versions: ONLY_OLD, client: |cmd| set(cmd, "data_ciphers", json!(["AES-256-GCM"])), ..PLAIN },
+    Scenario {
+        name: "AES-256-GCM instead of the AES-256-CBC of the server, no fallback",
+        cipher: Some("AES-256-GCM"),
+        versions: ONLY_OLD,
+        server: "cipher AES-256-CBC",
+        client: |cmd| set(cmd, "data_ciphers", json!(["AES-256-GCM", "AES-256-CBC"])),
+        ..PLAIN
+    },
+    // A da nossa linha, o ChaCha20, não está na lista padrão do 2.4: ele fica com a dele.
+    Scenario {
+        name: "AES-192-GCM of the server, no fallback",
+        cipher: Some("AES-192-GCM"),
+        versions: ONLY_OLD,
+        server: "cipher AES-192-GCM",
+        client: |cmd| set(cmd, "data_ciphers", json!(["CHACHA20-POLY1305", "AES-192-GCM"])),
+        ..PLAIN
+    },
 ];
 
 /// Os do enquadramento de compressão, mandado pelo servidor ou só escrito dos dois lados, em GCM e em CBC.
@@ -675,6 +703,19 @@ async fn packets_the_server_compresses_end_the_session() {
     }
 }
 
+/// O servidor tem a compressão, não a manda, e o arquivo também não a tem. Ele descarta os nossos pacotes, e a sondagem
+/// dele já vem com o enquadramento.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn compression_missing_from_the_file_ends_the_session() {
+    let scenario = Scenario { name: "comp-lzo adaptive, only in the server", server: "comp-lzo adaptive\nkeepalive 1 4", ..PLAIN };
+    for (version, udp) in scenario.runs() {
+        let mut tunnel = Tunnel::open(&scenario, version, udp).await;
+        let state = next_state(&mut tunnel.client).await;
+        assert_eq!(state["reason"], "Tunnel dropped: The gateway's compression setting does not match the .ovpn file");
+    }
+}
+
 /// O servidor só fala uma cifra que o arquivo não tem: o 2.7 recusa as do cliente, e o 2.4 manda a dele ou, sem
 /// negociar, só a diz na linha de opções.
 #[tokio::test]
@@ -701,16 +742,24 @@ async fn cipher_outside_the_file_ends_the_login_with_its_name() {
 }
 
 /// Um cliente sem as duas AES-GCM não sabe se o 2.4 passou à cifra da linha dele ou se não negocia: aqui, não negocia.
+/// A primeira queda pode ser só da rede, e a Reconexão automática tenta outra vez.
 #[tokio::test]
 #[ignore = "runs the openvpn server in docker"]
 async fn cipher_the_server_did_not_take_from_the_client_is_named_when_the_tunnel_drops() {
+    let client: fn(&mut Value) = |cmd| {
+        set_cipher(cmd, "AES-192-GCM", "SHA1");
+        cmd["auto_reconnect"] = json!(true);
+    };
     let server = "ncp-disable\ncipher AES-256-CBC\nkeepalive 1 4";
-    let scenario = Scenario { name: "cipher not taken", versions: ONLY_OLD, server, client: |cmd| set_cipher(cmd, "AES-192-GCM", "SHA1"), ..PLAIN };
+    let scenario = Scenario { name: "cipher not taken", versions: ONLY_OLD, login: Login::Password, server, client, ..PLAIN };
     for (version, udp) in scenario.runs() {
         let mut tunnel = Tunnel::open(&scenario, version, udp).await;
         tunnel.iface.tx.send(icmp(8, tunnel.ip, SERVER_IP, b"lost")).await.unwrap();
+        assert_eq!(next_state(&mut tunnel.client).await["resuming"], true);
+        assert_eq!(next_state(&mut tunnel.client).await["state"], "connected");
+        tunnel.os.take_packets().tx.send(icmp(8, tunnel.ip, SERVER_IP, b"lost")).await.unwrap();
         let state = next_state(&mut tunnel.client).await;
         let reason = state["reason"].as_str().unwrap();
-        assert!(reason.starts_with("Tunnel dropped: ") && reason.ends_with("it may use the cipher AES-256-CBC, which is not the fallback one in the .ovpn file"), "{}", reason);
+        assert!(reason.starts_with("Tunnel dropped: ") && reason.ends_with(": it may use the cipher AES-256-CBC instead of AES-192-GCM"), "{}", reason);
     }
 }

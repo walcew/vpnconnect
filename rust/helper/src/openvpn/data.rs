@@ -102,12 +102,9 @@ const V2_MARK: u8 = 0x50;
 const LZO: u8 = 0x66;
 const LZ4: u8 = 0x69;
 
-/// Por que o conteúdo de um pacote não se aproveita.
-pub enum Misframed {
-    Compressed,
-    /// Sem compressão, mas com um enquadramento que não é o desta Sessão.
-    OtherFraming,
-}
+/// Por que o conteúdo de um pacote não se aproveita: comprimido, ou com um enquadramento que não é o desta Sessão.
+const COMPRESSED: &str = "The gateway compresses packets, which is not supported";
+const OTHER_FRAMING: &str = "The gateway's compression setting does not match the .ovpn file";
 
 /// Sem enquadramento, um IPv6 pode começar com o byte do LZO ou do LZ4; o tamanho que ele declara o distingue.
 fn is_ipv6(content: &[u8]) -> bool {
@@ -263,22 +260,22 @@ impl DataChannel {
         self.replay.accept(u32::from_be_bytes(id)).then_some(content)
     }
 
-    /// Algum pacote autêntico do gateway já chegou: a cifra é mesmo a dele.
-    pub fn has_received(&self) -> bool {
-        self.replay.newest > 0
+    /// Já mandou pacotes e nunca recebeu um autêntico: a cifra do gateway pode ser outra.
+    pub fn is_unanswered(&self) -> bool {
+        self.sent > 0 && self.replay.newest == 0
     }
 
-    /// Tira o enquadramento de compressão do que `open` devolve.
-    pub fn unframe(&self, mut content: Vec<u8>) -> Result<Vec<u8>, Misframed> {
+    /// Tira o enquadramento de compressão do que `open` devolve. O erro é o motivo.
+    pub fn unframe(&self, mut content: Vec<u8>) -> Result<Vec<u8>, &'static str> {
         match (self.framing, content.as_slice()) {
             (Some(Framing::Lzo), [PLAIN, ..]) => drop(content.remove(0)),
             // O último byte volta para o começo.
             (Some(Framing::Stub), [PLAIN_SWAPPED, _, ..]) => drop(content.swap_remove(0)),
             (Some(Framing::StubV2), [V2_MARK, 0, ..]) => drop(content.drain(..2)),
-            (_, [V2_MARK, (1..), ..]) => return Err(Misframed::Compressed),
-            (Some(Framing::Lzo | Framing::Stub), [LZO | LZ4, ..]) => return Err(Misframed::Compressed),
-            (_, [LZO | LZ4, ..]) if !is_ipv6(&content) => return Err(Misframed::Compressed),
-            (Some(Framing::Lzo | Framing::Stub), _) | (_, [PLAIN | PLAIN_SWAPPED | V2_MARK, ..]) => return Err(Misframed::OtherFraming),
+            (_, [V2_MARK, (1..), ..]) => return Err(COMPRESSED),
+            (Some(Framing::Lzo | Framing::Stub), [LZO | LZ4, ..]) => return Err(COMPRESSED),
+            (_, [LZO | LZ4, ..]) if !is_ipv6(&content) => return Err(COMPRESSED),
+            (Some(Framing::Lzo | Framing::Stub), _) | (_, [PLAIN | PLAIN_SWAPPED | V2_MARK, ..]) => return Err(OTHER_FRAMING),
             _ => {}
         }
         Ok(content)
