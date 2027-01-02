@@ -2,7 +2,7 @@
 
 O que o Engine OpenVPN do Helper (`rust/helper/src/openvpn/`) implementa hoje: a conexão por TCP, o canal de controle sem proteção própria, o TLS e o login dentro dele, a configuração que o gateway manda e o canal de dados com AES-GCM. Escrito a partir do rascunho público do protocolo ([openvpn-rfc](https://openvpn.github.io/openvpn-rfc/openvpn-wire-protocol.html)) e da documentação do openvpn. Nenhum código do openvpn, do openvpn3 ou de outro cliente foi copiado, traduzido ou linkado, como manda o [ADR 0011](adr/0011-openvpn-engine-and-ovpn-import.md).
 
-Marcas: **rfc** = do rascunho; **doc** = da documentação do openvpn; **inf** = entendimento ou escolha nossa, ainda sem prova contra um gateway real. Nada aqui foi visto num gateway real até agora: a única prova é o gateway falso dos testes (`rust/helper/src/testing/fake_openvpn.rs`), escrito a partir da mesma leitura.
+Marcas: **rfc** = do rascunho; **doc** = da documentação do openvpn; **srv** = visto no servidor openvpn da comunidade, nas versões 2.7.10 e 2.4.12; **inf** = entendimento ou escolha nossa, ainda sem prova contra um servidor. O que o gateway falso dos testes (`rust/helper/src/testing/fake_openvpn.rs`) aceita não é prova: ele saiu da mesma leitura. A prova é o teste de [interoperabilidade](#conferido-com-o-openvpn-da-comunidade).
 
 Os números são big-endian. O login e o túnel são a mesma conexão: não há cookie, e fechar a conexão encerra a sessão.
 
@@ -56,6 +56,7 @@ Um pacote de controle, sem `tls-auth` nem `tls-crypt` (**rfc**):
 
 - O cliente manda o reset, o gateway responde com o dele, e só então o TLS começa. Os bytes do TLS vão em pedaços de até 1100, com até 4 pacotes sem confirmação e até 8 confirmações por pacote (**rfc** para os tetos; os 1100 são **inf**).
 - Pacote de outra sessão é ignorado. Um número repetido é confirmado de novo e não é lido outra vez. Como o TCP não perde nem troca a ordem, não há reenvio.
+- As confirmações podem vir num pacote só delas ou junto do TLS, e um número já confirmado pode voltar: o 2.7 repete os últimos em cada pacote, do mais novo para o mais velho, e o 2.4 manda cada um uma vez (**srv**).
 
 ## TLS
 
@@ -98,10 +99,10 @@ As informações do cliente são linhas `NOME=valor`:
 |---|---|
 | `IV_GUI_VER` | `VPN Connect <versão>` |
 | `IV_PROTO` | `10`: dados com o id do par (bit 1) e chaves pelo exportador do TLS (bit 3) |
-| `IV_NCP` | `2`, só se as duas cifras AES-GCM são oferecidas; é como um gateway antigo sabe que pode escolher entre elas |
+| `IV_NCP` | `2`, só se as duas cifras AES-GCM são oferecidas; é como um gateway antigo sabe que pode escolher entre elas (**srv**, no 2.4) |
 | `IV_CIPHERS` | as cifras oferecidas, na ordem: `AES-256-GCM:AES-128-GCM` |
 
-O endereço físico da placa (`IV_HWADDR`) nunca vai. `IV_VER` também não, porque diria a versão do openvpn, que não é o que roda aqui, nem `IV_PLAT`, o sistema, de que o login não precisa (**inf**).
+O endereço físico da placa (`IV_HWADDR`) nunca vai. `IV_VER` também não, porque diria a versão do openvpn, que não é o que roda aqui, nem `IV_PLAT`, o sistema, de que o login não precisa (**srv**).
 
 A resposta do gateway tem a mesma forma, sem o segredo inicial; o Engine só usa os dois `random`. Depois dela o cliente manda `PUSH_REQUEST` e repete a cada 5 s, até a configuração chegar. Toda mensagem de texto termina em NUL.
 
@@ -113,14 +114,16 @@ A resposta do gateway tem a mesma forma, sem o segredo inicial; o Engine só usa
 | `INFO,...` ou `INFO_PRE,...` | pede outro passo, como o navegador: erro claro, sem `cause` |
 | outra | só o nome dela vai para o log |
 
+A recusa do login pode chegar antes do `PUSH_REQUEST`: o 2.7 a manda logo depois da mensagem de chaves, e o 2.4, só em resposta ao pedido (**srv**).
+
 Falha de rede, de prazo ou de certificado nunca leva `login-failed`. Os prazos são de 15 s para a conexão e o TLS, e de 60 s para o resto (**inf**).
 
 ## Chaves do canal de dados
 
 São 256 bytes: 64 de cifra e 64 de autenticação do cliente para o gateway, e depois o mesmo para a volta. Saem de uma de duas formas:
 
-- **Exportador do TLS** (RFC 5705), com o rótulo `EXPORTER-OpenVPN-datakeys` e sem contexto, quando o gateway manda `key-derivation tls-ekm` ou `protocol-flags` com `tls-ekm` (**rfc**).
-- **PRF**, nos outros casos. É a do TLS 1.0 (RFC 2246): MD5 com a primeira metade do segredo e SHA-1 com a segunda, em XOR.
+- **Exportador do TLS** (RFC 5705), com o rótulo `EXPORTER-OpenVPN-datakeys` e sem contexto, quando o gateway manda `key-derivation tls-ekm` (**srv**, no 2.7) ou `protocol-flags` com `tls-ekm` (**rfc**).
+- **PRF**, nos outros casos, como no 2.4 (**srv**). É a do TLS 1.0 (RFC 2246): MD5 com a primeira metade do segredo e SHA-1 com a segunda, em XOR.
 
 ```
 mestre = PRF(segredo inicial, "OpenVPN master secret", random1 do cliente + random1 do gateway)          48 bytes
@@ -128,11 +131,11 @@ chaves = PRF(mestre, "OpenVPN key expansion", random2 do cliente + random2 do ga
                                               + sessão do cliente + sessão do gateway)                   256 bytes
 ```
 
-O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids de sessão do canal de controle.
+O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids de sessão do canal de controle (**srv**).
 
 ## Configuração
 
-`PUSH_REPLY` traz as opções separadas por vírgula. Uma configuração grande vem em várias mensagens: `push-continuation 2` diz que falta parte, e `push-continuation 1`, que é a última (**doc**). O total é limitado a 256 KiB, o que dá para milhares de rotas.
+`PUSH_REPLY` traz as opções separadas por vírgula. Uma configuração grande vem em várias mensagens: `push-continuation 2` diz que falta parte, e `push-continuation 1`, que é a última (**srv**). O total é limitado a 256 KiB, o que dá para milhares de rotas.
 
 | Opção | Efeito |
 |---|---|
@@ -149,7 +152,7 @@ O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids 
 | `key-derivation`, `protocol-flags` | de onde saem as chaves |
 | `compress`, `comp-lzo` | erro claro |
 
-- **Topologia.** O segundo valor do `ifconfig` é a máscara na topologia `subnet` e o endereço do par em `net30` e ponto a ponto. O Engine decide pelo valor: máscara é o que começa com 255 (**inf**). A rede do túnel, ou só o par, entra nas rotas.
+- **Topologia.** O segundo valor do `ifconfig` é a máscara na topologia `subnet` e o endereço do par em `net30` e ponto a ponto. O Engine decide pelo valor: máscara é o que começa com 255 (**inf**). Sem `topology` na configuração dele, o 2.7 usa `subnet` e o 2.4, `net30`, com uma `route` só para o endereço do servidor (**srv**). A rede do túnel, ou só o par, entra nas rotas.
 - **Por onde a rota sai.** Vão pelo túnel a rota sem gateway, a com `default` ou `vpn_gateway`, e a que aponta para o par, para o `route-gateway` ou para a rede do túnel. As outras, por fora da VPN, são ignoradas.
 - **O arquivo soma.** As rotas, o DNS e os sufixos dele entram depois dos do gateway. `tun-mtu`, `ping` e `ping-restart` dele só valem se o gateway não mandar os seus. Com `route-nopull`, as rotas, o DNS e o `redirect-gateway` do gateway são ignorados.
 - **O Profile prevalece.** As Redes pela VPN substituem as rotas, e os domínios, os sufixos; isso é da camada de rede, igual nos três Engines.
@@ -182,9 +185,20 @@ A sondagem é um pacote de dados com este conteúdo no lugar do IP (**rfc**): `2
 - Sem nenhum pacote válido do gateway por `ping-restart` segundos, o túnel cai com `Tunnel dropped: No response from the gateway`. Uma escrita travada tem o mesmo prazo. Se nem o gateway nem o arquivo o disserem, são 120 s; `0` o desliga (**doc**).
 - Conexão fechada pelo gateway e pedido de chaves novas também derrubam o túnel, com o motivo. As mensagens `RESTART`, `HALT` e `EXIT` só vão para o log.
 
-`disconnect` e `cancel` fecham a conexão. Por TCP não há despedida.
+`disconnect` e `cancel` fecham a conexão. Por TCP não há despedida: o servidor encerra o cliente assim que ela fecha (**srv**).
 
 Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexão-automática), o Engine não reabre o túnel sozinho, porque cada conexão é um login: com senha, o Helper faz o login em silêncio; só com certificado, a Sessão termina com `cause: expired`.
+
+## Conferido com o openvpn da comunidade
+
+`rust/helper/src/openvpn/tests/interop.rs` leva o Engine ao servidor openvpn 2.7.10 e ao 2.4.12, em contêineres; o `AGENTS.md` diz como rodar. Passam nos dois, com um ICMP echo de ida e volta pelo túnel e com o do maior pacote do MTU:
+
+- o login por certificado, por senha e pelos dois, e a senha errada;
+- TLS 1.3 e 1.2, AES-256-GCM e AES-128-GCM, as chaves pelo exportador do TLS (2.7) e pela PRF (2.4), e um 2.4 que não negocia a cifra;
+- o `DATA_V2` com o id do par, nos dois sentidos;
+- uma configuração em várias mensagens, as topologias `subnet` e `net30`, a sondagem dos dois lados e o fim da conexão.
+
+Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para `protocol-flags`, o CRV1 e o pedido de outro passo.
 
 ## O que ainda não está aqui
 

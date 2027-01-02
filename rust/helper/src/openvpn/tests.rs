@@ -1,5 +1,7 @@
 //! O Engine OpenVPN no seam da sessão: cliente do socket, sessão real, `FakeOs` e gateway OpenVPN falso.
 
+mod interop;
+
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
