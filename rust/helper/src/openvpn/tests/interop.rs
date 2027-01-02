@@ -2,7 +2,7 @@
 //! os servidores dele em contêineres, com certificados feitos na hora, e fala com eles pela sessão do Helper, com o
 //! `FakeOs`. Pede só um docker; `interop/Dockerfile` tem a receita da imagem.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
@@ -875,5 +875,103 @@ async fn cipher_the_server_did_not_take_from_the_client_is_named_when_the_tunnel
         let state = next_state(&mut tunnel.client).await;
         assert_eq!((&state["state"], &state["cause"]), (&json!("disconnected"), &json!("tunnel-dropped")), "{}", state);
         assert!(state["reason"].as_str().unwrap().ends_with(": it may use the cipher AES-256-CBC instead of AES-192-GCM"), "{}", state);
+    }
+}
+
+/// Manda um ICMP echo a cada 5 ms até o servidor começar a chave de id `last`, e confere que cada um voltou, uma vez só.
+async fn flood_until(tunnel: &mut Tunnel, last: u8) {
+    let reset = format!("P_CONTROL_SOFT_RESET_V1 kid={} ", last);
+    let (mut ticker, mut look) = (tokio::time::interval(Duration::from_millis(5)), tokio::time::interval(Duration::from_millis(250)));
+    let (mut sent, mut back, mut done) = (0u32, HashSet::new(), false);
+    while !done || back.len() < sent as usize {
+        tokio::select! {
+            _ = ticker.tick(), if !done => {
+                tunnel.iface.tx.send(icmp(8, tunnel.ip, SERVER_IP, &sent.to_be_bytes())).await.unwrap();
+                sent += 1;
+            }
+            reply = inbound(&mut tunnel.iface) => assert!(back.insert(reply[28..].to_vec()), "a packet came twice"),
+            _ = look.tick(), if !done => done = tunnel.server.log.lock().unwrap().contains(&reset),
+        }
+    }
+}
+
+/// O servidor pede as chaves novas de 90% a 100% do prazo dele, e só passa a mandar com elas no meio dele.
+const RENEWS: &str = "reneg-sec 6\nhand-window 3\n";
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the openvpn server in docker"]
+async fn keys_are_renewed_several_times_without_losing_a_packet() {
+    let by_server = |name, server: &str, scenario| Scenario { name, server: format!("{}{}", RENEWS, server).leak(), ..scenario };
+    let plain = by_server("keys renewed by the server", "", PLAIN);
+    let password = Scenario { login: Login::Password, ..PLAIN };
+    let code = *SCENARIOS.iter().find(|s| s.name == "static-challenge").unwrap();
+    // O token do 2.7 anda com o `reneg-sec`. No começo de outra chave, ele esquece de mandar o que ficou por sair.
+    let scenarios = [
+        Scenario { cipher: Some("AES-256-GCM"), ..plain },
+        by_server(
+            "keys renewed by the server, AES-256-CBC",
+            "ncp-ciphers AES-256-CBC\ncipher AES-256-CBC\nauth SHA256",
+            Scenario { cipher: Some("AES-256-CBC"), client: |cmd| set_cipher(cmd, "AES-256-CBC", "SHA256"), ..PLAIN },
+        ),
+        by_server("keys renewed by the server, password", "", password),
+        by_server("keys renewed by the server, token", "auth-gen-token", Scenario { logs: &["Username/auth-token authentication succeeded"], ..password }),
+        by_server("keys renewed by the server, code and token", "auth-gen-token", Scenario { logs: &["Username/auth-token authentication succeeded"], ..code }),
+        by_server("keys renewed by the server, tls-auth", key_block("tls-auth").leak(), Scenario { client: |cmd| set_key(cmd, "tls-auth", None, None), ..PLAIN }),
+        by_server("keys renewed by the server, tls-crypt-v2", key_block("tls-crypt-v2").leak(), Scenario { versions: ONLY_STABLE, client: |cmd| set_key(cmd, "tls-crypt-v2", None, None), ..PLAIN }),
+        // O 2.7 ignora o pedido do cliente enquanto ele mesmo não passou à chave em uso, o que sem o `hand-window` leva 60 s.
+        Scenario { name: "keys renewed by the client", server: "reneg-sec 0\nhand-window 2", client: |cmd| set(cmd, "reneg_sec", json!(3)), ..PLAIN },
+        // Com o mesmo prazo nos dois lados, um não atrapalha o outro.
+        by_server("keys renewed by both sides", "", Scenario { client: |cmd| set(cmd, "reneg_sec", json!(5)), ..password }),
+    ];
+    for scenario in scenarios {
+        // Cada um leva uns 25 s, quase todos de espera.
+        let mut runs = tokio::task::JoinSet::new();
+        for (version, udp) in scenario.runs() {
+            runs.spawn(async move {
+                let mut tunnel = Tunnel::open(&scenario, version, udp).await;
+                flood_until(&mut tunnel, 4).await;
+                let log = tunnel.close().await;
+                assert!(log.lines().any(|l| scenario.logs.iter().all(|t| l.contains(t))), "{}", log);
+                for (direction, key) in ["READ", "WRITE"].into_iter().flat_map(|d| (0..4).map(move |key| (d, key))) {
+                    let id = format!(" P_DATA_V2 kid={} ", key);
+                    assert!(log.lines().any(|l| l.contains(direction) && l.contains(&id)), "no {} with the key {}", direction, key);
+                }
+            });
+        }
+        runs.join_all().await;
+    }
+}
+
+/// A senha muda no servidor com a Sessão no ar. O 2.7 recusa a renovação na hora; o 2.4 não diz nada, segue com a chave
+/// anterior e fecha a conexão na renovação seguinte, o que por UDP é só silêncio.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn password_refused_at_the_renewal_ends_the_session_with_the_reason() {
+    let code = *SCENARIOS.iter().find(|s| s.name == "static-challenge").unwrap();
+    let server = "reneg-sec 12\nkeepalive 1 4";
+    for (scenario, end) in [
+        (Scenario { name: "password changed", login: Login::Password, server, ..PLAIN }, "; connect again"),
+        // O código não se repete, e a senha sozinha não serve a este servidor.
+        (Scenario { name: "code without a token", server, ..code }, "; connect again with a new code"),
+    ] {
+        for (version, udp) in scenario.runs() {
+            let server = Server::start(&scenario, version, udp).await;
+            // O prazo curto antecipa a conta de que o servidor já devia estar com a chave nova.
+            let tuning = Tuning { login_timeout: Some(Duration::from_secs(5)), ..Default::default() };
+            let mut cmd = server.cmd.clone();
+            cmd["auto_reconnect"] = json!(true);
+            let (mut client, _iface, _os) = up_with(cmd, tuning).await;
+            let change = docker(&["exec", &server.name, "sh", "-c", "echo other > /run/login"]).status().unwrap();
+            assert!(change.success());
+            let state = next_state(&mut client).await;
+            assert_eq!((&state["state"], &state["cause"]), (&json!("disconnected"), &json!("expired")), "{}", state);
+            let reason = state["reason"].as_str().unwrap();
+            if version.exporter {
+                assert_eq!(reason, format!("Could not renew the keys: The gateway refused the login{}", end));
+            } else {
+                let drop = if udp { "No response from the gateway" } else { "Connection closed by the gateway" };
+                assert_eq!(reason, format!("Tunnel dropped: {}: it may have refused the login when the keys were renewed; connect again", drop));
+            }
+        }
     }
 }
