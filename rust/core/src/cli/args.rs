@@ -48,8 +48,8 @@ pub enum Cmd {
         the Helper cannot do alone (browser, code, phone approval, or a refused password), \"tunnel-dropped\" that the \
         gateway could not be reached for 5 minutes or the tunnel kept dropping. An OpenVPN session that another connection \
         would not fix ends at once with \"tunnel-dropped\", and the reason says what to fix: the gateway compresses packets, its \
-        compression setting does not match the .ovpn file, or it may use another cipher. \
-        One whose gateway refuses the login when the keys are renewed ends at once with \"expired\".\n\n\
+        compression setting does not match the .ovpn file, it may use another cipher, or it does not want this client back. \
+        One whose gateway refuses the password when the keys are renewed ends at once with \"expired\".\n\n\
         With --json, prints the Helper's state as-is (state, profile_id, resuming, ip, since, expires_at, \
         dns_servers, dns_suffixes, full_tunnel, url, prompt, hidden, reason, cause, cert_digest, login_options; only the fields of the \
         current state) plus \"profile\": {\"id\", \"name\"}, or null when no session is active. \"name\" is \
@@ -84,9 +84,10 @@ pub enum Cmd {
         ends without trying the next one. If the error says that the key in the file may be wrong, the gateway may also be \
         down: try again later, then check with the administrator whether the gateway is up and the file is current. The keys \
         are renewed while the session is up, and the gateway checks the login again each time, with the token it gave or the \
-        password, never with a used code. If it refuses, the session ends with cause \"expired\" and the reason. A Profile \
-        with only a certificate does not come back by itself after a drop yet: with auto-reconnect on, its session ends with \
-        cause \"expired\", and you connect again.\n\n\
+        password, never with a used code. If it refuses the password, the session ends with cause \"expired\" and the reason. \
+        After a drop, with auto-reconnect on, the session comes back with that token or with the certificate alone, trying \
+        the gateways of the file again. Without a token that the gateway takes, a session that needed a code ends with cause \
+        \"expired\", and you connect again.\n\n\
         If the session comes up in full tunnel (all of this machine's traffic through the VPN), a warning \
         goes to stderr; the exit code is still 0.\n\n\
         SAML (Fortinet or Check Point): opens the login URL in the default browser and prints it on stderr. \

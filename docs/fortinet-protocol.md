@@ -134,7 +134,7 @@ Este é o único lugar do contrato da Reconexão automática: o [protocolo Check
 
 - `connect` leva `auto_reconnect` (booleano; ausente vale `false`, e a GUI e a CLI mandam sempre o valor das settings). Desligada, a queda e a expiração terminam a Sessão como descrito acima.
 - Enquanto o Helper tenta, o estado é `{"state":"connecting","profile_id":"<id>","resuming":true}`. `resuming` só sai quando é `true`, e não existe estado novo. Um `connect` nesse intervalo é recusado como numa conexão em andamento.
-- `cause: expired` passa a dizer "precisa de um login que o Helper não faz sozinho": a expiração num Profile sem login em silêncio, a autenticação recusada num Profile sem ele, a senha recusada, também na renovação das chaves do OpenVPN, ou o gateway pedindo navegador, push, OTP ou um passo que o Engine não faz. `tunnel-dropped` fica para a janela que acabou sem o túnel voltar, para o teto de logins e para a queda que outra conexão repetiria, em que o Helper nem passa por `connecting`. Só o Engine OpenVPN reconhece uma queda dessas: um pacote que mostra que a compressão do gateway não serve, ou duas quedas seguidas (só com certificado, uma) sem resposta de um gateway que pode estar com outra cifra. `login-failed` não muda, e `disconnect` e `cancel` não trazem `cause`.
+- `cause: expired` passa a dizer "precisa de um login que o Helper não faz sozinho": a expiração num Profile sem login em silêncio, a autenticação recusada num Profile sem ele, a senha recusada, ou que pode ter sido, também na renovação das chaves do OpenVPN, ou o gateway pedindo navegador, push, OTP ou um passo que o Engine não faz. `tunnel-dropped` fica para a janela que acabou sem o túnel voltar, para o teto de logins e para a queda que outra conexão repetiria, em que o Helper nem passa por `connecting`. Só o Engine OpenVPN reconhece uma queda dessas: um pacote que mostra que a compressão do gateway não serve, um gateway que não quer o cliente de volta, ou duas quedas seguidas sem resposta de um que pode estar com outra cifra. `login-failed` não muda, e `disconnect` e `cancel` não trazem `cause`.
 
 | Situação | `cause` | `reason` |
 |---|---|---|
@@ -143,13 +143,15 @@ Este é o único lugar do contrato da Reconexão automática: o [protocolo Check
 | Login em silêncio pede navegador, push ou OTP | `expired` | `The gateway asked for <a browser login, a push approval ou an OTP code> to log in again; connect again` |
 | OpenVPN: login em silêncio pede um passo por fora da senha | `expired` | `The gateway asked for a step that is not supported to log in again; connect again` |
 | Login em silêncio recusado | `expired` | `The gateway refused the saved password; connect again` |
-| OpenVPN: login recusado ao [renovar as chaves](openvpn-protocol.md#login-da-renovação) | `expired` | `Could not renew the keys: <motivo>; connect again`, com ` with a new code` se o login levou um código |
-| OpenVPN: queda depois de uma renovação que o gateway nunca usou | `expired` | `Tunnel dropped: <motivo da queda>: it may have refused the login when the keys were renewed; connect again`, com ` with a new code` se o login levou um código |
+| OpenVPN: o gateway [fecha a conexão](openvpn-protocol.md#reabertura-do-túnel) depois da senha, no login em silêncio | `expired` | `The gateway may have refused the saved password; connect again` |
+| OpenVPN: login recusado ao [renovar as chaves](openvpn-protocol.md#login-da-renovação) | `expired` | `Could not renew the keys: <motivo>; connect again`, com ` with a new code` se o login levou um código. Se o recusado é um token e há login em silêncio, ele vem antes |
+| OpenVPN: queda depois de uma renovação que o gateway nunca usou | `expired` | `Tunnel dropped: <motivo da queda>: it may have refused the login when the keys were renewed; connect again`, com ` with a new code` se o login levou um código. O token, como acima |
 | Túnel caiu de novo depois de 3 logins em silêncio na janela | `tunnel-dropped` | `The tunnel kept dropping after 3 automatic logins; connect again` |
 | Janela de 5 minutos sem o túnel voltar | `tunnel-dropped` | `Could not reconnect: <último erro>` |
 | OpenVPN: o gateway comprime | `tunnel-dropped` | `Tunnel dropped: The gateway compresses packets, which is not supported` |
 | OpenVPN: a opção de compressão do gateway não é a do arquivo | `tunnel-dropped` | `Tunnel dropped: The gateway's compression setting does not match the .ovpn file` |
-| OpenVPN: segunda queda seguida sem resposta (só com certificado, a primeira), e o gateway pode estar com outra cifra | `tunnel-dropped` | `Tunnel dropped: <motivo da queda>: it may use the cipher <outra> instead of <a nossa>` |
+| OpenVPN: o gateway [não quer o cliente de volta](openvpn-protocol.md#sondagem-queda-e-despedida) | `tunnel-dropped` | `Tunnel dropped: The gateway ended the session and does not want this client back`, com o texto dele no fim |
+| OpenVPN: segunda queda seguida sem resposta, e o gateway pode estar com outra cifra | `tunnel-dropped` | `Tunnel dropped: <motivo da queda>: it may use the cipher <outra> instead of <a nossa>` |
 
 ## 4. Logout
 

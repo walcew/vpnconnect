@@ -21,7 +21,7 @@ A importação já recusa os dois: só chegam aqui num Profile mudado por fora.
 
 ## Gateways
 
-O Engine tenta os `remote` na ordem do arquivo ou, com `remote-random`, numa ordem sorteada a cada login (**doc**), misturando UDP e TCP. O log diz qual está sendo tentado.
+O Engine tenta os `remote` na ordem do arquivo ou, com `remote-random`, numa ordem sorteada a cada vez (**doc**), misturando UDP e TCP. A [reabertura do túnel](#reabertura-do-túnel) segue a mesma ordem. O log diz qual está sendo tentado.
 
 - Cada endereço tem o seu prazo e uma conexão só dele, com socket, id de sessão e proteção de controle novos. De um nome com vários endereços IPv4, todos são tentados, na ordem do sistema, antes do `remote` seguinte (**inf**).
 - Só passa ao seguinte a falha de rede ou de prazo, inclusive a conexão fechada sem resposta. Senha, certificado ou configuração que não serve termina o login ali, para a senha recusada não ir a mais um gateway e bloquear a conta.
@@ -237,7 +237,7 @@ O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids 
 - **Cifra.** A de reserva é a `data-ciphers-fallback` do arquivo ou, sem ela, a `cipher`. A que o gateway manda tem de ser uma das oferecidas ou a de reserva; outra é erro, e o motivo cita o nome dela. Se ele não mandar nenhuma:
   - com o `IV_NCP=2`, ele não negocia, e a cifra dele é a da linha de opções, que passa pela mesma conferência. Assim um 2.4 com `ncp-disable` em BF-CBC termina com `The gateway picked the cipher BF-CBC, which is weak or not supported` (**srv**). Se a linha não disser nenhuma, vale a de reserva ou, sem ela, a da linha do cliente;
   - sem o `IV_NCP=2`, vale a da linha do cliente, que é a de reserva ou, sem uma no arquivo, a primeira oferecida: o 2.4 já usa essa cifra ou passa a ela sem avisar (**srv**). A exceção é a da linha do gateway ter sido oferecida e a do cliente não ser a AES-256-GCM nem a AES-128-GCM, as duas da lista padrão do 2.4 (**doc**): ele fica com a dele, e o Engine também (**srv**). Um 2.4 com outra lista pode desmentir essa escolha (**inf**). Uma de reserva que o Engine não fala é erro.
-- **Cifra errada.** No último caso o Engine só sabe que acertou quando chega um pacote válido. Se ele já mandou algum e o túnel cai sem isso, o motivo diz qual outra cifra pode ser: `it may use the cipher AES-256-CBC instead of AES-192-GCM`. Uma queda assim também pode ser só da rede, e a Reconexão automática tenta de novo; a segunda seguida encerra a Sessão com esse motivo. Só com certificado, em que ela ainda não volta sozinha, a primeira já encerra.
+- **Cifra errada.** No último caso o Engine só sabe que acertou quando chega um pacote válido. Se ele já mandou algum e o túnel cai sem isso, o motivo diz qual outra cifra pode ser: `it may use the cipher AES-256-CBC instead of AES-192-GCM`. Uma queda assim também pode ser só da rede, e a Reconexão automática tenta de novo; a segunda seguida encerra a Sessão com esse motivo.
 - **O que fica de fora** vai para o log numa linha por motivo: IPv6, rota por fora da VPN, DNS que não é IPv4, domínio inválido. A linha mostra até 20 opções e quantas mais houve. De uma opção sem uso aqui só o nome aparece, porque o valor pode ser segredo.
 - **MTU.** O teto faz o pacote cifrado caber na rede física sem fragmentar. Por UDP, ela é a de 1492 do PPPoE: saem os 28 do IP e do UDP, e o datagrama tem até 1464 bytes. Por TCP, que se ajusta sozinho, é a de 1500: saem os 52 do IP e do TCP com as opções e os 2 do tamanho, o que dá 1446. Disso saem ainda, conforme a cifra, os bytes do [canal de dados](#canal-de-dados), e mais 1 com o enquadramento do `comp-lzo no` ou do `compress`. Isso ocupa o lugar do `mssfix`, que não tem efeito aqui. Nos dois sentidos, nenhum datagrama passou de 1464 (**srv**).
 
@@ -332,21 +332,34 @@ O gateway confere o login de novo em cada uma (**srv**). O Engine manda:
 
 Token e senha ficam só na memória do Helper, e nunca vão a log nem a evento.
 
-**Recusa.** O 2.7 responde com `AUTH_FAILED`, e a Sessão termina com `cause: expired` e `Could not renew the keys: <motivo>; connect again`, com ` with a new code` no fim se o login da Sessão levou um código, ainda que o recusado seja o token (**srv**). O mesmo vale para um CRV1 ou um passo por fora da senha (**inf**). A Reconexão automática não age, para não repetir em silêncio uma senha recusada.
+**Recusa.** O 2.7 responde com `AUTH_FAILED` (**srv**), e o mesmo vale para um CRV1 ou um passo por fora da senha (**inf**). O que acontece depende do que foi recusado:
+
+- **A senha:** a Sessão termina com `cause: expired` e `Could not renew the keys: <motivo>; connect again`, com ` with a new code` no fim se o login da Sessão levou um código. A Reconexão automática não age, para não repetir em silêncio uma senha recusada.
+- **O token:** ele expirou, e isso não é uma senha recusada. Num Profile com senha que conectou sem código, a Reconexão automática refaz o login em silêncio com ela (**srv**). Com código, ou com a Reconexão automática desligada, a Sessão termina com o mesmo motivo. Num Profile só com certificado, é uma queda comum.
 
 **Falha do TLS novo**, como um certificado do gateway que não confere: nada foi recusado, e a senha nem saiu. É uma queda comum, `Tunnel dropped: Could not renew the keys: <motivo>`, e a Reconexão automática age (**inf**).
 
-**O 2.4 não diz que recusou**: termina a troca, segue com a chave anterior e, na renovação seguinte, encerra o cliente; por UDP, só se cala (**srv**). Se, 90 s depois da renovação, o gateway ainda manda com a chave anterior e então o túnel cai, o Engine conta a queda como recusa da senha ou do token: `cause: expired` e `it may have refused the login when the keys were renewed; connect again` no fim do motivo, também com ` with a new code` se o login levou um código (**inf**).
+**O 2.4 não diz que recusou**: termina a troca, segue com a chave anterior e, na renovação seguinte, encerra o cliente; por UDP, só se cala (**srv**). Se, 90 s depois da renovação, o gateway ainda manda com a chave anterior e então o túnel cai, o Engine conta a queda como recusa: da senha, com `cause: expired` e `it may have refused the login when the keys were renewed; connect again` no fim do motivo, também com ` with a new code` se o login levou um código (**inf**); ou do token, com o efeito dele, acima (**srv**).
 
-**O limite disso.** O 2.4 que [deixa a decisão do login para depois](#renovação-das-chaves) e tem um `hand-window` de poucos segundos dá o mesmo sinal com o login aceito (**srv**), e o Engine não tem como separar os dois. Nesse gateway, num Profile com senha, de 90 s depois de cada renovação até a seguinte, qualquer queda termina a Sessão assim, mesmo a que é só da rede, e a Reconexão automática não age. Com o `hand-window` padrão isso não acontece: ele passa à chave nova antes dos 90 s (**srv**). A alternativa seria repetir em silêncio uma senha que pode ter sido recusada.
+**O limite disso.** O 2.4 que [deixa a decisão do login para depois](#renovação-das-chaves) e tem um `hand-window` de poucos segundos dá o mesmo sinal com o login aceito (**srv**), e o Engine não tem como separar os dois. Nesse gateway, num Profile com senha e sem token, de 90 s depois de cada renovação até a seguinte, qualquer queda termina a Sessão assim, mesmo a que é só da rede, e a Reconexão automática não age. Com o `hand-window` padrão isso não acontece: ele passa à chave nova antes dos 90 s (**srv**). A alternativa seria repetir em silêncio uma senha que pode ter sido recusada.
 
 ## Sondagem, queda e despedida
 
 A sondagem é um pacote de dados com este conteúdo no lugar do IP (**rfc**): `2a 18 7b f3 64 1e b4 cb 07 ed 2d 0a 98 1f c7 48`. Não tem resposta: cada lado manda a sua.
 
-- O Engine manda uma depois de `ping` segundos sem nada enviar, e uma logo que a rede muda ou o sistema acorda.
+- O Engine manda uma depois de `ping` segundos sem nada enviar, e uma logo que a [rede muda ou o sistema acorda](#troca-de-rede).
 - Sem nenhum pacote válido do gateway por `ping-restart` segundos, o túnel cai com `Tunnel dropped: No response from the gateway`. Uma escrita travada tem o mesmo prazo. Se nem o gateway nem o arquivo o disserem, são 120 s; `0` o desliga (**doc**).
-- Conexão fechada pelo gateway também derruba o túnel, com o motivo. As mensagens `RESTART`, `HALT` e `EXIT` só vão para o log.
+- Conexão fechada pelo gateway também derruba o túnel, com o motivo.
+
+O gateway também avisa quando encerra a conexão (**doc**). O texto dele, depois da vírgula e das opções entre colchetes, entra no fim do motivo, sem caracteres de controle e cortado:
+
+| Aviso | Motivo | O que acontece |
+|---|---|---|
+| `RESTART` ou `RESTART,[<opções>]<texto>` | `Tunnel dropped: The gateway asked to reconnect` | queda; a volta começa pelo mesmo gateway ou, com a opção `N`, pelo seguinte do arquivo |
+| `EXIT`, pelo canal de controle ou, como o do [Engine](#sondagem-queda-e-despedida), pelo de dados | `Tunnel dropped: The gateway left the session` | queda |
+| `HALT` ou `HALT,<texto>` | `Tunnel dropped: The gateway ended the session and does not want this client back` | fim da Sessão, com `cause: tunnel-dropped`, sem Reconexão automática: o cliente oficial também sai (**doc**) |
+
+O 2.7 e o 2.4 mandam o `RESTART`, ou o `HALT`, quando o administrador derruba o cliente pela interface de gerência, e, por UDP, o `RESTART,[N]` quando saem com `explicit-exit-notify 2` (**srv**). A opção `P`, que manda guardar o login, não tem efeito (**inf**). Os mesmos avisos no meio do login: `RESTART` e `EXIT` valem como a conexão que cai, e o `HALT` termina o login (**inf**).
 
 Por TCP não há despedida: o servidor encerra o cliente assim que a conexão fecha (**srv**). Por UDP, o Engine avisa da saída no `disconnect` e quando desiste de um gateway que [comprime ou enquadra de outro jeito](#enquadramento-de-compressão), mesmo sem `explicit-exit-notify` no arquivo, e só o valor `0` o dispensa (**inf**):
 
@@ -355,7 +368,33 @@ Por TCP não há despedida: o servidor encerra o cliente assim que a conexão fe
 
 O aviso tem 1 s; no `disconnect`, dentro do prazo que a sessão dá ao encerramento. Gateway mudo não segura o `disconnect`. O `cancel` no meio do login não avisa.
 
-Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexão-automática), o Engine não reabre o túnel sozinho, porque cada conexão é um login: com senha, o Helper faz o login em silêncio; só com certificado, a Sessão termina com `cause: expired`.
+### Troca de rede
+
+Quando a rede muda ou o sistema acorda, a Sessão primeiro refaz a rota até o gateway por fora do túnel. Depois o Engine:
+
+1. Por UDP e com o id do par, abre outro socket para o gateway. Se o endereço local dele é outro, a mesma sessão segue por ele; senão, fica o de antes, e uma Sessão boa não sente nada. O gateway reconhece o cliente pelo id, num pacote de dados autêntico, e passa a responder ao endereço novo (**srv**).
+2. Manda uma sondagem, que serve a isso, e um `CONTROL_V1` sem TLS. A sondagem não tem resposta, mas esse pacote o gateway confirma na hora (**srv**). No meio de uma renovação ele não vai, porque já há pacotes a confirmar.
+3. Espera um sinal do gateway por dois intervalos de `ping`. O intervalo é o do gateway ou o do arquivo; sem nenhum, ou com `0`, 10 s, o costume do protocolo (**inf**). Sem sinal, o túnel cai com `Tunnel dropped: No response from the gateway after the network changed or the machine woke up`. O `ping-restart` segue valendo, se acabar antes.
+
+Por TCP, ou sem o id do par, não há como mudar de endereço: só o prazo encurta. Se o endereço continua o mesmo, a resposta vem e a Sessão segue.
+
+### Reabertura do túnel
+
+O que vale para os três Engines está no [contrato da Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexão-automática). No OpenVPN não há túnel sem login: reabrir é fazer outra conexão completa, pelos [gateways do arquivo](#gateways), do primeiro em diante. IP, rotas e DNS são os que ela trouxer. No lugar da senha vai:
+
+- **o token**, o último que o gateway mandou, também num Profile que conectou com código;
+- **nada além do certificado**, num Profile que só tem ele, mesmo que o gateway tenha mandado um token.
+
+Sem token, ou com ele recusado, o login é refeito em silêncio com a senha, só num Profile que conectou sem código. Nos outros, a Sessão termina com `cause: expired`. O 2.7 com `auth-gen-token-secret` aceita o token depois de recomeçar; sem essa opção, e sempre no 2.4, o servidor que recomeçou o recusa (**srv**).
+
+| Na volta | Com o token | Com a senha |
+|---|---|---|
+| `AUTH_FAILED` | vai a senha | fim, com `cause: expired` |
+| pedido de código ou passo por fora da senha | vai a senha | fim, com `cause: expired` |
+| o gateway fecha a conexão TCP depois das credenciais, ou manda `HALT` | vai a senha | fim, com `cause: expired` e `The gateway may have refused the saved password; connect again` |
+| gateway fora do ar, falha da rede ou silêncio depois das credenciais | tenta de novo | tenta de novo, até 3 logins na janela |
+
+A conexão fechada pode ser a recusa da senha, e por isso não se repete; a que se perde por erro da rede, não (**inf**).
 
 ## Conferido com o openvpn da comunidade
 
@@ -367,14 +406,16 @@ Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexã
 - as AES-GCM de 128, 192 e 256 bits, as AES-CBC dos três tamanhos, com cada digest em ao menos uma delas, o ChaCha20-Poly1305 (só no 2.7) e um 2.4 que não negocia a cifra, em GCM e em CBC;
 - `comp-lzo no`, `compress` e `compress stub-v2`, mandados pelo servidor, em GCM e em CBC, ou só escritos dos dois lados; o `compress migrate` do 2.7; a recusa de `comp-lzo yes` e `compress lz4` mandados por ele; e o fim da Sessão quando o 2.4 comprime em LZO ou em LZ4, ou quando só o servidor tem o `comp-lzo`;
 - a cifra fora do arquivo: recusada pelo 2.7, mandada pelo 2.4 ou só na linha de opções de um 2.4 que não negocia;
-- o arquivo sem reserva diante do 2.4: a cifra do cliente, com ou sem negociação, e a do servidor; o arquivo com uma de reserva diante de um 2.4 que usa outra da lista; e o fim da Sessão com a cifra errada, na segunda queda ou, só com certificado, na primeira;
+- o arquivo sem reserva diante do 2.4: a cifra do cliente, com ou sem negociação, e a do servidor; o arquivo com uma de reserva diante de um 2.4 que usa outra da lista; e o fim da Sessão com a cifra errada, na segunda queda;
 - o `DATA_V2` com o id do par, nos dois sentidos;
 - o `tls-auth` sem direção e com cada uma, com SHA-1, SHA-256, SHA-384 e SHA-512, o `tls-crypt` e, só no 2.7, o `tls-crypt-v2`, com o pedido da chave embrulhada por UDP; e a recusa de uma chave ou direção errada;
 - quatro renovações seguidas, com um ICMP echo a cada 5 ms e nenhum perdido: pedidas pelo servidor, só pelo Engine e pelos dois, em AES-GCM e em AES-CBC, com `tls-auth` e com `tls-crypt-v2` (só no 2.7), por certificado, por senha, com `auth-gen-token` e com ele junto do `static-challenge`; as pedidas pelo Engine pela conta de pacotes, com o servidor levando 2 s para decidir cada login; e o fim da Sessão quando a senha muda no servidor ou o código não pode se repetir;
+- a volta da Sessão quando o servidor recomeça: só com certificado, com a senha, com o token que ele ainda aceita (só no 2.7), também depois de um `static-challenge`, e com a senha no lugar do token recusado; o token que expira com o túnel no ar; o fim da Sessão quando o token é recusado e o login levou código; a passagem ao segundo gateway quando o primeiro sai; e o `RESTART` e o `HALT` da interface de gerência;
+- a troca do endereço do cliente com a Sessão no ar, sem chave de controle e com cada uma, e a confirmação do pacote de controle vazio;
 - uma configuração em várias mensagens, as topologias `subnet` e `net30`, a sondagem dos dois lados, o fim da conexão por TCP e o aviso de saída por UDP.
 
-Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para perda, repetição e troca de ordem de pacotes, mais de um CRV1 no mesmo login, o CRV1 sem `R`, sem `E` ou malformado, o código sem resposta, a renovação sem resposta, o fim dos números, o descarte da chave anterior no fim da transição e o descarte de pacote de controle falso ou repetido, que o servidor nunca manda.
+Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para perda, repetição e troca de ordem de pacotes, mais de um CRV1 no mesmo login, o CRV1 sem `R`, sem `E` ou malformado, o código sem resposta, a renovação sem resposta, o `EXIT` do gateway, o texto nos avisos dele, o fim dos números, o descarte da chave anterior no fim da transição e o descarte de pacote de controle falso ou repetido, que o servidor nunca manda.
 
 ## O que ainda não está aqui
 
-Reabertura com `auth-token` ou certificado, login pelo navegador e IPv6.
+Login pelo navegador e IPv6.
