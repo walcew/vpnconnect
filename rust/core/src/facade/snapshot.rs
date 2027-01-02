@@ -3,6 +3,7 @@
 use chrono::{DateTime, Local};
 
 use super::editor::{Editor, ProfileEditor};
+use super::from_file::{panel_texts, sign_in_method};
 use super::menu::{menu, Menu};
 use super::session::{Asking, Before, Session, Status, Up};
 use super::settings::{Holder, Settings, SettingsPanel};
@@ -399,7 +400,7 @@ fn edit_button(label: &str, profile: Option<&VpnProfile>, sheet_opens: bool) -> 
 /// de Profile.
 fn export_button(label: &str, profile: Option<&VpnProfile>, sheet_opens: bool) -> PanelButton {
     let (profile_id, file_name) = profile.map(|p| (p.id.clone(), profile_file::name(&p.name))).unwrap_or_default();
-    PanelButton { enabled: sheet_opens && profile.is_some_and(|p| p.engine != Engine::Openvpn), ..button(label, Command::ExportProfile { profile_id, file_name }) }
+    PanelButton { enabled: sheet_opens && profile.is_some_and(|p| profile_file::shareable(p.engine)), ..button(label, Command::ExportProfile { profile_id, file_name }) }
 }
 
 /// Como o Edit, e desligado também no Profile em uso.
@@ -772,20 +773,20 @@ pub(super) fn browser_label(engine: Engine) -> &'static str {
 
 fn profile_section(p: &VpnProfile) -> InfoSection {
     let list_or = |items: &[String], empty: &str| if items.is_empty() { empty.into() } else { items.join(", ") };
+    let (gateway, authority) = p.openvpn.as_ref().map(panel_texts).unzip();
     let certificate = match p.trusted_certs.len() {
-        _ if p.openvpn.is_some() => "Authority from the .ovpn file".into(),
         _ if p.ignore_cert_errors => "Auto-trust".into(),
         0 => "System trust".into(),
         1 => "1 trusted certificate".into(),
         n => format!("{n} trusted certificates"),
     };
     let fields = [
-        ("Gateway", format!("{}:{}", p.host, p.port)),
+        ("Gateway", gateway.unwrap_or_else(|| format!("{}:{}", p.host, p.port))),
         ("Engine", engine_label(p.engine).into()),
         ("Sign-in", sign_in(p)),
         ("Networks through the VPN", list_or(&p.tunnel_routes, "Routes from the gateway")),
         ("DNS domains", list_or(&p.dns_match_domains, "From the gateway")),
-        ("Certificate", certificate),
+        ("Certificate", authority.unwrap_or(certificate)),
     ];
     InfoSection { title: "Profile".into(), fields: fields.map(|(label, value)| field(label, value)).into() }
 }
@@ -795,11 +796,10 @@ fn sign_in(p: &VpnProfile) -> String {
     let method = match (&p.auth_type, p.engine) {
         (AuthType::Saml, engine) => return browser_label(engine).into(),
         (AuthType::Certificate, _) => return CERTIFICATE_SIGN_IN.into(),
-        (AuthType::Password, _) if p.needs_otp() => "Password + OTP",
-        (AuthType::Password, _) => "Password",
+        (AuthType::Password, _) => sign_in_method(p),
     };
     match p.username.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
         Some(user) => format!("{method} · {user}"),
-        None => method.into(),
+        None => method,
     }
 }

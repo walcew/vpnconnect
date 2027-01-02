@@ -21,7 +21,6 @@ sealed partial class EditorPage : Grid
     const double FormWidth = 560;
 
     readonly Facade facade;
-    readonly AuthType? savedAuthType;
     /// Como o editor abriu e, daí em diante, o que não é texto: o Engine, o sign-in e os certificados. O resto sai
     /// do `Typed`.
     ProfileDraft draft;
@@ -79,7 +78,6 @@ sealed partial class EditorPage : Grid
     {
         this.facade = facade;
         (Id, Fills) = (editor.Id, editor.Fills);
-        savedAuthType = editor.SavedAuthType;
         shown = editor;
         draft = editor.Draft;
         var form = Form();
@@ -293,7 +291,7 @@ sealed partial class EditorPage : Grid
     /// O que perguntar antes de sair, ou `null` se o Save não gravaria nada de novo.
     public Confirmation? QuitQuestion() => VpnconnectCoreMethods.QuitConfirmation(shown, Typed(), password.Password);
 
-    ProfileForm Form() => VpnconnectCoreMethods.ProfileForm(draft.Engine, draft.AuthType, savedAuthType);
+    ProfileForm Form() => VpnconnectCoreMethods.ProfileForm(shown, draft);
 
     /// O Expander se move mesmo sem as animações do Windows: vai direto ao fim.
     void StopMovement()

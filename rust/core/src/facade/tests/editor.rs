@@ -5,6 +5,7 @@ use super::*;
 /// O texto que a sheet mostra enquanto nada mudou nela.
 fn blank() -> ProfileDraft {
     ProfileDraft {
+        fills: 0,
         engine: Engine::Fortinet,
         name: "".into(),
         host: "".into(),
@@ -51,8 +52,8 @@ impl Shell {
         std::fs::read_to_string(self.dir.join(format!("vpn-{id}"))).ok()
     }
 
-    /// Os arquivos de senha, seja de que Profile for.
-    fn passwords(&self) -> usize {
+    /// Quantas senhas e chaves há no cofre, seja de que Profile for.
+    pub(super) fn secrets(&self) -> usize {
         std::fs::read_dir(&self.dir).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().starts_with("vpn-")).count()
     }
 }
@@ -67,9 +68,9 @@ pub(super) fn slow_writes(dir: &Path) -> (Keychain, Sender<bool>, Receiver<Strin
     let (asks, asked) = mpsc::channel();
     let files = file_keychain(dir);
     let set = files.set;
-    let write = move |id: &str, password: &str| {
-        let _ = asks.send(password.to_string());
-        if answers.recv() == Ok(false) { Err("Failed to save password to Keychain: denied".into()) } else { set(id, password) }
+    let write = move |id: &str, item: Item, secret: &[u8]| {
+        let _ = asks.send(String::from_utf8_lossy(secret).into_owned());
+        if answers.recv() == Ok(false) { Err("Failed to save password to Keychain: denied".into()) } else { set(id, item, secret) }
     };
     (Keychain { set: Box::new(write), ..files }, answer, asked)
 }
@@ -78,9 +79,14 @@ pub(super) fn asked_to_save(asked: &Receiver<String>) -> String {
     asked.recv_timeout(Duration::from_secs(5)).expect("the password was not sent to the Keychain")
 }
 
+fn form(engine: Engine, auth_type: AuthType, saved_auth_type: Option<AuthType>) -> ProfileForm {
+    let editor = ProfileEditor { saved_auth_type, ..Editor::create(1).view(None, false) };
+    profile_form(editor, ProfileDraft { engine, auth_type, ..blank() })
+}
+
 #[test]
 fn the_form_follows_the_engine_and_the_sign_in() {
-    let form = |engine, auth_type| profile_form(engine, auth_type, None);
+    let form = |engine, auth_type| form(engine, auth_type, None);
     let has = |f: &ProfileForm| (f.username.is_some(), f.password.is_some(), f.otp.is_some());
     assert_eq!(has(&form(Engine::Fortinet, AuthType::Password)), (true, true, true));
     assert_eq!(has(&form(Engine::Fortinet, AuthType::Saml)), (false, false, false));
@@ -102,16 +108,16 @@ fn the_form_follows_the_engine_and_the_sign_in() {
 
 #[test]
 fn the_engine_is_a_choice_only_on_creation_and_the_password_field_says_what_empty_means() {
-    let new = profile_form(Engine::Checkpoint, AuthType::Password, None);
+    let new = form(Engine::Checkpoint, AuthType::Password, None);
     let EngineField::Choice { options } = new.engine else { panic!("{:?}", new.engine) };
-    assert_eq!(options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fortinet SSL VPN", "Check Point"]);
+    assert_eq!(options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fortinet SSL VPN", "Check Point", "OpenVPN"]);
     assert_eq!(new.password.unwrap().placeholder, per_system("Stored in the Keychain", "Stored in Windows Credential Manager"));
 
-    let edit = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Password));
+    let edit = form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Password));
     assert_eq!(edit.engine, EngineField::Fixed { text: "Check Point · fixed after creation".into() });
     assert_eq!(edit.password.unwrap().placeholder, "Leave empty to keep the current one");
     // Quem entrava pelo navegador não tem uma senha a manter.
-    let from_browser = profile_form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Saml));
+    let from_browser = form(Engine::Checkpoint, AuthType::Password, Some(AuthType::Saml));
     assert_eq!(from_browser.password.unwrap().placeholder, per_system("Stored in the Keychain", "Stored in Windows Credential Manager"));
 }
 
@@ -183,7 +189,7 @@ fn a_new_check_point_profile_takes_its_engine_even_with_the_port_of_the_other() 
     shell.until("the sheet to close", |s| s.editor.is_none());
     let p = &shell.saved()[0];
     assert_eq!((p.engine, p.port, p.auth_type.clone(), p.username.as_deref()), (Engine::Checkpoint, 8443, AuthType::Saml, None));
-    assert_eq!(shell.passwords(), 0);
+    assert_eq!(shell.secrets(), 0);
 }
 
 #[test]
@@ -213,7 +219,7 @@ fn what_is_refused_shows_in_the_sheet_and_saves_nothing() {
         // O mesmo motivo de novo também conta: é por aqui que a casca o anuncia a cada vez.
         assert_eq!(s.editor.unwrap().error.unwrap().attempt, i as u64 + 1);
     }
-    assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
+    assert_eq!((shell.saved(), shell.secrets()), (vec![profile("alpha")], 0));
 
     // Corrigido, salva na mesma sheet; sem porta, vale a do Engine.
     let s = shell.save(&editor, ProfileDraft { port: " ".into(), ..acme() });
@@ -349,7 +355,7 @@ fn a_password_hidden_by_the_browser_sign_in_is_never_saved() {
     write(&shell.dir, &[profile("alpha")]);
     shell.facade.save_profile(editor.id, editor.draft, "s3cret".into());
     shell.until("the sheet to close", |s| s.editor.is_none());
-    assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
+    assert_eq!((shell.saved(), shell.secrets()), (vec![profile("alpha")], 0));
 }
 
 #[test]
@@ -525,7 +531,7 @@ fn a_keychain_that_refuses_keeps_the_sheet_open_and_saves_no_profile() {
     answer.send(false).unwrap();
     let s = shell.until("the reason", |s| s.editor.as_ref().is_some_and(|e| !e.busy));
     assert_eq!((error(&s), s.editor.as_ref().unwrap().save.as_str()), ("Failed to save password to Keychain: denied", "Save"));
-    assert_eq!((shell.saved(), shell.passwords()), (vec![profile("alpha")], 0));
+    assert_eq!((shell.saved(), shell.secrets()), (vec![profile("alpha")], 0));
 
     // A segunda tentativa vale.
     asked_to_save(&asked);
@@ -600,7 +606,7 @@ fn a_cancelled_creation_leaves_no_password_behind() {
     }
     answer.send(true).unwrap();
     shell.until("the sheet to close", |s| s.editor.is_none());
-    assert_eq!((shell.saved().len(), shell.passwords()), (1, 1));
+    assert_eq!((shell.saved().len(), shell.secrets()), (1, 1));
 }
 
 #[test]
@@ -1374,9 +1380,13 @@ fn an_openvpn_profile_shows_in_the_window_cannot_connect_yet_and_survives_a_save
         assert!(!helper.commands().contains(&"connect".to_string()));
 
         let editor = shell.edit("alpha");
-        let form = profile_form(editor.draft.engine, editor.draft.auth_type.clone(), editor.saved_auth_type.clone());
+        let form = profile_form(editor.clone(), editor.draft.clone());
         // A forma de login é a do arquivo.
         assert_eq!(form.sign_ins.iter().map(|o| &o.auth_type).collect::<Vec<_>>(), [&profile.auth_type]);
+        // Um certificado que não dá para ler não deixa o campo vazio.
+        let file = editor.from_file.as_ref().unwrap();
+        assert_eq!((file.authority.value.as_str(), &file.authority.help), ("Authority from the .ovpn file", &None));
+        assert_eq!(field(profile.clone(), "Certificate"), "Authority from the .ovpn file");
         shell.facade.save_profile(editor.id, ProfileDraft { name: "Office".into(), ..editor.draft }, "".into());
         shell.until("the sheet to close", |s| s.editor.is_none());
         assert_eq!(shell.saved(), [VpnProfile { name: "Office".into(), ..profile }]);

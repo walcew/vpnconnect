@@ -270,7 +270,7 @@ fn unanswered_installer() -> Installer {
     }
 }
 
-/// Cada senha num arquivo `vpn-<id>` do diretório.
+/// Cada senha num arquivo `vpn-<id>` do diretório, e cada chave ao lado, com o nome do item.
 fn file_keychain(dir: &Path) -> Keychain {
     let file = |dir: &Path| {
         let dir = dir.to_path_buf();
@@ -279,7 +279,7 @@ fn file_keychain(dir: &Path) -> Keychain {
     let (get, set, delete) = (file(dir), file(dir), file(dir));
     Keychain {
         get: Box::new(move |id| Ok(std::fs::read_to_string(get(id)).ok())),
-        set: Box::new(move |id, password| std::fs::write(set(id), password).map_err(|e| e.to_string())),
+        set: Box::new(move |id, item, secret| std::fs::write(set(id).with_file_name(item.account(id)), secret).map_err(|e| e.to_string())),
         delete: Box::new(move |id, item| {
             let _ = std::fs::remove_file(delete(id).with_file_name(item.account(id)));
             Ok(())
@@ -326,9 +326,9 @@ fn face(s: &Snapshot) -> (&str, Tone, Vec<&str>) {
     (h.title.as_str(), h.tone, h.buttons.iter().filter(|b| b.enabled).map(|b| b.label.as_str()).collect())
 }
 
-/// Grava a lista como a CLI o faria, por fora da fachada.
+/// Grava a lista como a CLI o faria, por fora da fachada: de uma vez, porque ela pode estar lendo o arquivo agora.
 fn write(dir: &Path, profiles: &[VpnProfile]) {
-    std::fs::write(dir.join("profiles.json"), serde_json::to_string(profiles).unwrap()).unwrap();
+    write_atomic(&dir.join("profiles.json"), &serde_json::to_string(profiles).unwrap()).unwrap();
 }
 
 /// Um Profile com o id igual ao nome.

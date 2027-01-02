@@ -47,7 +47,7 @@ const DIGESTS: [&str; 4] = ["SHA1", "SHA256", "SHA384", "SHA512"];
 const DEFAULT_PORT: u16 = 1194;
 
 /// No lugar do que pode ser um segredo.
-const HIDDEN: &str = "…";
+pub const HIDDEN: &str = "…";
 
 /// O que sai de um arquivo aceito. Sem `Debug`, porque leva as chaves.
 pub struct Import {
@@ -59,22 +59,37 @@ pub struct Import {
     pub skipped_scripts: Vec<String>,
 }
 
+impl Import {
+    /// Os segredos de um Profile com este usuário: a senha do arquivo é do usuário dele, e não serve a outro.
+    pub fn secrets_for(&self, username: Option<&str>) -> Vec<(Item, Vec<u8>)> {
+        let same = username == self.profile.username.as_deref();
+        self.secrets.iter().filter(|(item, _)| same || *item != Item::Password).cloned().collect()
+    }
+}
+
+/// Um Arquivo de Profile, que não traz segredo nem diretivas.
+impl From<VpnProfile> for Import {
+    fn from(profile: VpnProfile) -> Self {
+        Self { profile, secrets: Vec::new(), ignored_options: Vec::new(), skipped_scripts: Vec::new() }
+    }
+}
+
 /// Por que o arquivo não entra.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refusal {
-    /// Uma diretiva que não é atendida, ou que ninguém conhece.
-    Unsupported { option: String, line: usize },
+    /// Uma diretiva que não é atendida, ou que ninguém conhece. Sem a `option`, a palavra pode ser a senha.
+    Unsupported { option: Option<String>, line: usize },
     Invalid(String),
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Unsupported { option, line } if option == HIDDEN => write!(
+            Refusal::Unsupported { option: None, line } => write!(
                 f,
                 "Line {line} has a word that VPN Connect does not support. It is not shown because it comes right after “auth-user-pass” and may be the password.",
             ),
-            Refusal::Unsupported { option, line } => write!(f, "Line {line} has “{option}”, which VPN Connect does not support."),
+            Refusal::Unsupported { option: Some(option), line } => write!(f, "Line {line} has “{option}”, which VPN Connect does not support."),
             Refusal::Invalid(reason) => f.write_str(reason),
         }
     }
@@ -132,6 +147,18 @@ fn authority(der: &[u8]) -> Option<Authority> {
     rest.is_empty().then(|| Authority { name, expires_at: DateTime::from_timestamp(cert.validity().not_after.timestamp(), 0) })
 }
 
+/// O que há num arquivo de um dos dois formatos que se importam, distinguidos pelo conteúdo. `path` como no [`parse`].
+pub fn import(bytes: &[u8], path: Option<&Path>) -> Result<Import, Refusal> {
+    let Some(text) = profile_file::decoded(bytes) else { return invalid(profile_file::UNREADABLE) };
+    if recognize(&text) {
+        parse(&text, path)
+    } else if profile_file::is_json(&text) {
+        profile_file::parse(bytes).map(Into::into).map_err(Refusal::Invalid)
+    } else {
+        invalid(profile_file::UNKNOWN)
+    }
+}
+
 /// Lê o arquivo. `path` é onde ele está, para o nome sugerido e os arquivos que ele cita; `None` se veio pela stdin.
 pub fn parse(text: &str, path: Option<&Path>) -> Result<Import, Refusal> {
     let directives = directives(text, 0)?;
@@ -177,14 +204,14 @@ impl Directive {
 
     /// A diretiva não é atendida, com qualquer valor.
     fn unsupported<T>(&self) -> Result<T, Refusal> {
-        Err(Refusal::Unsupported { option: self.name.clone(), line: self.line })
+        Err(Refusal::Unsupported { option: Some(self.name.clone()), line: self.line })
     }
 
     /// Este valor da diretiva não é atendido.
     fn unsupported_value<T>(&self, value: &str) -> Result<T, Refusal> {
         let short = value.len() <= 30 && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
         let option = if short { format!("{} {value}", self.name).trim_end().into() } else { self.name.clone() };
-        Err(Refusal::Unsupported { option, line: self.line })
+        Err(Refusal::Unsupported { option: Some(option), line: self.line })
     }
 }
 
@@ -483,7 +510,7 @@ impl Reading<'_> {
             name if IMPLIED.contains(&name) => {}
             name if NO_EFFECT.contains(&name) => add(&mut self.ignored, name),
             name if SCRIPTS.contains(&name) => add(&mut self.scripts, name),
-            _ if d.loose => return Err(Refusal::Unsupported { option: HIDDEN.into(), line: d.line }),
+            _ if d.loose => return Err(Refusal::Unsupported { option: None, line: d.line }),
             _ => return d.unsupported(),
         }
         Ok(())
@@ -725,7 +752,7 @@ mod tests {
     }
 
     fn unsupported(option: &str, line: usize) -> Refusal {
-        Refusal::Unsupported { option: option.into(), line }
+        Refusal::Unsupported { option: Some(option.into()), line }
     }
 
     fn gateways(text: &str) -> Vec<(String, u16, Proto)> {
@@ -992,10 +1019,10 @@ mod tests {
     #[test]
     fn a_word_that_may_be_the_password_is_not_repeated() {
         for (login, line) in [("hunter2", 4), ("\nhunter2", 5), ("user\nhunter2", 5), ("# john\nuser\n\nhunter2", 7)] {
-            assert_eq!(refusal(login), unsupported("…", line), "{login}");
+            assert_eq!(refusal(login), Refusal::Unsupported { option: None, line }, "{login}");
         }
         let inline = parse(&file("hunter2").replace("auth-user-pass", "auth-user-pass [inline]"), None).err().unwrap();
-        assert_eq!(inline, unsupported("…", 4));
+        assert_eq!(inline, Refusal::Unsupported { option: None, line: 4 });
         assert_eq!(
             inline.to_string(),
             "Line 4 has a word that VPN Connect does not support. It is not shown because it comes right after “auth-user-pass” and may be the password.",
