@@ -1,5 +1,5 @@
-//! Gateway OpenVPN falso em loopback, por TCP. Fala o canal de controle sem proteção própria, o TLS do
-//! rustls dentro dele, a troca de chaves, o `PUSH_REPLY` e o canal de dados em AES-GCM. Os pacotes são
+//! Gateway OpenVPN falso em loopback, por TCP. Fala o canal de controle, com a proteção de uma chave ou sem ela,
+//! o TLS do rustls dentro dele, a troca de chaves, o `PUSH_REPLY` e o canal de dados em AES-GCM. Os pacotes são
 //! montados à mão a partir de `docs/openvpn-protocol.md`; só as chaves pela PRF usam o código do Engine,
 //! que tem testes de unidade com valores de fora. Modos novos entram como campos em `OpenVpnOptions`.
 
@@ -8,9 +8,11 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aes::cipher::{KeyIvInit, StreamCipher};
 use data_encoding::BASE64;
 use rcgen::{BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM, AES_256_GCM};
+use ring::hmac;
 use rustls::crypto::ring as provider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert, WebPkiClientVerifier};
@@ -62,6 +64,51 @@ pub enum Mute {
     Push,
 }
 
+/// A chave do canal de controle que o gateway exige.
+#[derive(Clone)]
+pub struct GatewayKey {
+    /// `tls-auth`, `tls-crypt` ou `tls-crypt-v2`.
+    pub kind: &'static str,
+    /// Só do `tls-auth`: a direção do gateway, que é a oposta à do cliente.
+    pub direction: Option<u8>,
+    /// Só do `tls-auth`.
+    pub digest: &'static str,
+    /// Só do `tls-crypt-v2`: pede a chave embrulhada de novo no terceiro pacote.
+    pub resend: bool,
+}
+
+impl GatewayKey {
+    pub fn new(kind: &'static str) -> Self {
+        Self { kind, direction: None, digest: "SHA1", resend: false }
+    }
+}
+
+/// Os 256 bytes da chave estática, com cada quarto diferente dos outros.
+pub fn static_key() -> Vec<u8> {
+    (0..=255).collect()
+}
+
+/// A chave com que o gateway embrulha as do `tls-crypt-v2`: 64 bytes de cifra e 64 de autenticação.
+pub fn server_key() -> Vec<u8> {
+    (100..228).collect()
+}
+
+fn aes_ctr(key: &[u8], iv: &[u8], text: &[u8]) -> Vec<u8> {
+    let mut text = text.to_vec();
+    ctr::Ctr128BE::<aes::Aes256>::new_from_slices(&key[..32], &iv[..16]).unwrap().apply_keystream(&mut text);
+    text
+}
+
+/// A chave de um cliente do `tls-crypt-v2`: a dele, seguida da mesma embrulhada com a do gateway.
+pub fn client_key_v2() -> Vec<u8> {
+    let (server, client) = (server_key(), static_key());
+    // Os metadados: o tipo 1 e a hora em que a chave foi feita.
+    let content = [&client[..], &[1], &1_800_000_000u64.to_be_bytes()].concat();
+    let len = (32 + content.len() as u16 + 2).to_be_bytes();
+    let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &server[64..96]), &[&len[..], &content].concat());
+    [&client[..], tag.as_ref(), &aes_ctr(&server, tag.as_ref(), &content), &len].concat()
+}
+
 #[derive(Clone)]
 pub struct OpenVpnOptions {
     /// As mensagens que respondem ao `PUSH_REQUEST`, na ordem, como saem no canal de controle.
@@ -79,6 +126,9 @@ pub struct OpenVpnOptions {
     pub tls: Vec<&'static SupportedProtocolVersion>,
     /// Fecha a conexão ao receber as credenciais.
     pub hang_up: bool,
+    pub control_key: Option<GatewayKey>,
+    /// Manda cada pacote de controle três vezes: adulterado, certo e repetido.
+    pub noisy: bool,
 }
 
 impl Default for OpenVpnOptions {
@@ -93,6 +143,8 @@ impl Default for OpenVpnOptions {
             raw_tls: None,
             tls: rustls::ALL_VERSIONS.to_vec(),
             hang_up: false,
+            control_key: None,
+            noisy: false,
         }
     }
 }
@@ -115,8 +167,12 @@ enum Order {
     Twice(Vec<u8>),
     /// Uma mensagem no canal de controle.
     Say(&'static str),
-    /// Um pacote cru, sem o canal de controle.
-    Raw(Vec<u8>),
+    /// Um pacote de controle pronto.
+    Control(Vec<u8>),
+    /// O último pacote de controle, adulterado e depois repetido, e um autêntico de um horário que já passou.
+    Stale,
+    /// Os números contra repetição recomeçam, com um horário mais novo.
+    RestartNumbers,
     HangUp,
 }
 
@@ -255,14 +311,23 @@ impl FakeOpenVpn {
         BASE64.encode(self.authority.cert.der())
     }
 
+    /// A chave do canal de controle que o cliente tem, em base64.
+    pub fn control_key(&self) -> Option<String> {
+        let key = self.shared.options.control_key.as_ref()?;
+        Some(BASE64.encode(&if key.kind == "tls-crypt-v2" { client_key_v2() } else { static_key() }))
+    }
+
     /// Profile de login por senha, sem certificado.
     pub fn profile(&self) -> Value {
+        let key = self.shared.options.control_key.as_ref();
         json!({
             "id": PROFILE_ID, "engine": "openvpn", "host": "127.0.0.1", "port": self.port, "auth": "password", "username": USERNAME,
             "openvpn": {
                 "remotes": [{"host": "127.0.0.1", "port": self.port, "proto": "tcp"}],
                 "ca": [self.ca()],
                 "remote_cert_tls": true,
+                "control_key": key.map(|k| json!({"kind": k.kind, "direction": k.direction.map(|d| 1 - d)})),
+                "auth": key.map(|k| k.digest),
             }
         })
     }
@@ -301,7 +366,17 @@ impl FakeOpenVpn {
 
     /// O pedido de chaves novas do gateway.
     pub fn renew_keys(&self) {
-        let _ = self.orders.send(Order::Raw([&[3 << 3 | 1][..], &SESSION, &[0], &[0; 4]].concat()));
+        let _ = self.orders.send(Order::Control([&[3 << 3 | 1][..], &SESSION, &[0], &[0; 4]].concat()));
+    }
+
+    /// Manda um pacote de controle falso, um repetido e um de horário antigo.
+    pub fn send_stale(&self) {
+        let _ = self.orders.send(Order::Stale);
+    }
+
+    /// Recomeça os números contra repetição, com um horário mais novo.
+    pub fn restart_numbers(&self) {
+        let _ = self.orders.send(Order::RestartNumbers);
     }
 
     /// Fecha o túnel aberto.
@@ -324,6 +399,104 @@ async fn wait_for_one(count: &watch::Sender<usize>) {
     tokio::time::timeout(Duration::from_secs(5), count.subscribe().wait_for(|n| *n > 0)).await.expect("timeout waiting for the connection").unwrap();
 }
 
+/// O mesmo pacote com o último bit trocado.
+fn forged(packet: &[u8]) -> Vec<u8> {
+    let mut packet = packet.to_vec();
+    *packet.last_mut().unwrap() ^= 1;
+    packet
+}
+
+/// A proteção do canal de controle do lado do gateway, com os números como os de um openvpn por TCP: em sequência.
+struct Guard {
+    key: GatewayKey,
+    /// Os 256 bytes em uso; no `tls-crypt-v2`, só depois do primeiro pacote.
+    secret: Vec<u8>,
+    sent: u32,
+    time: u32,
+    /// O número e o horário do último pacote do cliente.
+    received: Option<(u32, [u8; 4])>,
+}
+
+impl Guard {
+    fn new(key: GatewayKey) -> Self {
+        Self { key, secret: static_key(), sent: 0, time: 0x6a00_0000, received: None }
+    }
+
+    /// A metade da chave que cada lado usa para mandar: a do gateway e a do cliente.
+    fn halves(&self) -> (&[u8], &[u8]) {
+        let (first, second) = self.secret.split_at(128);
+        match (self.key.kind, self.key.direction) {
+            ("tls-auth", None) => (first, first),
+            ("tls-auth", Some(1)) => (second, first),
+            _ => (first, second),
+        }
+    }
+
+    fn mac(&self, half: &[u8]) -> hmac::Key {
+        let (algorithm, len) = match (self.key.kind, self.key.digest) {
+            ("tls-auth", "SHA1") => (hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, 20),
+            ("tls-auth", "SHA384") => (hmac::HMAC_SHA384, 48),
+            ("tls-auth", "SHA512") => (hmac::HMAC_SHA512, 64),
+            _ => (hmac::HMAC_SHA256, 32),
+        };
+        hmac::Key::new(algorithm, &half[64..64 + len])
+    }
+
+    fn seal(&mut self, packet: &[u8]) -> Vec<u8> {
+        self.sent += 1;
+        let stamp = [self.sent.to_be_bytes(), self.time.to_be_bytes()].concat();
+        let (header, body) = packet.split_at(9);
+        let half = self.halves().0;
+        let mac = self.mac(half);
+        if self.key.kind == "tls-auth" {
+            let tag = hmac::sign(&mac, &[&stamp[..], header, body].concat());
+            return [header, tag.as_ref(), &stamp, body].concat();
+        }
+        let tag = hmac::sign(&mac, &[header, &stamp, body].concat());
+        [header, &stamp, tag.as_ref(), &aes_ctr(half, tag.as_ref(), body)].concat()
+    }
+
+    /// O pacote sem a proteção; None se ele não confere.
+    fn open(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
+        let mut packet = packet.to_vec();
+        // O reset do `tls-crypt-v2` e o pacote que repete a chave a trazem embrulhada no fim, com o tamanho atrás.
+        if self.key.kind == "tls-crypt-v2" && matches!(packet[0] >> 3, 10 | 11) {
+            let len = usize::from(u16::from_be_bytes(*packet.last_chunk()?));
+            let wrapped = packet.split_off(packet.len().checked_sub(len)?);
+            let (tag, content) = (&wrapped[..32], &wrapped[32..len - 2]);
+            let content = aes_ctr(&server_key(), tag, content);
+            hmac::verify(&hmac::Key::new(hmac::HMAC_SHA256, &server_key()[64..96]), &[&wrapped[len - 2..], &content].concat(), tag).ok()?;
+            self.secret = content[..256].to_vec();
+        }
+        let half = self.halves().1;
+        let mac = self.mac(half);
+        let (header, rest) = packet.split_at_checked(9)?;
+        let (stamp, body) = if self.key.kind == "tls-auth" {
+            let (tag, rest) = rest.split_at_checked(mac.algorithm().digest_algorithm().output_len())?;
+            let (stamp, body) = rest.split_at_checked(8)?;
+            hmac::verify(&mac, &[stamp, header, body].concat(), tag).ok()?;
+            (stamp, body.to_vec())
+        } else {
+            let (stamp, rest) = rest.split_at_checked(8)?;
+            let (tag, body) = rest.split_at_checked(32)?;
+            let body = aes_ctr(half, tag, body);
+            hmac::verify(&mac, &[header, stamp, &body].concat(), tag).ok()?;
+            (stamp, body)
+        };
+        let (id, time) = (u32::from_be_bytes(stamp[..4].try_into().unwrap()), stamp[4..].try_into().unwrap());
+        let next = match self.received {
+            Some((last, _)) => last + 1,
+            // O cliente do `tls-crypt-v2` diz com este número que sabe mandar a chave de novo.
+            None if self.key.kind == "tls-crypt-v2" => 0x0f00_0000,
+            None => 1,
+        };
+        assert_eq!(id, next, "replay number out of order");
+        assert!(self.received.is_none_or(|(_, before)| before == time), "the time of the numbers changed");
+        self.received = Some((id, time));
+        Some([header, &body].concat())
+    }
+}
+
 /// O lado do gateway numa conexão.
 struct Peer {
     tcp: TcpStream,
@@ -333,6 +506,10 @@ struct Peer {
     next_id: u32,
     /// O próximo número que o cliente deve mandar.
     expected: u32,
+    guard: Option<Guard>,
+    noisy: bool,
+    /// O último pacote de controle mandado, como saiu.
+    last: Vec<u8>,
 }
 
 impl Peer {
@@ -355,12 +532,31 @@ impl Peer {
         let _ = self.tcp.write_all(&[&(packet.len() as u16).to_be_bytes()[..], packet].concat()).await;
     }
 
+    /// Protege e manda um pacote de controle.
+    async fn send_control(&mut self, packet: Vec<u8>) {
+        self.last = self.guard.as_mut().map_or(packet.clone(), |g| g.seal(&packet));
+        let packet = self.last.clone();
+        if self.noisy {
+            self.send(&forged(&packet)).await;
+            self.send(&packet).await;
+        }
+        self.send(&packet).await;
+    }
+
+    /// Tira a proteção de um pacote de controle; None se ele não confere.
+    fn open(&mut self, packet: Vec<u8>) -> Option<Vec<u8>> {
+        match &mut self.guard {
+            Some(guard) => guard.open(&packet),
+            None => Some(packet),
+        }
+    }
+
     /// Manda bytes do TLS em pacotes de controle.
     async fn control(&mut self, tls: &[u8]) {
         for payload in tls.chunks(1000) {
             let packet = [&[4 << 3][..], &SESSION, &[0], &self.next_id.to_be_bytes(), payload].concat();
             self.next_id += 1;
-            self.send(&packet).await;
+            self.send_control(packet).await;
         }
     }
 
@@ -378,7 +574,9 @@ impl Peer {
     }
 
     /// Lê um pacote de controle do cliente, confirma e devolve os bytes do TLS; vazio se é só confirmação.
-    async fn accept(&mut self, packet: &[u8]) -> Vec<u8> {
+    async fn accept(&mut self, packet: Vec<u8>) -> Vec<u8> {
+        assert!(packet.len() <= 1250, "control packet of {} bytes", packet.len());
+        let Some(packet) = self.open(packet) else { return Vec::new() };
         assert_eq!(packet[1..9], self.client, "packet from another session");
         let acks = usize::from(packet[9]);
         assert!(acks <= 8, "{} acks in a packet", acks);
@@ -393,9 +591,11 @@ impl Peer {
                 assert!(acks > 0 && packet.len() == at, "malformed ack");
                 Vec::new()
             }
-            // CONTROL_V1
-            32 => {
-                assert!(packet.len() <= 1250, "control packet of {} bytes", packet.len());
+            // CONTROL_V1, ou CONTROL_WKC_V1 no lugar do primeiro, se o gateway o pediu
+            32 | 88 => {
+                let resend = self.expected == 1 && self.guard.as_ref().is_some_and(|g| g.key.resend);
+                assert_eq!(packet[0] == 88, resend, "wrapped key not asked for, or missing");
+                assert!(!resend || acks > 0, "the wrapped key came without the ack");
                 let id: [u8; 4] = packet[at..at + 4].try_into().unwrap();
                 assert_eq!(u32::from_be_bytes(id), self.expected, "packet out of order");
                 self.expected += 1;
@@ -403,7 +603,7 @@ impl Peer {
                 let acks: Vec<u32> = (0..self.expected).rev().take(8).collect();
                 let numbers: Vec<u8> = acks.iter().flat_map(|id| id.to_be_bytes()).collect();
                 let client = self.client;
-                self.send(&[&[5 << 3][..], &SESSION, &[acks.len() as u8], &numbers, &client].concat()).await;
+                self.send_control([&[5 << 3][..], &SESSION, &[acks.len() as u8], &numbers, &client].concat()).await;
                 packet[at + 4..].to_vec()
             }
             other => panic!("unexpected packet type {}", other >> 3),
@@ -414,7 +614,7 @@ impl Peer {
     async fn message(&mut self) -> Option<Vec<u8>> {
         loop {
             let packet = self.recv().await?;
-            let bytes = self.accept(&packet).await;
+            let bytes = self.accept(packet).await;
             let mut unread = &bytes[..];
             let mut message = Vec::new();
             while !unread.is_empty() {
@@ -448,25 +648,42 @@ fn take_text(rest: &mut &[u8]) -> String {
 
 async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
     let options = &shared.options;
-    let mut peer =
-        Peer { tcp, buf: Vec::new(), tls: ServerConnection::new(shared.tls.clone()).unwrap(), client: [0; 8], next_id: 1, expected: 1 };
-    // Pedido de sessão nova: tipo 7, sem confirmação, número 0.
+    let mut peer = Peer {
+        tcp,
+        buf: Vec::new(),
+        tls: ServerConnection::new(shared.tls.clone()).unwrap(),
+        client: [0; 8],
+        next_id: 1,
+        expected: 1,
+        guard: options.control_key.clone().map(Guard::new),
+        noisy: options.noisy,
+        last: Vec::new(),
+    };
+    // Pedido de sessão nova: tipo 7, ou 10 no `tls-crypt-v2`, sem confirmação, número 0.
     let reset = peer.recv().await?;
-    assert_eq!((reset.len(), reset[0], &reset[9..]), (14, 7 << 3, &[0; 5][..]), "malformed reset");
+    let Some(reset) = peer.open(reset) else {
+        // Com a chave errada, o openvpn fecha a conexão por TCP; por UDP, ele se cala.
+        return if options.mute == Some(Mute::Reset) { peer.stay_mute().await } else { None };
+    };
+    let key = options.control_key.as_ref();
+    let op = if key.is_some_and(|k| k.kind == "tls-crypt-v2") { 10 } else { 7 };
+    assert_eq!((reset.len(), reset[0], &reset[9..]), (14, op << 3, &[0; 5][..]), "malformed reset");
     peer.client.copy_from_slice(&reset[1..9]);
     if options.mute == Some(Mute::Reset) {
         return peer.stay_mute().await;
     }
     let client = peer.client;
     // A resposta, tipo 8, confirma o pedido e é a de número 0.
-    peer.send(&[&[8 << 3][..], &SESSION, &[1], &[0; 4], &client, &[0; 4]].concat()).await;
+    // O conteúdo, só no `tls-crypt-v2`: tipo 1, 2 bytes, e o bit que pede a chave de novo.
+    let flags: &[u8] = if key.is_some_and(|k| k.resend) { &[0, 1, 0, 2, 0, 1] } else { &[] };
+    peer.send_control([&[8 << 3][..], &SESSION, &[1], &[0; 4], &client, &[0; 4], flags].concat()).await;
     if options.mute == Some(Mute::Tls) {
         return peer.stay_mute().await;
     }
     if let Some(answer) = options.raw_tls {
         loop {
             let packet = peer.recv().await?;
-            if !peer.accept(&packet).await.is_empty() {
+            if !peer.accept(packet).await.is_empty() {
                 peer.control(answer).await;
             }
         }
@@ -530,7 +747,7 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
                 if matches!(packet[0] >> 3, 6 | 9) {
                     let _ = shared.from_client.send(data.open(packet));
                 } else {
-                    let _ = peer.accept(&packet).await;
+                    let _ = peer.accept(packet).await;
                 }
             }
             Some(order) = orders.recv() => match order {
@@ -541,7 +758,23 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
                     peer.send(&packet).await;
                 }
                 Order::Say(message) => peer.say(&[message.as_bytes(), b"\0"].concat()).await,
-                Order::Raw(packet) => peer.send(&packet).await,
+                Order::Control(packet) => peer.send_control(packet).await,
+                Order::Stale => {
+                    let (forged, sent) = (forged(&peer.last), peer.last.clone());
+                    peer.send(&forged).await;
+                    peer.send(&sent).await;
+                    if let Some(guard) = &mut peer.guard {
+                        // Uma confirmação do reset, com número que o cliente ainda não viu.
+                        guard.time -= 1;
+                        let old = guard.seal(&[&[5 << 3][..], &SESSION, &[1], &[0; 4], &peer.client].concat());
+                        guard.time += 1;
+                        peer.send(&old).await;
+                    }
+                },
+                Order::RestartNumbers => {
+                    let guard = peer.guard.as_mut().unwrap();
+                    (guard.time, guard.sent) = (guard.time + 1, 0);
+                }
                 Order::HangUp => {
                     let _ = peer.tcp.shutdown().await;
                     return peer.stay_mute().await;

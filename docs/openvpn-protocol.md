@@ -1,6 +1,6 @@
 # Protocolo OpenVPN no Engine
 
-O que o Engine OpenVPN do Helper (`rust/helper/src/openvpn/`) implementa hoje: a conexão por TCP, o canal de controle sem proteção própria, o TLS e o login dentro dele, a configuração que o gateway manda e o canal de dados com AES-GCM. Escrito a partir do rascunho público do protocolo ([openvpn-rfc](https://openvpn.github.io/openvpn-rfc/openvpn-wire-protocol.html)) e da documentação do openvpn. Nenhum código do openvpn, do openvpn3 ou de outro cliente foi copiado, traduzido ou linkado, como manda o [ADR 0011](adr/0011-openvpn-engine-and-ovpn-import.md).
+O que o Engine OpenVPN do Helper (`rust/helper/src/openvpn/`) implementa hoje: a conexão por TCP, o canal de controle, com a chave do `tls-auth`, do `tls-crypt` ou do `tls-crypt-v2` ou sem ela, o TLS e o login dentro dele, a configuração que o gateway manda e o canal de dados com AES-GCM. Escrito a partir do rascunho público do protocolo ([openvpn-rfc](https://openvpn.github.io/openvpn-rfc/openvpn-wire-protocol.html)) e da documentação do openvpn, que tem uma parte só do [tls-crypt-v2](https://github.com/OpenVPN/openvpn/blob/master/doc/tls-crypt-v2.txt). Nenhum código do openvpn, do openvpn3 ou de outro cliente foi copiado, traduzido ou linkado, como manda o [ADR 0011](adr/0011-openvpn-engine-and-ovpn-import.md).
 
 Marcas: **rfc** = do rascunho; **doc** = da documentação do openvpn; **srv** = visto no servidor openvpn da comunidade, nas versões 2.7.10 e 2.4.12; **inf** = entendimento ou escolha nossa, ainda sem prova contra um servidor. O que o gateway falso dos testes (`rust/helper/src/testing/fake_openvpn.rs`) aceita não é prova: ele saiu da mesma leitura. A prova é o teste de [interoperabilidade](#conferido-com-o-openvpn-da-comunidade).
 
@@ -8,14 +8,13 @@ Os números são big-endian. O login e o túnel são a mesma conexão: não há 
 
 ## Antes de conectar
 
-O Profile traz o que a importação entendeu do Arquivo .ovpn, e o `connect` leva no corpo esse bloco (`profile.openvpn`), a senha (`password`) e as duas chaves em base64: `private_key`, a do certificado, e `control_key`, a do canal de controle, que o Helper ainda não lê.
+O Profile traz o que a importação entendeu do Arquivo .ovpn, e o `connect` leva no corpo esse bloco (`profile.openvpn`), a senha (`password`) e as duas chaves em base64: `private_key`, a do certificado, e `control_key`, a do canal de controle.
 
-O gateway é o primeiro `remote` do arquivo com TCP, que pode não ser o que o Profile mostra; o log diz qual é. O que ainda não é atendido é recusado na resposta do `connect`, sem nenhuma conexão, e também um bloco com rota, domínio, certificado ou versão de TLS inválidos:
+O gateway é o primeiro `remote` do arquivo com TCP, que pode não ser o que o Profile mostra; o log diz qual é. O que ainda não é atendido é recusado na resposta do `connect`, sem nenhuma conexão, e também um bloco com rota, domínio, certificado, chave ou versão de TLS inválidos:
 
 | O arquivo pede | Motivo |
 |---|---|
 | só gateways UDP | `This gateway only takes UDP, which is not supported yet` |
-| `tls-auth`, `tls-crypt` ou `tls-crypt-v2` | `This gateway needs <opção>, which is not supported yet` |
 | `static-challenge` | `This gateway asks for a code along with the password, which is not supported yet` |
 | compressão, mesmo vazia | `This gateway uses compression framing, which is not supported yet` |
 | nenhuma cifra AES-GCM de 128 ou 256 bits em `data-ciphers` | `None of the Profile's ciphers is supported yet: <lista>` |
@@ -41,8 +40,10 @@ O primeiro byte de todo pacote tem o tipo nos 5 bits altos e o id da chave nos 3
 | 7 | `CONTROL_HARD_RESET_CLIENT_V2` | o cliente abre a sessão |
 | 8 | `CONTROL_HARD_RESET_SERVER_V2` | o gateway responde |
 | 9 | `DATA_V2` | dados, com o id do par |
+| 10 | `CONTROL_HARD_RESET_CLIENT_V3` | o cliente abre a sessão com `tls-crypt-v2` |
+| 11 | `CONTROL_WKC_V1` | um `CONTROL_V1` com a chave embrulhada do `tls-crypt-v2` |
 
-Um pacote de controle, sem `tls-auth` nem `tls-crypt` (**rfc**):
+Um pacote de controle, sem a [proteção da chave](#chave-do-canal-de-controle) (**rfc**):
 
 | Bytes | Campo |
 |---|---|
@@ -52,11 +53,39 @@ Um pacote de controle, sem `tls-auth` nem `tls-crypt` (**rfc**):
 | 4 × n | os números confirmados |
 | 8 | id da sessão do outro lado, só quando há confirmação |
 | 4 | número deste pacote, a partir de 0; o `ACK_V1` não tem |
-| resto | bytes do TLS; vazio nos resets |
+| resto | bytes do TLS; vazio nos resets, salvo o do gateway no `tls-crypt-v2` |
 
 - O cliente manda o reset, o gateway responde com o dele, e só então o TLS começa. Os bytes do TLS vão em pedaços de até 1100, com até 4 pacotes sem confirmação e até 8 confirmações por pacote (**rfc** para os tetos; os 1100 são **inf**).
 - Pacote de outra sessão é ignorado. Um número repetido é confirmado de novo e não é lido outra vez. Como o TCP não perde nem troca a ordem, não há reenvio.
 - As confirmações podem vir num pacote só delas ou junto do TLS, e um número já confirmado pode voltar: o 2.7 repete os últimos em cada pacote, do mais novo para o mais velho, e o 2.4 manda cada um uma vez (**srv**).
+
+## Chave do canal de controle
+
+Com `tls-auth`, `tls-crypt` ou `tls-crypt-v2` no arquivo, todo pacote de controle leva uma autenticação feita com a chave dele. Os de dados, não. É uma camada à parte (`wrap.rs`): protege o pacote pronto, no envio, e confere o que chega antes de qualquer leitura.
+
+A chave estática tem 256 bytes, em duas metades; cada metade, 64 bytes de cifra e 64 de autenticação, de que se usa só o começo (**srv**). Qual metade vale para cada sentido:
+
+| Opção | Do cliente para o gateway | Do gateway para o cliente |
+|---|---|---|
+| `tls-auth` sem direção | primeira | primeira |
+| `tls-auth` com `key-direction 0` | primeira | segunda |
+| `tls-auth` com `key-direction 1` | segunda | primeira |
+| `tls-crypt` e `tls-crypt-v2` | segunda | primeira |
+
+Entre a sessão e o resto do pacote entram estes campos (**rfc**):
+
+| Opção | Campos, na ordem | Resto do pacote |
+|---|---|---|
+| `tls-auth` | HMAC, número (4), horário (4) | às claras |
+| `tls-crypt` | número (4), horário (4), HMAC (32) | cifrado com AES-256-CTR |
+
+- **`tls-auth`.** O HMAC é o do `auth` do arquivo: SHA-1, que é o padrão, SHA-256, SHA-384 ou SHA-512, com uma chave do mesmo tamanho dele. Cobre número e horário, tipo e sessão, e o resto, nesta ordem (**rfc**, **srv**).
+- **`tls-crypt`.** O HMAC é sempre SHA-256, sobre tipo e sessão, número e horário, e o resto ainda às claras. Os 16 primeiros bytes dele são o vetor inicial da cifra (**rfc**, **srv**). Por isso o pacote que chega só se confere depois de decifrado, e nada dele é lido antes.
+- **`tls-crypt-v2`.** A chave do arquivo são os 256 bytes deste cliente, usados como no `tls-crypt`, e os mesmos embrulhados com uma chave que só o gateway tem. O cliente abre a sessão com o tipo 10 e a chave embrulhada no fim do pacote, às claras. O 2.4 não o conhece (**doc**, **srv**).
+- **A chave embrulhada de novo.** O número do primeiro pacote no `tls-crypt-v2` é `0x0f000000`, e os seguintes continuam a partir dele: diz ao gateway que o cliente sabe repetir a chave. Se o conteúdo da resposta dele, uma lista de tipo (2), tamanho (2) e valor, traz a opção 1 com o bit 0, o pacote seguinte é um `CONTROL_WKC_V1` sem TLS, com a confirmação e a chave no fim (**rfc**). Por TCP o 2.7 não pede, nem com `force-cookie` (**srv**): o pedido só foi visto no gateway falso.
+- **Repetição.** O número é desta camada, separado do número do pacote de controle: começa em 1 e sobe a cada envio, e o horário, em segundos, é o do começo da conexão. Do gateway vale a mesma janela de 64 do canal de dados, que recomeça quando o horário avança (**inf**; o rascunho sugere 32).
+- **Descarte.** Pacote que não confere ou é repetido é ignorado, não derruba a Sessão e não conta como sinal do gateway.
+- **Chave errada.** O gateway não diz nada: por TCP, o openvpn só fecha a conexão (**srv**); outro pode se calar até o prazo. Se o login acaba antes da primeira resposta autêntica, o motivo termina em `the tls-crypt key in the .ovpn file may be wrong`; no `tls-auth`, cita também o `key-direction` e o `auth`.
 
 ## TLS
 
@@ -91,7 +120,7 @@ Dentro do TLS, cada mensagem é um registro. A primeira do cliente é a mensagem
 
 Cada texto leva antes o tamanho em 16 bits, com o NUL do fim na conta; o vazio é só o tamanho 0. No login só por certificado, usuário e senha vão vazios.
 
-A linha de opções descreve a configuração, e o gateway só registra as diferenças (**doc**): `V4,dev-type tun,tun-mtu 1500,proto TCPv4_CLIENT,cipher AES-256-GCM,auth [null-digest],keysize 256,key-method 2,tls-client`, com a cifra de reserva do arquivo ou, sem uma que o Engine conheça, a que ele prefere. O 2.4 avisa também da falta do `link-mtu`, que o Engine não manda (**srv**).
+A linha de opções descreve a configuração, e o gateway só registra as diferenças (**doc**): `V4,dev-type tun,tun-mtu 1500,proto TCPv4_CLIENT,cipher AES-256-GCM,auth [null-digest],keysize 256,key-method 2,tls-client`, com a cifra de reserva do arquivo ou, sem uma que o Engine conheça, a que ele prefere. O 2.4 avisa também da falta do `link-mtu` e, com a chave dele, do `tls-auth`, que o Engine não manda (**srv**).
 
 As informações do cliente são linhas `NOME=valor`:
 
@@ -196,10 +225,11 @@ Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexã
 - o login por certificado, por senha e pelos dois, e a senha errada;
 - TLS 1.3 e 1.2, AES-256-GCM e AES-128-GCM, as chaves pelo exportador do TLS (2.7) e pela PRF (2.4), e um 2.4 que não negocia a cifra;
 - o `DATA_V2` com o id do par, nos dois sentidos;
+- o `tls-auth` sem direção e com cada uma, com SHA-1, SHA-256, SHA-384 e SHA-512, o `tls-crypt` e, só no 2.7, o `tls-crypt-v2`; e a recusa de uma chave ou direção errada;
 - uma configuração em várias mensagens, as topologias `subnet` e `net30`, a sondagem dos dois lados e o fim da conexão.
 
-Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para `protocol-flags`, o CRV1 e o pedido de outro passo.
+Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para `protocol-flags`, o CRV1, o pedido de outro passo e o descarte de pacote de controle falso ou repetido, que o servidor nunca manda.
 
 ## O que ainda não está aqui
 
-UDP, mais de um gateway, `tls-auth`, `tls-crypt`, ChaCha20, AES-192-GCM, AES-CBC, compressão, renovação de chaves, reabertura com `auth-token` ou certificado, `static-challenge`, CRV1, login pelo navegador e IPv6.
+UDP, mais de um gateway, ChaCha20, AES-192-GCM, AES-CBC, compressão, renovação de chaves, reabertura com `auth-token` ou certificado, `static-challenge`, CRV1, login pelo navegador e IPv6.

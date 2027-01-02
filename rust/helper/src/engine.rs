@@ -28,6 +28,8 @@ pub struct Credentials {
     pub otp: Option<String>,
     /// OpenVPN: a chave privada do certificado do Profile, em DER, em base64.
     pub private_key: Option<String>,
+    /// OpenVPN: a chave do canal de controle, em base64.
+    pub control_key: Option<String>,
 }
 
 /// Espera do login por uma ação do usuário, que a sessão anuncia como estado.

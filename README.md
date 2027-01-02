@@ -115,7 +115,7 @@ The protocol the engines speak is documented in [docs/fortinet-protocol.md](docs
 
 ## OpenVPN
 
-OpenVPN is the third engine, and it is still being built: **this version connects over TCP only**, with a certificate, a user name and password, or both. Gateways that need UDP, a control channel key (`tls-auth`, `tls-crypt`), a cipher other than AES-GCM, compression or a code along with the password are not supported yet.
+OpenVPN is the third engine, and it is still being built: **this version connects over TCP only**, with a certificate, a user name and password, or both, and with the control channel key of the file (`tls-auth`, `tls-crypt` or `tls-crypt-v2`) if it has one. Gateways that need UDP, a cipher other than AES-GCM, compression or a code along with the password are not supported yet.
 
 An OpenVPN Profile comes from an `.ovpn` file. The window imports it (**Import…**, or **New Profile** with the OpenVPN engine), and shows the gateways, the certificate authority and the sign-in before you save. `vpnconnect profile import <file.ovpn>` does the same. Either way VPN Connect creates the Profile, puts its keys and password in the Keychain or in Credential Manager, and never runs a script from the file. An option that VPN Connect does not support refuses the whole file, with the line it is on. Afterwards you can change the name, the user name, the password, the DNS domains and the networks; the rest comes from the file, so a renewed file becomes a new Profile. To share the VPN, send the original `.ovpn`: an OpenVPN Profile is not exported.
 

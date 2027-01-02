@@ -69,8 +69,10 @@ pub enum Cmd {
         code from another command with `vpnconnect otp <code>`; raise --timeout if the e-mail is slow.\n\n\
         OpenVPN Profile: signs in with the client certificate of its .ovpn file, with the password, or with both. A key \
         missing from ", the_vault!(), " fails with CREDENTIALS_MISSING: import the file again. This version connects over TCP, \
-        with TLS 1.2 or newer and AES-GCM. A gateway that needs UDP, a control channel key (tls-auth, tls-crypt), another \
-        cipher, compression or a code along with the password is not supported yet, and the error says which. A Profile \
+        with TLS 1.2 or newer and AES-GCM, and with the tls-auth, tls-crypt or tls-crypt-v2 key of the file. A gateway that \
+        needs UDP, another cipher, compression or a code along with the password is not supported yet, and the error says \
+        which. If the error says that the key in the file may be wrong, the gateway may also be down: try again later, \
+        then check with the administrator whether the gateway is up and the file is current. A Profile \
         with only a certificate does not come back by itself after a drop yet: with auto-reconnect on, its session ends with \
         cause \"expired\", and you connect again.\n\n\
         If the session comes up in full tunnel (all of this machine's traffic through the VPN), a warning \

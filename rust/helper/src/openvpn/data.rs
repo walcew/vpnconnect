@@ -113,13 +113,13 @@ fn authenticated(packet: &[u8]) -> Option<Vec<u8>> {
 
 /// Os números já recebidos: o mais novo e um bit para cada um dos 64 até ele.
 #[derive(Default)]
-struct Replay {
+pub struct Replay {
     newest: u32,
     seen: u64,
 }
 
 impl Replay {
-    fn accept(&mut self, id: u32) -> bool {
+    pub fn accept(&mut self, id: u32) -> bool {
         if id > self.newest {
             self.seen = self.seen.checked_shl(id - self.newest).unwrap_or(0) | 1;
             self.newest = id;

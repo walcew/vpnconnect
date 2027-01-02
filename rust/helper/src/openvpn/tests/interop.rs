@@ -8,7 +8,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use data_encoding::BASE64;
 use rcgen::ExtendedKeyUsagePurpose;
 
 use super::*;
@@ -102,6 +101,41 @@ const SCENARIOS: &[Scenario] = &[
         ..PLAIN
     },
 ];
+
+/// Um bloco da configuração com a chave do canal de controle do servidor.
+fn key_block(kind: &str) -> String {
+    let key = if kind == "tls-crypt-v2" {
+        pem("OpenVPN tls-crypt-v2 server key", &server_key())
+    } else {
+        let lines: Vec<_> = static_key().chunks(16).map(|l| data_encoding::HEXLOWER.encode(l)).collect();
+        format!("-----BEGIN OpenVPN Static key V1-----\n{}\n-----END OpenVPN Static key V1-----\n", lines.join("\n"))
+    };
+    format!("<{0}>\n{1}</{0}>\n", kind, key)
+}
+
+/// Muda o corpo do `connect` para levar a chave do canal de controle.
+fn set_key(cmd: &mut Value, kind: &str, direction: Option<u8>, digest: Option<&str>) {
+    cmd["profile"]["openvpn"]["control_key"] = json!({"kind": kind, "direction": direction});
+    cmd["profile"]["openvpn"]["auth"] = json!(digest);
+    cmd["control_key"] = json!(BASE64.encode(&if kind == "tls-crypt-v2" { client_key_v2() } else { static_key() }));
+}
+
+/// O 2.4 não conhece o `tls-crypt-v2`.
+const ONLY_STABLE: &[&Version] = &[&STABLE];
+
+/// Os cenários das chaves do canal de controle.
+fn control_key_scenarios() -> Vec<Scenario> {
+    let scenario = |name, kind, options: &str, client| Scenario { name, server: format!("{}{}", key_block(kind), options).leak(), client, ..PLAIN };
+    vec![
+        scenario("tls-auth", "tls-auth", "", |cmd| set_key(cmd, "tls-auth", None, None)),
+        scenario("tls-auth, client direction 1", "tls-auth", "key-direction 0\nauth SHA1", |cmd| set_key(cmd, "tls-auth", Some(1), Some("SHA1"))),
+        scenario("tls-auth, client direction 0", "tls-auth", "key-direction 1\nauth SHA256", |cmd| set_key(cmd, "tls-auth", Some(0), Some("SHA256"))),
+        scenario("tls-auth with SHA-384", "tls-auth", "key-direction 0\nauth SHA384", |cmd| set_key(cmd, "tls-auth", Some(1), Some("SHA384"))),
+        scenario("tls-auth with SHA-512", "tls-auth", "key-direction 0\nauth SHA512", |cmd| set_key(cmd, "tls-auth", Some(1), Some("SHA512"))),
+        scenario("tls-crypt", "tls-crypt", "auth SHA512", |cmd| set_key(cmd, "tls-crypt", None, Some("SHA512"))),
+        Scenario { versions: ONLY_STABLE, ..scenario("tls-crypt-v2", "tls-crypt-v2", "", |cmd| set_key(cmd, "tls-crypt-v2", None, None)) },
+    ]
+}
 
 fn docker(args: &[&str]) -> Command {
     let mut docker = Command::new("docker");
@@ -289,9 +323,9 @@ fn icmp(kind: u8, from: Ipv4Addr, to: Ipv4Addr, content: &[u8]) -> Vec<u8> {
 #[tokio::test]
 #[ignore = "runs the openvpn server in docker"]
 async fn every_scenario_connects_and_exchanges_packets_both_ways() {
-    for scenario in SCENARIOS {
+    for scenario in SCENARIOS.iter().copied().chain(control_key_scenarios()) {
         for version in scenario.versions {
-            let mut tunnel = Tunnel::open(scenario, version).await;
+            let mut tunnel = Tunnel::open(&scenario, version).await;
             tunnel.echo(b"first").await;
             // O maior pacote que o MTU de 1422 deixa passar.
             tunnel.echo(&[7; 1422 - 28]).await;
@@ -348,6 +382,37 @@ async fn wrong_password_ends_with_login_failed() {
             assert_eq!((&state["state"], &state["cause"]), (&json!("disconnected"), &json!("login-failed")), "{}", state);
             assert_eq!(state["reason"], "The gateway refused the login");
             assert!(os.calls().is_empty(), "{:?}", os.calls());
+        }
+    }
+}
+
+/// O servidor não diz nada sobre a chave: por TCP, só fecha a conexão.
+#[tokio::test]
+#[ignore = "runs the openvpn server in docker"]
+async fn wrong_control_key_is_refused_by_the_server_and_mentioned_in_the_reason() {
+    let other_key: fn(&mut Value) = |cmd| {
+        let mut key = BASE64.decode(cmd["control_key"].as_str().unwrap().as_bytes()).unwrap();
+        key[..256].iter_mut().for_each(|b| *b ^= 1);
+        cmd["control_key"] = json!(BASE64.encode(&key));
+    };
+    let other_direction: fn(&mut Value) = |cmd| cmd["profile"]["openvpn"]["control_key"]["direction"] = json!(0);
+    for scenario in control_key_scenarios() {
+        let changes: &[fn(&mut Value)] = match scenario.name {
+            "tls-auth, client direction 1" => &[other_key, other_direction],
+            "tls-crypt" | "tls-crypt-v2" => &[other_key],
+            _ => continue,
+        };
+        for version in scenario.versions {
+            let server = Server::start(&scenario, version).await;
+            for change in changes {
+                let mut cmd = server.cmd.clone();
+                change(&mut cmd);
+                let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+                let (state, _) = connect(&mut client(&path).await, cmd).await;
+                let reason = state["reason"].as_str().unwrap();
+                assert!(reason.starts_with("Connection closed by the gateway: the tls-") && reason.ends_with("may be wrong"), "{}", reason);
+            }
+            server.logged(&["Fatal TLS error"]).await;
         }
     }
 }

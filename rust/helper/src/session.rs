@@ -375,7 +375,7 @@ impl Session {
                 self.start(profile, engine, credentials, auto_reconnect, tls)
             }
             EngineKind::Openvpn => {
-                let engine = OpenVpn::new(&profile, credentials.private_key.as_deref(), log, self.tuning)?;
+                let engine = OpenVpn::new(&profile, &credentials, log, self.tuning)?;
                 self.start(profile, engine, credentials, auto_reconnect, tls)
             }
         }

@@ -1,5 +1,5 @@
-//! Engine OpenVPN por TCP: o canal de controle em `control`, com o TLS de `tls` dentro dele, a troca das
-//! chaves, a configuração de `push` e os pacotes de `data`. Login e túnel são a mesma conexão. O
+//! Engine OpenVPN por TCP: o canal de controle em `control`, com a proteção de `wrap` e o TLS de `tls` dentro
+//! dele, a troca das chaves, a configuração de `push` e os pacotes de `data`. Login e túnel são a mesma conexão. O
 //! protocolo está em `docs/openvpn-protocol.md`.
 
 mod control;
@@ -10,6 +10,7 @@ mod push;
 #[cfg(test)]
 mod tests;
 mod tls;
+mod wrap;
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -33,6 +34,7 @@ use data::{Cipher, DataChannel, CIPHERS};
 use keys::KeySource;
 use link::Link;
 use push::Settings;
+use wrap::{ControlKey, Wrap};
 
 /// Prazo da conexão e do TLS com o gateway.
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -57,6 +59,7 @@ pub struct OpenVpn {
     /// As cifras oferecidas ao gateway: as do arquivo que o Engine fala.
     ciphers: Vec<&'static Cipher>,
     tls: Arc<ClientConfig>,
+    control_key: Option<ControlKey>,
     step_timeout: Duration,
     login_timeout: Duration,
     established: Mutex<Option<Established>>,
@@ -71,8 +74,8 @@ struct Established {
 }
 
 impl OpenVpn {
-    /// `key`: a chave privada do certificado do Profile, em base64.
-    pub fn new(profile: &Profile, key: Option<&str>, log: LogFn, tuning: Tuning) -> Result<Self, String> {
+    /// De `credentials`, aqui só contam as chaves.
+    pub fn new(profile: &Profile, credentials: &Credentials, log: LogFn, tuning: Tuning) -> Result<Self, String> {
         let file = profile.openvpn.clone().ok_or("The Profile has no OpenVPN settings")?;
         let username = profile.username.trim().to_string();
         match profile.auth {
@@ -80,9 +83,6 @@ impl OpenVpn {
             Auth::Certificate if file.cert.is_empty() => return Err("The Profile has no certificate to log in with".into()),
             Auth::Saml => return Err("The OpenVPN Engine has no browser login".into()),
             _ => {}
-        }
-        if let Some(key) = &file.control_key {
-            return Err(format!("This gateway needs {}, which is not supported yet", clean(&key.kind)));
         }
         if file.static_challenge.is_some() {
             return Err("This gateway asks for a code along with the password, which is not supported yet".into());
@@ -106,9 +106,11 @@ impl OpenVpn {
         if ciphers.is_empty() {
             return Err(format!("None of the Profile's ciphers is supported yet: {}", file.data_ciphers.join(", ")));
         }
-        let tls = tls::config(&file, key)?;
+        let control_key = file.control_key.as_ref().map(|k| ControlKey::new(k, file.auth.as_deref(), credentials.control_key.as_deref())).transpose()?;
+        let tls = tls::config(&file, credentials.private_key.as_deref())?;
         Ok(Self {
             tls,
+            control_key,
             remote,
             auth: profile.auth,
             username,
@@ -119,6 +121,18 @@ impl OpenVpn {
             log,
             file,
         })
+    }
+
+    /// O motivo de um login que acabou sem nenhuma resposta: com a chave do canal de controle errada, o gateway
+    /// não diz nada.
+    fn suspect_key(&self, error: LoginError) -> LoginError {
+        match (&self.file.control_key, error) {
+            (Some(key), LoginError::Failed(reason)) => {
+                let what = if key.kind == "tls-auth" { "tls-auth key, its key-direction or the auth digest" } else { &format!("{} key", key.kind) };
+                LoginError::Failed(format!("{}: the {} in the .ovpn file may be wrong", reason, what))
+            }
+            (_, error) => error,
+        }
     }
 
     /// As informações deste cliente. O endereço físico da placa, que outros clientes mandam, não vai.
@@ -164,7 +178,7 @@ impl OpenVpn {
         let message = loop {
             match channel.messages.pop_front() {
                 Some(message) => break message,
-                None => channel.receive().await.map_err(Failed)?,
+                None => channel.receive().await.map(drop).map_err(Failed)?,
             }
         };
         check_refusal(&message)?;
@@ -220,7 +234,7 @@ impl OpenVpn {
                 }
             }
             tokio::select! {
-                packet = channel.link.recv() => channel.handle(&packet.map_err(Failed)?).await,
+                packet = channel.link.recv() => channel.handle(&packet.map_err(Failed)?).await.map(drop),
                 _ = ask.tick(), if options.is_empty() => channel.say(b"PUSH_REQUEST\0").await,
             }
             .map_err(Failed)?;
@@ -228,9 +242,9 @@ impl OpenVpn {
     }
 }
 
-/// Uma etapa do login, com o prazo dela.
-async fn within<T>(limit: Duration, step: impl Future<Output = Result<T, LoginError>>) -> Result<T, LoginError> {
-    tokio::time::timeout(limit, step).await.map_err(|_| LoginError::Failed("The gateway did not answer in time".into()))?
+/// Uma etapa do login, até `deadline`.
+async fn within<T>(deadline: Instant, step: impl Future<Output = Result<T, LoginError>>) -> Result<T, LoginError> {
+    tokio::time::timeout_at(deadline, step).await.map_err(|_| LoginError::Failed("The gateway did not answer in time".into()))?
 }
 
 fn random<const N: usize>() -> Result<[u8; N], LoginError> {
@@ -282,39 +296,51 @@ struct Channel {
 }
 
 impl Channel {
-    /// Abre a sessão nova e conclui o TLS.
-    async fn open(remote: &Remote, tls: Arc<ClientConfig>) -> Result<Self, LoginError> {
+    /// Conecta, sem mandar nada ainda.
+    async fn open(remote: &Remote, tls: Arc<ClientConfig>, key: Option<ControlKey>) -> Result<Self, LoginError> {
         use LoginError::Failed;
-        let control = Control::new(random()?);
+        let control = Control::new(random()?, Wrap::new(key));
         let tls = ClientConnection::new(tls, tls::unused_name()).map_err(|e| Failed(tls::describe(e)))?;
         let link = Link::connect(&remote.host, remote.port).await.map_err(Failed)?;
-        let mut channel = Self { link, control, tls, records: Vec::new(), messages: VecDeque::new() };
-        // O TLS só começa depois que o gateway responde ao pedido de sessão.
-        channel.send_control().await.map_err(Failed)?;
-        while channel.control.peer.is_none() || channel.tls.is_handshaking() {
-            channel.receive().await.map_err(Failed)?;
+        Ok(Self { link, control, tls, records: Vec::new(), messages: VecDeque::new() })
+    }
+
+    /// Abre a sessão nova. O TLS só começa depois que o gateway responde.
+    async fn start(&mut self) -> Result<(), LoginError> {
+        self.send_control().await.map_err(LoginError::Failed)?;
+        while self.control.peer.is_none() {
+            self.receive().await.map_err(LoginError::Failed)?;
         }
-        Ok(channel)
+        Ok(())
+    }
+
+    async fn handshake(&mut self) -> Result<(), LoginError> {
+        while self.tls.is_handshaking() {
+            self.receive().await.map_err(LoginError::Failed)?;
+        }
+        Ok(())
     }
 
     /// Espera o próximo pacote do gateway e o trata.
-    async fn receive(&mut self) -> Result<(), String> {
+    async fn receive(&mut self) -> Result<bool, String> {
         let packet = self.link.recv().await?;
         self.handle(&packet).await
     }
 
     /// Trata um pacote de controle e manda o que ele fez sair: confirmação, TLS ou o alerta de uma recusa.
-    async fn handle(&mut self, packet: &[u8]) -> Result<(), String> {
+    /// Falso se ele foi descartado.
+    async fn handle(&mut self, packet: &[u8]) -> Result<bool, String> {
         if control::is_data(packet) {
-            return Ok(());
+            return Ok(false);
         }
         let accepted = self.accept(packet);
         let sent = self.flush().await;
-        accepted.and(sent)
+        accepted.and_then(|fresh| sent.map(|()| fresh))
     }
 
-    fn accept(&mut self, packet: &[u8]) -> Result<(), String> {
-        self.records.extend(self.control.receive(packet)?);
+    fn accept(&mut self, packet: &[u8]) -> Result<bool, String> {
+        let Some(tls) = self.control.receive(packet)? else { return Ok(false) };
+        self.records.extend(tls);
         // Um registro por vez: o cabeçalho tem 5 bytes, e o tamanho está nos dois últimos.
         while let Some(len) = self.records.get(3..5).map(|l| 5 + usize::from(u16::from_be_bytes([l[0], l[1]]))) {
             if self.records.len() < len {
@@ -332,7 +358,7 @@ impl Channel {
                 self.messages.push_back(message);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Manda uma mensagem ao gateway, num registro do TLS.
@@ -360,7 +386,7 @@ impl Channel {
 }
 
 /// Uma escrita na conexão, até `deadline`: num TCP meio aberto ela travaria quem espera. O erro é o motivo da queda.
-async fn write_by(deadline: Instant, write: impl Future<Output = Result<(), String>>) -> Result<(), String> {
+async fn write_by<T>(deadline: Instant, write: impl Future<Output = Result<T, String>>) -> Result<T, String> {
     let written = tokio::time::timeout_at(deadline, write).await.unwrap_or_else(|_| Err("Write timed out".into()));
     written.map_err(|e| format!("Tunnel dropped: {}", e))
 }
@@ -397,10 +423,11 @@ async fn run(
                     }
                     continue;
                 }
-                if let Err(reason) = write_by(heard + silence, channel.handle(&packet)).await {
-                    return reason;
+                match write_by(heard + silence, channel.handle(&packet)).await {
+                    Ok(true) => heard = Instant::now(),
+                    Ok(false) => {}
+                    Err(reason) => return reason,
                 }
-                heard = Instant::now();
                 channel.messages.drain(..).for_each(|message| log(message_line(&message)));
                 continue;
             }
@@ -424,8 +451,11 @@ impl engine::Engine for OpenVpn {
     async fn login(&mut self, credentials: &Credentials, _: &(dyn Fn(Waiting) + Sync)) -> Result<(), LoginError> {
         // O Profile mostra o primeiro gateway do arquivo, que pode ser o do UDP.
         (self.log)(format!("using the TCP gateway {}:{}", self.remote.host, self.remote.port));
-        let channel = within(self.step_timeout, Channel::open(&self.remote, self.tls.clone())).await?;
-        let established = within(self.login_timeout, self.negotiate(channel, &credentials.password)).await?;
+        let deadline = Instant::now() + self.step_timeout;
+        let mut channel = within(deadline, Channel::open(&self.remote, self.tls.clone(), self.control_key.clone())).await?;
+        within(deadline, channel.start()).await.map_err(|e| self.suspect_key(e))?;
+        within(deadline, channel.handshake()).await?;
+        let established = within(Instant::now() + self.login_timeout, self.negotiate(channel, &credentials.password)).await?;
         *self.established.lock().unwrap() = Some(established);
         Ok(())
     }

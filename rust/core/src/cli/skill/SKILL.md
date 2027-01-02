@@ -248,7 +248,7 @@ vpnconnect profile import <file.ovpn> --name <name> --username <user> --json
 
 ### OpenVPN files
 
-`profile import` also takes the `.ovpn` file that the administrator of an OpenVPN server hands out; it tells the two formats apart by the content. **This version connects an `openvpn` Profile only over TCP, with TLS 1.2 or newer and AES-GCM.** A gateway that needs UDP, a control channel key (`tls-auth`, `tls-crypt`), another cipher, compression or a code along with the password is not supported yet: `connect` fails with a message that says which one. Report it; no flag gets past it.
+`profile import` also takes the `.ovpn` file that the administrator of an OpenVPN server hands out; it tells the two formats apart by the content. **This version connects an `openvpn` Profile only over TCP, with TLS 1.2 or newer and AES-GCM.** The control channel key of the file (`tls-auth`, `tls-crypt` or `tls-crypt-v2`) is used as it is. A gateway that needs UDP, another cipher, compression or a code along with the password is not supported yet: `connect` fails with a message that says which one. Report it; no flag gets past it. When the reason ends with "in the .ovpn file may be wrong", the gateway gave no answer to that key. The gateway may also be down, or the port may not be the one of its OpenVPN server: try once more, then tell the human both possibilities, to check with the administrator before asking for a new `.ovpn`.
 
 OpenVPN Connect is another app, the official client of OpenVPN Inc., and this skill does not operate it. When the human says "OpenVPN Connect", do not assume VPN Connect.
 <!-- macos -->

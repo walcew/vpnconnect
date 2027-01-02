@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use data_encoding::BASE64;
 use rcgen::{BasicConstraints, CertificateParams, CustomExtension, DnType, IsCa};
 use serde_json::{json, Value};
 
@@ -137,6 +138,143 @@ async fn certificate_and_password_go_together_and_no_secret_leaves_the_connect_b
             assert!(!frame.to_string().contains(secret), "secret leaked: {}", frame);
         }
     }
+}
+
+/// O `connect` com a chave do canal de controle que o gateway espera.
+fn keyed_cmd(gw: &FakeOpenVpn) -> Value {
+    let mut cmd = connect_cmd(gw.profile(), PASSWORD, "");
+    cmd["control_key"] = json!(gw.control_key());
+    cmd
+}
+
+/// Conecta a um gateway que exige esta chave, com o canal de controle também para quem chama olhar.
+async fn connect_with_key(options: OpenVpnOptions) -> (FakeOpenVpn, Client, Arc<FakeOs>, Vec<Value>) {
+    let gw = FakeOpenVpn::start(options).await;
+    let (path, _session, os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    let (state, frames) = connect(&mut c, keyed_cmd(&gw)).await;
+    assert_eq!(state["state"], "connected", "{}", state);
+    (gw, c, os, frames)
+}
+
+fn with_key(key: GatewayKey) -> OpenVpnOptions {
+    OpenVpnOptions { control_key: Some(key), ..Default::default() }
+}
+
+#[tokio::test]
+async fn tls_auth_connects_with_each_direction_and_digest() {
+    for direction in [None, Some(0), Some(1)] {
+        for digest in ["SHA1", "SHA256", "SHA384", "SHA512"] {
+            let (gw, _c, os, _) = connect_with_key(with_key(GatewayKey { direction, digest, ..GatewayKey::new("tls-auth") })).await;
+            os.take_packets().tx.send(ip_packet(b"on")).await.unwrap();
+            assert_eq!(gw.recv().await, ip_packet(b"on"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn tls_crypt_connects_with_the_group_key_and_with_the_client_key() {
+    for key in [GatewayKey::new("tls-crypt"), GatewayKey::new("tls-crypt-v2"), GatewayKey { resend: true, ..GatewayKey::new("tls-crypt-v2") }] {
+        // O `auth` do arquivo não vale aqui.
+        let (gw, _c, os, _) = connect_with_key(with_key(GatewayKey { digest: "SHA512", ..key })).await;
+        os.take_packets().tx.send(ip_packet(b"on")).await.unwrap();
+        assert_eq!(gw.recv().await, ip_packet(b"on"));
+    }
+}
+
+const CONTROL_KEYS: [&str; 3] = ["tls-auth", "tls-crypt", "tls-crypt-v2"];
+
+#[tokio::test]
+async fn forged_and_repeated_control_packets_are_dropped_and_no_key_leaks() {
+    for kind in CONTROL_KEYS {
+        let (gw, mut c, _os, mut frames) = connect_with_key(OpenVpnOptions { noisy: true, ..with_key(GatewayKey::new(kind)) }).await;
+        // Num horário mais novo, um número já visto volta a valer.
+        gw.restart_numbers();
+        gw.say("RESTART,later");
+        while frames.last().unwrap()["line"] != "gateway message: RESTART" {
+            frames.push(c.recv().await.expect("server closed the connection"));
+        }
+        c.send(json!({"v": 2, "cmd": "disconnect"})).await;
+        while frames.last().unwrap()["state"] != "disconnected" {
+            frames.push(c.recv().await.expect("server closed the connection"));
+        }
+        assert_eq!(frames.last().unwrap()["reason"], Value::Null);
+        // Um pedaço da chave já seria demais: 30 bytes em base64.
+        let key = gw.control_key().unwrap();
+        for frame in &frames {
+            assert!(!key.as_bytes().chunks(40).any(|part| frame.to_string().contains(std::str::from_utf8(part).unwrap())), "key leaked: {}", frame);
+        }
+    }
+}
+
+/// Só um pacote autêntico e novo prova que o gateway continua lá.
+#[tokio::test]
+async fn forged_and_repeated_control_packets_do_not_keep_the_session_up() {
+    for kind in CONTROL_KEYS {
+        let push = vec![PUSH.replace("ping 10,ping-restart 120", "ping 1,ping-restart 2")];
+        let (gw, mut c, _os, _) = connect_with_key(OpenVpnOptions { push, ..with_key(GatewayKey::new(kind)) }).await;
+        let stale = async {
+            loop {
+                gw.send_stale();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        let state = tokio::select! {
+            state = next_state(&mut c) => state,
+            () = stale => unreachable!(),
+            () = tokio::time::sleep(Duration::from_secs(4)) => panic!("the session is still up"),
+        };
+        assert_eq!(state["reason"], "Tunnel dropped: No response from the gateway");
+    }
+}
+
+#[tokio::test]
+async fn wrong_control_key_ends_with_a_reason_that_mentions_it() {
+    const AUTH: &str = "the tls-auth key, its key-direction or the auth digest in the .ovpn file may be wrong";
+    const CRYPT: &str = "the tls-crypt key in the .ovpn file may be wrong";
+    const CRYPT_V2: &str = "the tls-crypt-v2 key in the .ovpn file may be wrong";
+    let tls_auth = GatewayKey { direction: Some(0), ..GatewayKey::new("tls-auth") };
+    let other_key: fn(&mut Value) = |cmd| {
+        let mut key = BASE64.decode(cmd["control_key"].as_str().unwrap().as_bytes()).unwrap();
+        key[..256].iter_mut().for_each(|b| *b ^= 1);
+        cmd["control_key"] = json!(BASE64.encode(&key));
+    };
+    let direction: fn(&mut Value) = |cmd| cmd["profile"]["openvpn"]["control_key"]["direction"] = json!(0);
+    let no_direction: fn(&mut Value) = |cmd| cmd["profile"]["openvpn"]["control_key"]["direction"] = Value::Null;
+    // O gateway aceita o que o cliente manda, mas responde com a outra metade da chave.
+    let deaf = GatewayKey { direction: Some(1), ..GatewayKey::new("tls-auth") };
+    for (key, change, hint) in [
+        (tls_auth.clone(), other_key, AUTH),
+        (tls_auth.clone(), direction, AUTH),
+        (tls_auth.clone(), no_direction, AUTH),
+        (deaf, no_direction, AUTH),
+        (tls_auth, |cmd| cmd["profile"]["openvpn"]["auth"] = json!("SHA256"), AUTH),
+        (GatewayKey::new("tls-crypt"), other_key, CRYPT),
+        (GatewayKey::new("tls-crypt-v2"), other_key, CRYPT_V2),
+    ] {
+        // Por TCP, o openvpn fecha a conexão quando a chave não confere; outro gateway pode só se calar.
+        for (mute, end) in [(None, "Connection closed by the gateway"), (Some(Mute::Reset), "The gateway did not answer in time")] {
+            // O gateway que aceitou o cliente não fecha: é o prazo que termina.
+            let end = if key.direction == Some(1) { "The gateway did not answer in time" } else { end };
+            let gw = FakeOpenVpn::start(OpenVpnOptions { mute, ..with_key(key.clone()) }).await;
+            let mut cmd = keyed_cmd(&gw);
+            change(&mut cmd);
+            let (path, _session) = start_session(allow_all(), Session::new(Arc::new(FakeOs::default())).with_tuning(short_login())).await;
+            let (state, _) = connect(&mut client(&path).await, cmd).await;
+            assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!(format!("{}: {}", end, hint))), "{}", key.kind);
+        }
+    }
+
+    // Depois que o gateway responde, a chave está certa: o motivo não a cita.
+    let gw = FakeOpenVpn::start(OpenVpnOptions { mute: Some(Mute::Tls), ..with_key(GatewayKey::new("tls-crypt")) }).await;
+    let (path, _session) = start_session(allow_all(), Session::new(Arc::new(FakeOs::default())).with_tuning(short_login())).await;
+    let (state, _) = connect(&mut client(&path).await, keyed_cmd(&gw)).await;
+    assert_eq!(state["reason"], "The gateway did not answer in time");
+}
+
+/// Um prazo de login que não atrasa o teste.
+fn short_login() -> Tuning {
+    Tuning { login_timeout: Some(Duration::from_millis(300)), ..Default::default() }
 }
 
 /// Conecta a um gateway com estas opções e devolve o estado `disconnected` em que o login termina.
@@ -667,8 +805,7 @@ async fn disconnect_with_a_mute_gateway_undoes_the_network() {
 async fn mute_gateway_ends_the_login_at_the_deadline() {
     for mute in [Mute::Reset, Mute::Push] {
         let gw = FakeOpenVpn::start(OpenVpnOptions { mute: Some(mute), ..Default::default() }).await;
-        let tuning = Tuning { login_timeout: Some(Duration::from_millis(300)), ..Default::default() };
-        let (path, _session) = start_session(allow_all(), Session::new(Arc::new(FakeOs::default())).with_tuning(tuning)).await;
+        let (path, _session) = start_session(allow_all(), Session::new(Arc::new(FakeOs::default())).with_tuning(short_login())).await;
         let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile(), PASSWORD, "")).await;
         assert_eq!((&state["cause"], &state["reason"]), (&Value::Null, &json!("The gateway did not answer in time")));
     }
@@ -715,7 +852,6 @@ async fn what_the_engine_does_not_do_yet_is_refused_before_any_connection() {
     let mut c = client(&path).await;
     let remote = |proto: &str| json!([{"host": "127.0.0.1", "port": gw.port, "proto": proto}]);
     for (field, value, reason) in [
-        ("control_key", json!({"kind": "tls-crypt", "direction": null}), "This gateway needs tls-crypt, which is not supported yet"),
         ("remotes", remote("udp"), "This gateway only takes UDP, which is not supported yet"),
         ("data_ciphers", json!(["AES-256-CBC", "CHACHA20-POLY1305"]), "None of the Profile's ciphers is supported yet: AES-256-CBC, CHACHA20-POLY1305"),
         ("compress", json!("stub-v2"), "This gateway uses compression framing, which is not supported yet"),
@@ -763,6 +899,23 @@ async fn bad_certificates_and_keys_are_refused_without_showing_them() {
         (gw.profile_with("ca", json!(["%%"])), "", "Invalid certificate in the Profile"),
     ] {
         assert_eq!(refused_connect(&mut c, connect_cmd(profile, PASSWORD, key)).await, reason);
+    }
+    for (kind, direction, digest, key, reason) in [
+        ("tls-auth", None, None, None, "The Profile needs its tls-auth key"),
+        ("tls-crypt", None, None, Some("bm90IGEga2V5".into()), "Invalid tls-crypt key"),
+        ("tls-crypt", None, None, Some("%%".into()), "Invalid tls-crypt key"),
+        // A chave do outro tipo: falta a parte embrulhada, ou sobra.
+        ("tls-crypt-v2", None, None, Some(BASE64.encode(&static_key())), "Invalid tls-crypt-v2 key"),
+        ("tls-crypt", None, None, Some(BASE64.encode(&client_key_v2())), "Invalid tls-crypt key"),
+        ("tls-auth", Some(2), None, Some(BASE64.encode(&static_key())), "Invalid key direction: 2"),
+        ("tls-auth", None, Some("MD5"), Some(BASE64.encode(&static_key())), "The digest MD5 is not supported"),
+        ("secret", None, None, Some(BASE64.encode(&static_key())), "Unknown control channel key: secret"),
+    ] {
+        let mut profile = gw.profile_with("control_key", json!({"kind": kind, "direction": direction}));
+        profile["openvpn"]["auth"] = json!(digest);
+        let mut cmd = connect_cmd(profile, PASSWORD, "");
+        cmd["control_key"] = json!(key);
+        assert_eq!(refused_connect(&mut c, cmd).await, reason);
     }
     // Só o OpenVPN entra só com o certificado.
     for (engine, reason) in [("fortinet", "The Fortinet Engine has no certificate login"), ("checkpoint", "The Check Point Engine has no certificate login")] {
