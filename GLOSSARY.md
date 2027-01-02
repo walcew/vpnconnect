@@ -5,7 +5,7 @@ Cliente para macOS e Windows de VPNs FortiGate SSL-VPN, Check Point e OpenVPN, c
 ## Language
 
 **Profile**:
-A configuração salva de um gateway VPN: Engine, host, porta, método de autenticação, certificados confiáveis e domínios DNS. O Engine é fixo depois da criação; no Check Point o Profile entra pelo IdP (sem usuário nem senha) ou por senha, e nunca exige OTP antecipado: o gateway o pede no meio do login. O Profile OpenVPN só nasce de um Arquivo .ovpn, que decide se ele entra por senha ou só com o certificado do cliente.
+A configuração salva de um gateway VPN: Engine, host, porta, método de autenticação, certificados confiáveis e domínios DNS. O Engine é fixo depois da criação; no Check Point o Profile entra pelo IdP (sem usuário nem senha) ou por senha, e nunca exige OTP antecipado: o gateway o pede no meio do login. O Profile OpenVPN só nasce de um Arquivo .ovpn, que decide se ele entra por senha ou só com o certificado do cliente, e se exige um OTP junto da senha (`static-challenge`).
 _Avoid_: Connection, account, server
 
 **Arquivo de Profile**:
@@ -57,7 +57,7 @@ Quando o túnel de uma Sessão cai ou a autenticação dela expira no gateway, o
 _Avoid_: Relogin, retry, reconectar (sozinho: é o Connect manual do usuário)
 
 **OTP**:
-Código de uso único que o usuário, ou um agente a pedido dele, informa para concluir o segundo fator de um Profile com senha. No Fortinet vai no `connect` (`--otp`); no Check Point o gateway o pede no meio do login (estado `waiting-otp`), e ele vai no comando `otp` (na CLI, `vpnconnect otp`).
+Código de uso único que o usuário, ou um agente a pedido dele, informa para concluir o segundo fator de um Profile com senha. No Fortinet vai no `connect` (`--otp`); no Check Point o gateway o pede no meio do login (estado `waiting-otp`), e ele vai no comando `otp` (na CLI, `vpnconnect otp`). No OpenVPN valem os dois: o Arquivo .ovpn pode exigi-lo no `connect`, e o gateway pode pedi-lo no meio do login.
 _Avoid_: Token, 2FA code, TOTP code
 
 **FortiToken push**:

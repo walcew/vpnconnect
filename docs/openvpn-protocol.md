@@ -14,13 +14,10 @@ O que ainda não é atendido é recusado na resposta do `connect`, sem nenhuma c
 
 | O arquivo pede | Motivo |
 |---|---|
-| `static-challenge` | `This gateway asks for a code along with the password, which is not supported yet` |
 | nenhuma [cifra que o Engine fala](#canal-de-dados) em `data-ciphers` | `None of the Profile's ciphers is supported: <lista>` |
 | outro digest em `auth` | `The digest <nome> is not supported` |
 
-Os dois últimos a importação já recusa: só chegam aqui num Profile mudado por fora.
-
-O `static-challenge` o app e a CLI já recusam antes, com o mesmo texto, para não pedir um código à toa.
+A importação já recusa os dois: só chegam aqui num Profile mudado por fora.
 
 ## Gateways
 
@@ -28,6 +25,7 @@ O Engine tenta os `remote` na ordem do arquivo ou, com `remote-random`, numa ord
 
 - Cada endereço tem o seu prazo e uma conexão só dele, com socket, id de sessão e proteção de controle novos. De um nome com vários endereços IPv4, todos são tentados, na ordem do sistema, antes do `remote` seguinte (**inf**).
 - Só passa ao seguinte a falha de rede ou de prazo, inclusive a conexão fechada sem resposta. Senha, certificado ou configuração que não serve termina o login ali, para a senha recusada não ir a mais um gateway e bloquear a conta.
+- Um código de uso único vai a um gateway só. Depois que ele saiu, qualquer falha termina o login, inclusive a de prazo.
 - Por TCP, a conexão que cai depois de a senha sair também termina o login: pode ser a recusa dela, e o motivo diz isso. Só com certificado, ou se o gateway apenas se cala até o prazo, a vez passa ao seguinte (**inf**).
 - Com um gateway só, o motivo é a falha dele. Com vários, `Could not connect to any gateway.` e o que houve com cada um.
 - O endereço e a rota por fora do túnel são os do gateway que conectou.
@@ -152,7 +150,7 @@ As informações do cliente são linhas `NOME=valor`:
 | `IV_CIPHERS` | as [cifras oferecidas](#canal-de-dados), como `AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305` |
 | `IV_LZO_STUB`, `IV_COMP_STUB`, `IV_COMP_STUBv2` | `1`, sempre: o Engine entende os três [enquadramentos](#enquadramento-de-compressão), mesmo que o arquivo não os peça |
 
-Os nomes que prometem compressão (`IV_LZO`, `IV_LZ4`, `IV_LZ4v2`) nunca vão.
+O `IV_SSO`, que diria quais logins por fora da senha o Engine faz, não vai, nem o bit 4 do `IV_PROTO`, do `AUTH_PENDING` com prazo: ele não faz nenhum (**doc**). Os nomes que prometem compressão (`IV_LZO`, `IV_LZ4`, `IV_LZ4v2`) nunca vão.
 
 O endereço físico da placa (`IV_HWADDR`) nunca vai. `IV_VER` também não, porque diria a versão do openvpn, que não é o que roda aqui, nem `IV_PLAT`, o sistema, de que o login não precisa (**srv**).
 
@@ -163,13 +161,36 @@ A resposta do gateway tem a mesma forma, sem o segredo inicial. O Engine usa os 
 | `PUSH_REPLY,...` | a configuração, abaixo |
 | `AUTH_FAILED` ou `AUTH_FAILED,<motivo>` | login recusado: `cause: login-failed` |
 | `AUTH_FAILED,Data channel cipher negotiation failed...` | o gateway não fala nenhuma das cifras oferecidas, como faz o 2.7 (**srv**): erro com os nomes delas e com a da linha de opções dele, sem `cause` |
-| `AUTH_FAILED,CRV1:...` | pede um código depois da senha: erro claro, sem `cause` |
-| `INFO,...` ou `INFO_PRE,...` | pede outro passo, como o navegador: erro claro, sem `cause` |
+| `AUTH_FAILED,CRV1:...` | pede um [código depois da senha](#código-como-segundo-fator) |
+| `AUTH_PENDING`, `INFO_PRE,...`, `INFO,...` ou `CR_TEXT...` | pede um [passo por fora da senha](#login-pelo-navegador): erro claro, sem `cause` |
 | outra | só o nome dela vai para o log |
 
 A recusa do login pode chegar antes do `PUSH_REQUEST`: o 2.7 a manda logo depois da mensagem de chaves, e o 2.4, só em resposta ao pedido (**srv**).
 
 Falha de rede, de prazo ou de certificado nunca leva `login-failed`. Os prazos são de 15 s para a conexão e o TLS, e de 60 s para o resto, por endereço de gateway (**inf**).
+
+### Código como segundo fator
+
+**Junto da senha.** Com `static-challenge` no arquivo, o código vem no campo `otp` do `connect`, e a senha da mensagem de chaves é `SCRV1:<senha>:<código>`, os dois em base64 (**doc**, **srv**). Sem ele, o login termina sem nenhuma conexão. O texto e o `echo` do arquivo são da janela. Num Profile só com certificado o `static-challenge` não vale, porque não há senha.
+
+**No meio do login.** O gateway aceita a senha e a recusa mesmo assim, com o pedido no motivo (**doc**, **srv**):
+
+```
+AUTH_FAILED,CRV1:<opções>:<state_id>:<usuário em base64>:<texto>
+```
+
+- O Engine emite `waiting-otp` com o texto em `prompt`, sem caracteres de controle e com até 200 caracteres. O código chega pelo [comando `otp`](checkpoint-protocol.md#comando-otp), como no Check Point, com o mesmo prazo de 300 s e o mesmo cancelamento.
+- A resposta é outro login, numa conexão nova com o mesmo endereço do mesmo gateway: o usuário é o do pedido, e a senha, `CRV1::<state_id>::<código>`, sem base64 (**doc**, **srv**).
+- Das opções, separadas por vírgula, o `R` diz que há resposta a dar. Sem ele, o texto é só o motivo da recusa, com `cause: login-failed`. O `E` deixa o código à mostra enquanto se digita; sem ele, o `waiting-otp` leva `hidden: true` (**doc**).
+- Outro CRV1 em resposta ao código é mais um passo, até 5 por login (**inf**). Uma recusa comum é o código errado: `cause: login-failed`.
+- Um pedido malformado termina o login sem mostrar o conteúdo, que traz o `state_id`.
+- Se a conexão nova falha, o login acaba: nenhum outro gateway conhece o pedido.
+
+O código, a senha e o `state_id` nunca vão a log nem a evento. Um login que levou código não se refaz em silêncio, e um login em silêncio que recebe o CRV1 encerra a reconexão com `cause: expired`.
+
+### Login pelo navegador
+
+Não é atendido. O gateway manda `AUTH_PENDING` e, logo depois, `INFO_PRE` com o que fazer: `WEB_AUTH:<opções>:<url>` ou `OPEN_URL:<url>` para o navegador, `CR_TEXT:<opções>:<texto>` para um código por essa mesma conexão (**doc**). A primeira delas já termina o login, na hora, com `The gateway requires another login step, such as signing in through the browser, which is not supported`. O 2.7 pede isso mesmo a um cliente sem `IV_SSO`, se quem decide o login mandar (**srv**); o 2.4 não tem esse pedido. O `NOTIFY`, que só pede para esperar, termina do mesmo jeito (**inf**).
 
 ## Chaves do canal de dados
 
@@ -299,6 +320,7 @@ Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexã
 `rust/helper/src/openvpn/tests/interop.rs` leva o Engine ao servidor openvpn 2.7.10 e ao 2.4.12, em contêineres; o `AGENTS.md` diz como rodar. Passam nos dois, com um ICMP echo de ida e volta pelo túnel e com o do maior pacote do MTU, cada um por TCP e por UDP:
 
 - o login por certificado, por senha e pelos dois, e a senha errada;
+- o código do `static-challenge`, comparado pelo servidor com a senha já no formato do protocolo, e o do CRV1, certo e errado, pedido pela interface de gerência dele; e, só no 2.7, o fim do login que pede o navegador;
 - TLS 1.3 e 1.2, as chaves pelo exportador do TLS (2.7) e pela PRF (2.4);
 - as AES-GCM de 128, 192 e 256 bits, as AES-CBC dos três tamanhos, com cada digest em ao menos uma delas, o ChaCha20-Poly1305 (só no 2.7) e um 2.4 que não negocia a cifra, em GCM e em CBC;
 - `comp-lzo no`, `compress` e `compress stub-v2`, mandados pelo servidor, em GCM e em CBC, ou só escritos dos dois lados; o `compress migrate` do 2.7; a recusa de `comp-lzo yes` e `compress lz4` mandados por ele; e o fim da Sessão quando o 2.4 comprime em LZO ou em LZ4, ou quando só o servidor tem o `comp-lzo`;
@@ -308,8 +330,8 @@ Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexã
 - o `tls-auth` sem direção e com cada uma, com SHA-1, SHA-256, SHA-384 e SHA-512, o `tls-crypt` e, só no 2.7, o `tls-crypt-v2`, com o pedido da chave embrulhada por UDP; e a recusa de uma chave ou direção errada;
 - uma configuração em várias mensagens, as topologias `subnet` e `net30`, a sondagem dos dois lados, o fim da conexão por TCP e o aviso de saída por UDP.
 
-Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para perda, repetição e troca de ordem de pacotes, o CRV1, o pedido de outro passo e o descarte de pacote de controle falso ou repetido, que o servidor nunca manda.
+Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para perda, repetição e troca de ordem de pacotes, mais de um CRV1 no mesmo login, o CRV1 sem `R`, sem `E` ou malformado, o código sem resposta e o descarte de pacote de controle falso ou repetido, que o servidor nunca manda.
 
 ## O que ainda não está aqui
 
-Renovação de chaves, reabertura com `auth-token` ou certificado, `static-challenge`, CRV1, login pelo navegador e IPv6.
+Renovação de chaves, reabertura com `auth-token` ou certificado, login pelo navegador e IPv6.
