@@ -69,9 +69,10 @@ pub enum Cmd {
         code from another command with `vpnconnect otp <code>`; raise --timeout if the e-mail is slow.\n\n\
         OpenVPN Profile: signs in with the client certificate of its .ovpn file, with the password, or with both. A key \
         missing from ", the_vault!(), " fails with CREDENTIALS_MISSING: import the file again. This version connects over UDP or \
-        TCP, with TLS 1.2 or newer and AES-GCM, and with the tls-auth, tls-crypt or tls-crypt-v2 key of the file. A gateway \
-        that needs another cipher, compression or a code along with the password is not supported yet, and the error says \
-        which. The gateways of the file are tried in order, or shuffled if it has remote-random, until one answers: each address \
+        TCP, with TLS 1.2 or newer and the tls-auth, tls-crypt or tls-crypt-v2 key of the file. The packets go with AES-GCM, \
+        ChaCha20-Poly1305 or AES-CBC, whichever the gateway picks among the ciphers of the file, and never compressed: a \
+        gateway that requires compression is refused, and the error says so. A code along with the password is not supported \
+        yet. The gateways of the file are tried in order, or shuffled if it has remote-random, until one answers: each address \
         takes up to 15 s, or 60 s more if it goes silent after the credentials, so raise --timeout for a file with many. When \
         a gateway says that it refuses the password or the certificate, or drops the connection after the password, the login \
         ends without trying the next one. If the error says that the key in the file may be wrong, the gateway may also be \
