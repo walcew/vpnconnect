@@ -169,8 +169,10 @@ enum Order {
     Say(&'static str),
     /// Um pacote de controle pronto.
     Control(Vec<u8>),
-    /// O último pacote de controle, adulterado e depois repetido.
+    /// O último pacote de controle, adulterado e depois repetido, e um autêntico de um horário que já passou.
     Stale,
+    /// Os números contra repetição recomeçam, com um horário mais novo.
+    RestartNumbers,
     HangUp,
 }
 
@@ -367,9 +369,14 @@ impl FakeOpenVpn {
         let _ = self.orders.send(Order::Control([&[3 << 3 | 1][..], &SESSION, &[0], &[0; 4]].concat()));
     }
 
-    /// Manda um pacote de controle falso e um repetido.
+    /// Manda um pacote de controle falso, um repetido e um de horário antigo.
     pub fn send_stale(&self) {
         let _ = self.orders.send(Order::Stale);
+    }
+
+    /// Recomeça os números contra repetição, com um horário mais novo.
+    pub fn restart_numbers(&self) {
+        let _ = self.orders.send(Order::RestartNumbers);
     }
 
     /// Fecha o túnel aberto.
@@ -405,13 +412,14 @@ struct Guard {
     /// Os 256 bytes em uso; no `tls-crypt-v2`, só depois do primeiro pacote.
     secret: Vec<u8>,
     sent: u32,
+    time: u32,
     /// O número e o horário do último pacote do cliente.
     received: Option<(u32, [u8; 4])>,
 }
 
 impl Guard {
     fn new(key: GatewayKey) -> Self {
-        Self { key, secret: static_key(), sent: 0, received: None }
+        Self { key, secret: static_key(), sent: 0, time: 0x6a00_0000, received: None }
     }
 
     /// A metade da chave que cada lado usa para mandar: a do gateway e a do cliente.
@@ -436,7 +444,7 @@ impl Guard {
 
     fn seal(&mut self, packet: &[u8]) -> Vec<u8> {
         self.sent += 1;
-        let stamp = [self.sent.to_be_bytes(), [0x6a, 0, 0, 0]].concat();
+        let stamp = [self.sent.to_be_bytes(), self.time.to_be_bytes()].concat();
         let (header, body) = packet.split_at(9);
         let half = self.halves().0;
         let mac = self.mac(half);
@@ -755,7 +763,18 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Option<()> {
                     let (forged, sent) = (forged(&peer.last), peer.last.clone());
                     peer.send(&forged).await;
                     peer.send(&sent).await;
+                    if let Some(guard) = &mut peer.guard {
+                        // Uma confirmação do reset, com número que o cliente ainda não viu.
+                        guard.time -= 1;
+                        let old = guard.seal(&[&[5 << 3][..], &SESSION, &[1], &[0; 4], &peer.client].concat());
+                        guard.time += 1;
+                        peer.send(&old).await;
+                    }
                 },
+                Order::RestartNumbers => {
+                    let guard = peer.guard.as_mut().unwrap();
+                    (guard.time, guard.sent) = (guard.time + 1, 0);
+                }
                 Order::HangUp => {
                     let _ = peer.tcp.shutdown().await;
                     return peer.stay_mute().await;

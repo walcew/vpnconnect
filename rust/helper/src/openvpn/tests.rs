@@ -188,6 +188,8 @@ const CONTROL_KEYS: [&str; 3] = ["tls-auth", "tls-crypt", "tls-crypt-v2"];
 async fn forged_and_repeated_control_packets_are_dropped_and_no_key_leaks() {
     for kind in CONTROL_KEYS {
         let (gw, mut c, _os, mut frames) = connect_with_key(OpenVpnOptions { noisy: true, ..with_key(GatewayKey::new(kind)) }).await;
+        // Num horário mais novo, um número já visto volta a valer.
+        gw.restart_numbers();
         gw.say("RESTART,later");
         while frames.last().unwrap()["line"] != "gateway message: RESTART" {
             frames.push(c.recv().await.expect("server closed the connection"));

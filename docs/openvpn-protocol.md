@@ -228,7 +228,7 @@ Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexã
 - o `tls-auth` sem direção e com cada uma, com SHA-1, SHA-256, SHA-384 e SHA-512, o `tls-crypt` e, só no 2.7, o `tls-crypt-v2`; e a recusa de uma chave ou direção errada;
 - uma configuração em várias mensagens, as topologias `subnet` e `net30`, a sondagem dos dois lados e o fim da conexão.
 
-Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para `protocol-flags`, o CRV1 e o pedido de outro passo.
+Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway falso. O mesmo vale para `protocol-flags`, o CRV1, o pedido de outro passo e o descarte de pacote de controle falso ou repetido, que o servidor nunca manda.
 
 ## O que ainda não está aqui
 
