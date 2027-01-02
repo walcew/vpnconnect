@@ -45,8 +45,9 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Prazo entre mandar as credenciais e receber a configuração: o gateway pode consultar outro servidor
 /// antes de responder. É o prazo de negociação padrão do protocolo.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
-/// O gateway só responde ao pedido de configuração depois de aceitar o login, e o cliente o repete.
-const PUSH_REQUEST_INTERVAL: Duration = Duration::from_secs(5);
+/// O gateway só responde ao pedido de configuração depois de aceitar o login, e o cliente o repete. O que consulta outro
+/// servidor ignora os de antes da resposta dele: o intervalo é o que o login ainda espera depois dela.
+const PUSH_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
 /// Quantos códigos seguidos o gateway pode pedir num login.
 const MAX_CHALLENGES: usize = 5;
 /// Teto da configuração somada de todas as partes, para um gateway não crescer a memória sem limite.
@@ -509,6 +510,8 @@ fn check_refusal(message: &[u8]) -> Result<(), Failure> {
         let reason = reason.trim_start_matches(',');
         return Err(match reason.strip_prefix("CRV1:") {
             Some(challenge) => Failure::Challenge(Challenge::parse(challenge)?),
+            // Num formato que não é o do protocolo, o motivo ainda mostraria o `state_id`.
+            None if clean(reason).to_ascii_uppercase().contains("CRV1") => Challenge::malformed().into(),
             None => refused(reason).into(),
         });
     }

@@ -1667,6 +1667,17 @@ async fn auto_reconnect_logs_in_again_with_the_password_when_the_connection_drop
     assert!(os.applied().is_empty(), "{:?}", os.applied());
 }
 
+/// O gateway que consulta outro servidor ainda não decidiu o login no primeiro pedido, e não responde a ele.
+#[tokio::test]
+async fn login_the_gateway_takes_a_moment_to_accept_connects_soon_after() {
+    let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::AcceptLate], ..Default::default() }).await;
+    let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+    let mut c = client(&path).await;
+    let login = connect(&mut c, connect_cmd(gw.profile(), PASSWORD, ""));
+    let (state, _) = tokio::time::timeout(Duration::from_secs(4), login).await.expect("the request was not repeated in time");
+    assert_eq!(state["state"], "connected", "{}", state);
+}
+
 /// O corpo do `connect` de um Profile com `static-challenge`.
 fn static_cmd(gw: &FakeOpenVpn, code: Option<&str>) -> Value {
     let mut cmd = connect_cmd(gw.profile_with("static_challenge", json!({"text": "Code", "echo": true})), PASSWORD, "");
@@ -1725,7 +1736,7 @@ async fn code_asked_for_during_the_login_goes_to_the_same_gateway_in_a_new_conne
     for udp in [false, true] {
         // O pedido chega pelo segundo gateway do arquivo: é a ele, e não ao primeiro, que a resposta vai.
         let first = FakeOpenVpn::start(OpenVpnOptions { mute: Some(Mute::Reset), udp, ..Default::default() }).await;
-        let second = FakeOpenVpn::start(OpenVpnOptions { answers: vec![CRV1], udp, ..Default::default() }).await;
+        let second = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Say(CRV1)], udp, ..Default::default() }).await;
         let reserve = FakeOpenVpn::start(OpenVpnOptions { udp, ..Default::default() }).await;
         let session = Session::new(Arc::new(FakeOs::default())).with_tuning(Tuning { login_timeout: Some(Duration::from_secs(2)), ..Default::default() });
         let (path, _session) = start_session(allow_all(), session).await;
@@ -1749,7 +1760,7 @@ async fn code_asked_for_during_the_login_goes_to_the_same_gateway_in_a_new_conne
 #[tokio::test]
 async fn each_further_code_is_another_step_up_to_a_limit() {
     let hidden = "AUTH_FAILED,CRV1:R:other:YW5h:\u{1b}[31mPIN\r\n";
-    let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![CRV1, hidden], ..Default::default() }).await;
+    let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Say(CRV1), Answer::Say(hidden)], ..Default::default() }).await;
     let (path, _session, _os) = start_with_os(FakeOs::default()).await;
     let mut c = client(&path).await;
     connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await;
@@ -1760,7 +1771,7 @@ async fn each_further_code_is_another_step_up_to_a_limit() {
     let passwords: Vec<_> = gw.logins().into_iter().map(|l| l.password).collect();
     assert_eq!(passwords, [PASSWORD, "CRV1::St4te/Id+1::111111", "CRV1::other::222222"]);
 
-    let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![CRV1; 20], ..Default::default() }).await;
+    let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Say(CRV1); 20], ..Default::default() }).await;
     let (path, _session, _os) = start_with_os(FakeOs::default()).await;
     let mut c = client(&path).await;
     let (mut state, _) = connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await;
@@ -1774,7 +1785,7 @@ async fn each_further_code_is_another_step_up_to_a_limit() {
 #[tokio::test]
 async fn wrong_code_ends_with_login_failed() {
     for reply in ["AUTH_FAILED", "AUTH_FAILED,Wrong code"] {
-        let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![CRV1, reply], ..Default::default() }).await;
+        let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Say(CRV1), Answer::Say(reply)], ..Default::default() }).await;
         let (path, _session, _os) = start_with_os(FakeOs::default()).await;
         let mut c = client(&path).await;
         connect(&mut c, connect_cmd(gw.profile(), PASSWORD, "")).await;
@@ -1782,13 +1793,13 @@ async fn wrong_code_ends_with_login_failed() {
         assert_eq!((&state["state"], &state["cause"]), (&json!("disconnected"), &json!("login-failed")), "{}", state);
         assert_eq!(gw.logins().len(), 2);
     }
-    let state = failed_login(OpenVpnOptions { answers: vec!["AUTH_FAILED"], ..Default::default() }, |gw| static_cmd(gw, Some("000000"))).await;
+    let state = failed_login(OpenVpnOptions { answers: vec![Answer::Say("AUTH_FAILED")], ..Default::default() }, |gw| static_cmd(gw, Some("000000"))).await;
     assert_eq!(state["cause"], "login-failed", "{}", state);
 }
 
 #[tokio::test]
 async fn cancel_and_the_deadline_end_the_wait_for_the_code() {
-    let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![CRV1; 2], ..Default::default() }).await;
+    let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Say(CRV1); 2], ..Default::default() }).await;
     let reserve = FakeOpenVpn::start(OpenVpnOptions::default()).await;
     let (path, _session, _os) = start_with_os(FakeOs::default()).await;
     let mut c = client(&path).await;
@@ -1825,7 +1836,7 @@ async fn code_never_goes_on_to_the_next_gateway() {
 
     // O que pediu o código se cala com a resposta, ou nem a recebe.
     for closes in [false, true] {
-        let first = FakeOpenVpn::start(OpenVpnOptions { answers: vec![CRV1, ""], udp: true, ..Default::default() }).await;
+        let first = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Say(CRV1), Answer::Silence], udp: true, ..Default::default() }).await;
         let reserve = FakeOpenVpn::start(OpenVpnOptions::default()).await;
         let session = Session::new(Arc::new(FakeOs::default())).with_tuning(Tuning { login_timeout: Some(Duration::from_secs(1)), ..Default::default() });
         let (path, _session) = start_session(allow_all(), session).await;
@@ -1850,17 +1861,22 @@ async fn challenge_that_cannot_be_answered_ends_the_login_without_showing_it() {
         ("AUTH_FAILED,CRV1:R,E::YW5h:Code", Value::Null, malformed),
         ("AUTH_FAILED,CRV1:R,E:St4te:n\u{e3}o:Code", Value::Null, malformed),
         ("AUTH_FAILED,CRV1:R,E:St\n4te:YW5h:Code", Value::Null, malformed),
+        // Fora do formato exato, o texto também traria o `state_id`.
+        ("AUTH_FAILED, CRV1:R,E:St4te:YW5h:Code", Value::Null, malformed),
+        ("AUTH_FAILED:CRV1:R,E:St4te:YW5h:Code", Value::Null, malformed),
+        ("AUTH_FAILED,crv1:R,E:St4te:YW5h:Code", Value::Null, malformed),
+        ("AUTH_FAILED,CR\u{7}V1:R,E:St4te:YW5h:Code", Value::Null, malformed),
         // Sem o `R` não há o que responder: é um aviso.
         ("AUTH_FAILED,CRV1:E:St4te:YW5h:Your password expires today", json!("login-failed"), "The gateway refused the login: Your password expires today"),
     ] {
-        let state = failed_login(OpenVpnOptions { answers: vec![message], ..Default::default() }, |gw| connect_cmd(gw.profile(), PASSWORD, "")).await;
+        let state = failed_login(OpenVpnOptions { answers: vec![Answer::Say(message)], ..Default::default() }, |gw| connect_cmd(gw.profile(), PASSWORD, "")).await;
         assert_eq!((&state["cause"], &state["reason"]), (&cause, &json!(reason)), "{:?}", message);
     }
 
     // Um texto sem fim é cortado, e um pedido sem texto ganha um.
     let long: &str = format!("AUTH_FAILED,CRV1:R,E:St4te:YW5h:{}", "x".repeat(5000)).leak();
     for (message, prompt) in [(long, "x".repeat(200)), ("AUTH_FAILED,CRV1:R,E:St4te:YW5h:", "Enter the one-time code the gateway sent you".into())] {
-        let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![message], ..Default::default() }).await;
+        let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Say(message)], ..Default::default() }).await;
         let (path, _session, _os) = start_with_os(FakeOs::default()).await;
         let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile(), PASSWORD, "")).await;
         assert_eq!(asked(&state), ("waiting-otp", &*prompt));
@@ -1876,7 +1892,7 @@ async fn gateway_that_requires_the_browser_ends_the_login_at_once() {
         "INFO_PRE,OPEN_URL:https://idp.example/?s=St4te",
         "INFO_PRE,CR_TEXT:R,E:Enter the code",
     ] {
-        let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![message], ..Default::default() }).await;
+        let gw = FakeOpenVpn::start(OpenVpnOptions { answers: vec![Answer::Say(message)], ..Default::default() }).await;
         let (path, _session, _os) = start_with_os(FakeOs::default()).await;
         let (state, frames) = connect(&mut client(&path).await, connect_cmd(gw.profile(), PASSWORD, "")).await;
         let reason = "The gateway requires another login step, such as signing in through the browser, which is not supported";
@@ -1893,12 +1909,12 @@ async fn auto_reconnect_never_repeats_a_login_that_needs_a_code_or_the_browser()
     let code = "The gateway asked for an OTP code to log in again; connect again";
     for (answers, otp, logins, reason) in [
         // Com um código no login, não há outro.
-        (vec![CRV1], None, 2, "The session ended at the gateway; connect again to log in"),
+        (vec![Answer::Say(CRV1)], None, 2, "The session ended at the gateway; connect again to log in"),
         (vec![], Some("482913"), 1, "The session ended at the gateway; connect again to log in"),
         // Sem ele, a nova tentativa para no pedido, e é a única.
-        (vec!["PUSH_REPLY", CRV1], None, 2, code),
-        (vec!["PUSH_REPLY", "AUTH_FAILED,CRV1:?"], None, 2, code),
-        (vec!["PUSH_REPLY", "AUTH_PENDING"], None, 2, "The gateway asked for a step that is not supported to log in again; connect again"),
+        (vec![Answer::Accept, Answer::Say(CRV1)], None, 2, code),
+        (vec![Answer::Accept, Answer::Say("AUTH_FAILED,CRV1:?")], None, 2, code),
+        (vec![Answer::Accept, Answer::Say("AUTH_PENDING")], None, 2, "The gateway asked for a step that is not supported to log in again; connect again"),
     ] {
         let gw = FakeOpenVpn::start(OpenVpnOptions { answers, ..Default::default() }).await;
         let (path, _session) = start_session(allow_all(), Session::new(Arc::new(FakeOs::default())).with_reconnect(quick_reconnect())).await;

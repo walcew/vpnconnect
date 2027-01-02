@@ -155,6 +155,9 @@ impl Scenario {
 
 const PLAIN: Scenario = Scenario { name: "certificate", versions: &[&STABLE, &OLD], login: Login::Certificate, password: PASSWORD, first: "", server: "", client: |_| {}, cipher: None, logs: &[], never_logs: None };
 
+/// O login por senha que o `MANAGER` decide, e que pede o código.
+const CODE_LOGIN: Scenario = Scenario { name: "code during the login", server: MANAGED, first: ASK_CODE, client: |cmd| cmd["profile"]["auth"] = json!("password"), ..PLAIN };
+
 /// Os cenários em que só importa conectar, trocar pacotes e desconectar. Os que conferem mais têm um teste próprio.
 const SCENARIOS: &[Scenario] = &[
     PLAIN,
@@ -171,7 +174,7 @@ const SCENARIOS: &[Scenario] = &[
         },
         ..PLAIN
     },
-    Scenario { name: "code during the login", server: MANAGED, first: ASK_CODE, client: |cmd| cmd["profile"]["auth"] = json!("password"), ..PLAIN },
+    CODE_LOGIN,
     Scenario { name: "TLS 1.2", server: "tls-version-max 1.2", ..PLAIN },
     Scenario { name: "AES-128-GCM", cipher: Some("AES-128-GCM"), server: "ncp-ciphers AES-128-GCM", ..PLAIN },
     Scenario {
@@ -689,9 +692,8 @@ async fn wrong_password_ends_with_login_failed() {
 #[tokio::test]
 #[ignore = "runs the openvpn server in docker"]
 async fn wrong_code_ends_with_login_failed() {
-    let scenario = Scenario { name: "wrong code", server: MANAGED, first: ASK_CODE, client: |cmd| cmd["profile"]["auth"] = json!("password"), ..PLAIN };
-    for (version, udp) in scenario.runs() {
-        let server = Server::start(&scenario, version, udp).await;
+    for (version, udp) in CODE_LOGIN.runs() {
+        let server = Server::start(&CODE_LOGIN, version, udp).await;
         let (path, _session, _os) = start_with_os(FakeOs::default()).await;
         let mut client = client(&path).await;
         assert_eq!(asked(&connect(&mut client, server.cmd.clone()).await.0), ("waiting-otp", "Enter the code"));
@@ -705,7 +707,7 @@ async fn wrong_code_ends_with_login_failed() {
 #[ignore = "runs the openvpn server in docker"]
 async fn browser_login_ends_at_once_with_a_clear_reason() {
     let first = "client-pending-auth LOGIN \"WEB_AUTH::https://idp.example/\" 60";
-    let scenario = Scenario { name: "browser login", versions: ONLY_STABLE, server: MANAGED, first, client: |cmd| cmd["profile"]["auth"] = json!("password"), ..PLAIN };
+    let scenario = Scenario { name: "browser login", versions: ONLY_STABLE, first, ..CODE_LOGIN };
     for (version, udp) in scenario.runs() {
         let server = Server::start(&scenario, version, udp).await;
         // O prazo daqui é de 1 s, e o do servidor, de 60.

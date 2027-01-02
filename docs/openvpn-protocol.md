@@ -154,7 +154,7 @@ O `IV_SSO`, que diria quais logins por fora da senha o Engine faz, não vai, nem
 
 O endereço físico da placa (`IV_HWADDR`) nunca vai. `IV_VER` também não, porque diria a versão do openvpn, que não é o que roda aqui, nem `IV_PLAT`, o sistema, de que o login não precisa (**srv**).
 
-A resposta do gateway tem a mesma forma, sem o segredo inicial. O Engine usa os dois `random` e, da linha de opções, só a `cipher`, para a [escolha da cifra](#configuração); um 2.7 sem `cipher` na configuração não a manda (**srv**). Depois dela o cliente manda `PUSH_REQUEST` e repete a cada 5 s, até a configuração chegar. Toda mensagem de texto termina em NUL.
+A resposta do gateway tem a mesma forma, sem o segredo inicial. O Engine usa os dois `random` e, da linha de opções, só a `cipher`, para a [escolha da cifra](#configuração); um 2.7 sem `cipher` na configuração não a manda (**srv**). Depois dela o cliente manda `PUSH_REQUEST` e repete a cada 1 s (**inf**), até a configuração chegar: o gateway que ainda consulta outro servidor sobre o login não responde ao pedido, nem depois de decidir (**srv**). Toda mensagem de texto termina em NUL.
 
 | Mensagem do gateway | O que acontece |
 |---|---|
@@ -183,10 +183,10 @@ AUTH_FAILED,CRV1:<opções>:<state_id>:<usuário em base64>:<texto>
 - A resposta é outro login, numa conexão nova com o mesmo endereço do mesmo gateway: o usuário é o do pedido, e a senha, `CRV1::<state_id>::<código>`, sem base64 (**doc**, **srv**).
 - Das opções, separadas por vírgula, o `R` diz que há resposta a dar. Sem ele, o texto é só o motivo da recusa, com `cause: login-failed`. O `E` deixa o código à mostra enquanto se digita; sem ele, o `waiting-otp` leva `hidden: true` (**doc**).
 - Outro CRV1 em resposta ao código é mais um passo, até 5 por login (**inf**). Uma recusa comum é o código errado: `cause: login-failed`.
-- Um pedido malformado termina o login sem mostrar o conteúdo, que traz o `state_id`.
+- Um pedido malformado, ou um `CRV1` fora desse formato, termina o login sem mostrar o conteúdo, que traz o `state_id`.
 - Se a conexão nova falha, o login acaba: nenhum outro gateway conhece o pedido.
 
-O código, a senha e o `state_id` nunca vão a log nem a evento. Um login que levou código não se refaz em silêncio, e um login em silêncio que recebe o CRV1 encerra a reconexão com `cause: expired`.
+O código, a senha e o `state_id` nunca vão a log nem a evento. Um login que levou código não se refaz em silêncio, e um login em silêncio que recebe o CRV1 ou o pedido de um [passo por fora da senha](#login-pelo-navegador) encerra a reconexão com `cause: expired`.
 
 ### Login pelo navegador
 
