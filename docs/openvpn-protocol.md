@@ -91,7 +91,7 @@ Dentro do TLS, cada mensagem é um registro. A primeira do cliente é a mensagem
 
 Cada texto leva antes o tamanho em 16 bits, com o NUL do fim na conta; o vazio é só o tamanho 0. No login só por certificado, usuário e senha vão vazios.
 
-A linha de opções descreve a configuração, e o gateway só registra as diferenças (**doc**): `V4,dev-type tun,tun-mtu 1500,proto TCPv4_CLIENT,cipher AES-256-GCM,auth [null-digest],keysize 256,key-method 2,tls-client`, com a cifra que o Engine prefere.
+A linha de opções descreve a configuração, e o gateway só registra as diferenças (**doc**): `V4,dev-type tun,tun-mtu 1500,proto TCPv4_CLIENT,cipher AES-256-GCM,auth [null-digest],keysize 256,key-method 2,tls-client`, com a cifra de reserva do arquivo ou, sem uma que o Engine conheça, a que ele prefere. O 2.4 avisa também da falta do `link-mtu`, que o Engine não manda (**srv**).
 
 As informações do cliente são linhas `NOME=valor`:
 

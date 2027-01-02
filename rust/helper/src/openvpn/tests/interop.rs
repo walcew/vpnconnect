@@ -297,6 +297,10 @@ async fn every_scenario_connects_and_exchanges_packets_both_ways() {
             tunnel.echo(&[7; 1422 - 28]).await;
             let log = tunnel.close().await;
             assert_eq!(log.contains("tls-ekm"), version.exporter);
+            let tls = if scenario.server.contains("tls-version-max 1.2") { "TLSv1.2" } else { "TLSv1.3" };
+            assert!(log.lines().any(|l| l.contains(&format!("Control Channel: {}", tls))), "not {}", tls);
+            // Sem negociação, os dois lados têm a mesma cifra na configuração, e o servidor não pode ver diferença.
+            assert!(!scenario.server.contains("ncp-disable") || !log.contains("'cipher' is used inconsistently"));
             for direction in ["READ", "WRITE"] {
                 let data: Vec<_> = log.lines().filter(|l| l.contains(direction) && l.contains(" P_DATA_")).collect();
                 assert!(!data.is_empty() && data.iter().all(|l| l.contains(" P_DATA_V2 ")), "{} {:?}", direction, data);

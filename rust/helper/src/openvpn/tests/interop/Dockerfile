@@ -1,5 +1,5 @@
-# O servidor openvpn da comunidade, compilado do tarball oficial, para os testes de `tests/interop.rs`. Quem
-# escolhe a versão, com o SHA-256 dela e um Alpine cujo OpenSSL ela aceita, é a tabela `VERSIONS` de lá.
+# O servidor openvpn da comunidade, compilado do tarball oficial, para os testes de `tests/interop.rs`. A
+# versão, com o SHA-256 dela e um Alpine cujo OpenSSL ela aceita, sai das `STABLE` e `OLD` de lá.
 ARG ALPINE
 FROM alpine:${ALPINE}
 ARG VERSION SHA256

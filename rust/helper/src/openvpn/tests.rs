@@ -327,6 +327,19 @@ async fn configuration_in_several_parts_is_joined() {
     assert_eq!(state["dns_suffixes"], json!(["corp.example", "lab.example"]));
 }
 
+/// Um gateway que não negocia a cifra compara a linha de opções com a dele e avisa no log se ela difere.
+#[tokio::test]
+async fn options_announce_the_fallback_cipher_of_the_file() {
+    for (fallback, announced) in [("aes-128-gcm", "cipher AES-128-GCM,auth [null-digest],keysize 128,"), ("BF-CBC", "cipher AES-256-GCM,auth [null-digest],keysize 256,")] {
+        let gw = FakeOpenVpn::start(OpenVpnOptions::default()).await;
+        let (path, _session, _os) = start_with_os(FakeOs::default()).await;
+        let (state, _) = connect(&mut client(&path).await, connect_cmd(gw.profile_with("cipher", json!(fallback)), PASSWORD, "")).await;
+        assert_eq!(state["state"], "connected", "{}", state);
+        let options = gw.logins().remove(0).options;
+        assert!(options.contains(announced), "{}", options);
+    }
+}
+
 #[tokio::test]
 async fn file_routes_and_dns_add_to_the_gateway_ones_and_replace_them_with_route_nopull() {
     let push = format!("{},redirect-gateway def1", PUSH);
