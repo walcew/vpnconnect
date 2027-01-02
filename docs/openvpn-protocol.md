@@ -1,6 +1,6 @@
 # Protocolo OpenVPN no Engine
 
-O que o Engine OpenVPN do Helper (`rust/helper/src/openvpn/`) implementa hoje: a conexão por UDP e por TCP, com os gateways do arquivo tentados um a um, o canal de controle, com a chave do `tls-auth`, do `tls-crypt` ou do `tls-crypt-v2` ou sem ela, o TLS e o login dentro dele, a configuração que o gateway manda e o canal de dados com AES-GCM. Escrito a partir do rascunho público do protocolo ([openvpn-rfc](https://openvpn.github.io/openvpn-rfc/openvpn-wire-protocol.html)) e da documentação do openvpn, que tem uma parte só do [tls-crypt-v2](https://github.com/OpenVPN/openvpn/blob/master/doc/tls-crypt-v2.txt). Nenhum código do openvpn, do openvpn3 ou de outro cliente foi copiado, traduzido ou linkado, como manda o [ADR 0011](adr/0011-openvpn-engine-and-ovpn-import.md).
+O que o Engine OpenVPN do Helper (`rust/helper/src/openvpn/`) implementa hoje: a conexão por UDP e por TCP, com os gateways do arquivo tentados um a um, o canal de controle, com a chave do `tls-auth`, do `tls-crypt` ou do `tls-crypt-v2` ou sem ela, o TLS e o login dentro dele, a configuração que o gateway manda e o canal de dados com AES-GCM, ChaCha20-Poly1305 ou AES-CBC, com o enquadramento de compressão e sem nunca comprimir. Escrito a partir do rascunho público do protocolo ([openvpn-rfc](https://openvpn.github.io/openvpn-rfc/openvpn-wire-protocol.html)) e da documentação do openvpn, que tem uma parte só do [tls-crypt-v2](https://github.com/OpenVPN/openvpn/blob/master/doc/tls-crypt-v2.txt). Nenhum código do openvpn, do openvpn3 ou de outro cliente foi copiado, traduzido ou linkado, como manda o [ADR 0011](adr/0011-openvpn-engine-and-ovpn-import.md).
 
 Marcas: **rfc** = do rascunho; **doc** = da documentação do openvpn; **srv** = visto no servidor openvpn da comunidade, nas versões 2.7.10 e 2.4.12; **inf** = entendimento ou escolha nossa, ainda sem prova contra um servidor. O que o gateway falso dos testes (`rust/helper/src/testing/fake_openvpn.rs`) aceita não é prova: ele saiu da mesma leitura. A prova é o teste de [interoperabilidade](#conferido-com-o-openvpn-da-comunidade).
 
@@ -15,8 +15,10 @@ O que ainda não é atendido é recusado na resposta do `connect`, sem nenhuma c
 | O arquivo pede | Motivo |
 |---|---|
 | `static-challenge` | `This gateway asks for a code along with the password, which is not supported yet` |
-| compressão, mesmo vazia | `This gateway uses compression framing, which is not supported yet` |
-| nenhuma cifra AES-GCM de 128 ou 256 bits em `data-ciphers` | `None of the Profile's ciphers is supported yet: <lista>` |
+| nenhuma [cifra que o Engine fala](#canal-de-dados) em `data-ciphers` | `None of the Profile's ciphers is supported: <lista>` |
+| outro digest em `auth` | `The digest <nome> is not supported` |
+
+Os dois últimos a importação já recusa: só chegam aqui num Profile mudado por fora.
 
 O `static-challenge` o app e a CLI já recusam antes, com o mesmo texto, para não pedir um código à toa.
 
@@ -138,7 +140,7 @@ Dentro do TLS, cada mensagem é um registro. A primeira do cliente é a mensagem
 
 Cada texto leva antes o tamanho em 16 bits, com o NUL do fim na conta; o vazio é só o tamanho 0. No login só por certificado, usuário e senha vão vazios.
 
-A linha de opções descreve a configuração, e o gateway só registra as diferenças (**doc**): `V4,dev-type tun,tun-mtu 1500,proto UDPv4,cipher AES-256-GCM,auth [null-digest],keysize 256,key-method 2,tls-client`, com `TCPv4_CLIENT` por TCP, e com a cifra de reserva do arquivo ou, sem uma que o Engine conheça, a que ele prefere. O 2.4 avisa também da falta do `link-mtu` e, com a chave dele, do `tls-auth`, que o Engine não manda (**srv**).
+A linha de opções descreve a configuração, e o gateway só registra as diferenças (**doc**): `V4,dev-type tun,tun-mtu 1500,proto UDPv4,cipher AES-256-GCM,auth [null-digest],keysize 256,key-method 2,tls-client`, com `TCPv4_CLIENT` por TCP, e com a cifra de reserva do arquivo ou, sem uma que o Engine conheça, a que ele prefere. Em CBC, `auth` é o digest do HMAC, como `SHA1`. Com qualquer enquadramento de compressão no arquivo, entra `comp-lzo` depois do `proto`: é assim que o 2.7 com `compress migrate` sabe que deve mandar o `compress stub-v2` (**srv**). Com a mesma configuração dos dois lados, o 2.4 não vê diferença na cifra, no `auth` nem no `keysize` (**srv**). O 2.4 avisa também da falta do `link-mtu` e, com a chave dele, do `tls-auth`, que o Engine não manda (**srv**).
 
 As informações do cliente são linhas `NOME=valor`:
 
@@ -146,17 +148,21 @@ As informações do cliente são linhas `NOME=valor`:
 |---|---|
 | `IV_GUI_VER` | `VPN Connect <versão>` |
 | `IV_PROTO` | `138`: dados com o id do par (bit 1), chaves pelo exportador do TLS (bit 3) e aviso de saída pelo canal de controle (bit 7) |
-| `IV_NCP` | `2`, só se as duas cifras AES-GCM são oferecidas; é como um gateway antigo sabe que pode escolher entre elas (**srv**, no 2.4) |
-| `IV_CIPHERS` | as cifras oferecidas, na ordem: `AES-256-GCM:AES-128-GCM` |
+| `IV_NCP` | `2`, só se a AES-256-GCM e a AES-128-GCM são oferecidas; é como um gateway antigo sabe que pode escolher entre elas (**srv**, no 2.4) |
+| `IV_CIPHERS` | as [cifras oferecidas](#canal-de-dados), como `AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305` |
+| `IV_LZO_STUB`, `IV_COMP_STUB`, `IV_COMP_STUBv2` | `1`, sempre: o Engine entende os três [enquadramentos](#enquadramento-de-compressão), mesmo que o arquivo não os peça |
+
+Os nomes que prometem compressão (`IV_LZO`, `IV_LZ4`, `IV_LZ4v2`) nunca vão.
 
 O endereço físico da placa (`IV_HWADDR`) nunca vai. `IV_VER` também não, porque diria a versão do openvpn, que não é o que roda aqui, nem `IV_PLAT`, o sistema, de que o login não precisa (**srv**).
 
-A resposta do gateway tem a mesma forma, sem o segredo inicial; o Engine só usa os dois `random`. Depois dela o cliente manda `PUSH_REQUEST` e repete a cada 5 s, até a configuração chegar. Toda mensagem de texto termina em NUL.
+A resposta do gateway tem a mesma forma, sem o segredo inicial. O Engine usa os dois `random` e, da linha de opções, só a `cipher`, para a [escolha da cifra](#configuração); um 2.7 sem `cipher` na configuração não a manda (**srv**). Depois dela o cliente manda `PUSH_REQUEST` e repete a cada 5 s, até a configuração chegar. Toda mensagem de texto termina em NUL.
 
 | Mensagem do gateway | O que acontece |
 |---|---|
 | `PUSH_REPLY,...` | a configuração, abaixo |
 | `AUTH_FAILED` ou `AUTH_FAILED,<motivo>` | login recusado: `cause: login-failed` |
+| `AUTH_FAILED,Data channel cipher negotiation failed...` | o gateway não fala nenhuma das cifras oferecidas, como faz o 2.7 (**srv**): erro com os nomes delas e com a da linha de opções dele, sem `cause` |
 | `AUTH_FAILED,CRV1:...` | pede um código depois da senha: erro claro, sem `cause` |
 | `INFO,...` ou `INFO_PRE,...` | pede outro passo, como o navegador: erro claro, sem `cause` |
 | outra | só o nome dela vai para o log |
@@ -192,38 +198,84 @@ O rascunho erra esta parte: a expansão parte do `mestre` e leva também os ids 
 | `redirect-gateway` | Full tunnel, salvo com a opção `!ipv4` |
 | `dhcp-option DNS <ip>` | servidor de DNS |
 | `dhcp-option DOMAIN`, `DOMAIN-SEARCH` ou `ADAPTER_DOMAIN_SUFFIX` | sufixo do split DNS |
-| `tun-mtu <n>` | o MTU, entre 576 e 1440 por UDP ou 1422 por TCP |
+| `tun-mtu <n>` | o MTU, entre 576 e o teto da cifra em uso |
 | `ping <s>`, `ping-restart <s>` | a sondagem e o prazo sem resposta |
 | `peer-id <n>` | o id do par; com ele os dados saem em `DATA_V2` |
-| `cipher <nome>` | a cifra, que tem de ser uma das oferecidas |
+| `cipher <nome>` | a cifra, que tem de ser uma das oferecidas ou a de reserva |
 | `key-derivation`, `protocol-flags` | de onde saem as chaves e, com `cc-exit`, por onde vai o aviso de saída |
 | `explicit-exit-notify [n]` | quantos avisos de saída vão pelo canal de dados; 0 não avisa |
-| `compress`, `comp-lzo` | erro claro |
+| `comp-lzo no`, `compress`, `compress stub`, `compress stub-v2` | o [enquadramento](#enquadramento-de-compressão), no lugar do que está no arquivo |
+| `comp-lzo` e `compress` com outro valor | compressão de verdade: o login termina com `The gateway requires compression (<opção>), which is not supported` |
 
 - **Topologia.** O segundo valor do `ifconfig` é a máscara na topologia `subnet` e o endereço do par em `net30` e ponto a ponto. O Engine decide pelo valor: máscara é o que começa com 255 (**inf**). Sem `topology` na configuração dele, o 2.7 usa `subnet` e o 2.4, `net30`, com uma `route` só para o endereço do servidor (**srv**). A rede do túnel, ou só o par, entra nas rotas.
 - **Por onde a rota sai.** Vão pelo túnel a rota sem gateway, a com `default` ou `vpn_gateway`, e a que aponta para o par, para o `route-gateway` ou para a rede do túnel. As outras, por fora da VPN, são ignoradas.
 - **O arquivo soma.** As rotas, o DNS e os sufixos dele entram depois dos do gateway. `tun-mtu`, `ping`, `ping-restart` e `explicit-exit-notify` dele só valem se o gateway não mandar os seus. Com `route-nopull`, as rotas, o DNS e o `redirect-gateway` do gateway são ignorados.
 - **O Profile prevalece.** As Redes pela VPN substituem as rotas, e os domínios, os sufixos; isso é da camada de rede, igual nos três Engines.
-- **Cifra.** Se o gateway não mandar nenhuma, vale a `data-ciphers-fallback` do arquivo ou, sem ela, a `cipher`. Se não for AES-GCM, é erro.
+- **Cifra.** A de reserva é a `data-ciphers-fallback` do arquivo ou, sem ela, a `cipher`. A que o gateway manda tem de ser uma das oferecidas ou a de reserva; outra é erro, e o motivo cita o nome dela. Se ele não mandar nenhuma:
+  - com o `IV_NCP=2`, ele não negocia, e a cifra dele é a da linha de opções, que passa pela mesma conferência. Assim um 2.4 com `ncp-disable` em BF-CBC termina com `The gateway picked the cipher BF-CBC, which is weak or not supported` (**srv**). Se a linha não disser nenhuma, vale a de reserva ou, sem ela, a da linha do cliente;
+  - sem o `IV_NCP=2`, vale a da linha do cliente, que é a de reserva ou, sem uma no arquivo, a primeira oferecida: o 2.4 já usa essa cifra ou passa a ela sem avisar (**srv**). A exceção é a da linha do gateway ter sido oferecida e a do cliente não ser a AES-256-GCM nem a AES-128-GCM, as duas da lista padrão do 2.4 (**doc**): ele fica com a dele, e o Engine também (**srv**). Um 2.4 com outra lista pode desmentir essa escolha (**inf**). Uma de reserva que o Engine não fala é erro.
+- **Cifra errada.** No último caso o Engine só sabe que acertou quando chega um pacote válido. Se ele já mandou algum e o túnel cai sem isso, o motivo diz qual outra cifra pode ser: `it may use the cipher AES-256-CBC instead of AES-192-GCM`. Uma queda assim também pode ser só da rede, e a Reconexão automática tenta de novo; a segunda seguida encerra a Sessão com esse motivo. Só com certificado, em que ela ainda não volta sozinha, a primeira já encerra.
 - **O que fica de fora** vai para o log numa linha por motivo: IPv6, rota por fora da VPN, DNS que não é IPv4, domínio inválido. A linha mostra até 20 opções e quantas mais houve. De uma opção sem uso aqui só o nome aparece, porque o valor pode ser segredo, como o de `auth-token`.
-- **MTU.** O teto faz o pacote cifrado caber na rede física sem fragmentar. Por UDP, ela é a de 1492 do PPPoE: saem os 24 bytes do canal de dados e os 28 do IP e do UDP, o que dá 1440. Por TCP, que se ajusta sozinho, é a de 1500: saem os 24, os 52 do IP e do TCP com as opções e os 2 do tamanho, o que dá 1422. Isso ocupa o lugar do `mssfix`, que não tem efeito aqui. Com 1440, o maior datagrama tem 1464 bytes nos dois sentidos (**srv**).
+- **MTU.** O teto faz o pacote cifrado caber na rede física sem fragmentar. Por UDP, ela é a de 1492 do PPPoE: saem os 28 do IP e do UDP, e o datagrama tem até 1464 bytes. Por TCP, que se ajusta sozinho, é a de 1500: saem os 52 do IP e do TCP com as opções e os 2 do tamanho, o que dá 1446. Disso saem ainda, conforme a cifra, os bytes do [canal de dados](#canal-de-dados), e mais 1 com o enquadramento do `comp-lzo no` ou do `compress`. Isso ocupa o lugar do `mssfix`, que não tem efeito aqui. Nos dois sentidos, nenhum datagrama passou de 1464 (**srv**).
+
+| Cifra | Por UDP | Por TCP |
+|---|---|---|
+| AES-GCM e ChaCha20-Poly1305 | 1440 | 1422 |
+| AES-CBC com SHA-1 | 1419 | 1387 |
+| AES-CBC com SHA-256 | 1403 | 1387 |
+| AES-CBC com SHA-384 | 1387 | 1371 |
+| AES-CBC com SHA-512 | 1371 | 1355 |
 
 ## Canal de dados
 
-Só AES-GCM, com a chave do sentido (16 ou 32 dos 64 bytes de cifra) e um nonce de 12 bytes: o número do pacote e os 8 primeiros dos 64 bytes de autenticação (**rfc**).
+As cifras que o Engine fala, na ordem em que as oferece: `AES-256-GCM`, `AES-128-GCM`, `CHACHA20-POLY1305`, `AES-192-GCM`, `AES-256-CBC`, `AES-192-CBC` e `AES-128-CBC`. Só oferece as que o `data-ciphers` do arquivo lista. Sem a lista, oferece as três primeiras, que são o padrão do protocolo (**doc**), e a de reserva do arquivo, que num arquivo antigo é a única (**inf**).
+
+Todo pacote começa com o tipo (6 ou 9) e o id da chave, num byte, e, no `DATA_V2`, o id do par, em 3. O número começa em 1. O que vem depois depende da cifra.
+
+**AES-GCM e ChaCha20-Poly1305** usam o começo dos 64 bytes de cifra do sentido, do tamanho da chave, e um nonce de 12 bytes: o número do pacote e os 8 primeiros dos 64 bytes de autenticação (**rfc**, **srv**).
 
 | Bytes | Campo |
 |---|---|
-| 1 | tipo (6 ou 9) e id da chave |
-| 3 | id do par, só no `DATA_V2` |
-| 4 | número do pacote, a partir de 1 |
-| 16 | autenticação do GCM |
-| resto | o pacote IP cifrado |
+| 4 | número do pacote |
+| 16 | autenticação da cifra |
+| resto | o conteúdo cifrado |
 
-- O GCM autentica também o número e, no `DATA_V2`, o primeiro byte e o id do par (**rfc**).
+A autenticação cobre também o número e, no `DATA_V2`, o primeiro byte e o id do par (**rfc**).
+
+**AES-CBC** usa a mesma parte da cifra e, para o HMAC, o começo dos 64 bytes de autenticação do sentido, do tamanho do digest (**srv**). O digest é o `auth` do arquivo: SHA-1, que é o padrão, SHA-256, SHA-384 ou SHA-512.
+
+| Bytes | Campo |
+|---|---|
+| 20 a 64 | HMAC do que vem depois dele |
+| 16 | vetor inicial, sorteado em cada pacote |
+| resto | cifrado: o número do pacote (4), o conteúdo e de 1 a 16 bytes de preenchimento (PKCS#7) |
+
+- O HMAC não cobre o primeiro byte nem o id do par (**rfc**, **srv**). É conferido antes de decifrar e em tempo constante.
+- Um pacote autêntico que não forma blocos inteiros, ou com o preenchimento errado, é descartado como o falso.
+
+Em todas:
+
 - **Repetição.** O Engine guarda o maior número recebido e quais dos 64 até ele já vieram. Repetido ou mais velho que isso é descartado, e também o que não passa na autenticação.
 - Só IPv4 chega à interface.
 - Um número nunca se repete: depois de 2³² − 1 pacotes a Sessão cai com um motivo claro, porque ainda não há renovação de chaves.
+
+### Enquadramento de compressão
+
+O Engine nunca comprime, mas um gateway com uma opção de compressão espera os bytes que ela põe no pacote. Vale a que o gateway manda e, se ele não mandar nenhuma, a do arquivo. O conteúdo enquadrado é o que a cifra protege: em CBC, ele vem depois do número (**srv**). A sondagem e o aviso de saída também o levam (**srv**).
+
+| Opção | Conteúdo de um pacote sem compressão |
+|---|---|
+| nenhuma | o pacote |
+| `comp-lzo no` | `fa` e o pacote |
+| `compress` ou `compress stub` | `fb`, o pacote sem o primeiro byte, e esse byte no fim |
+| `compress stub-v2` | o pacote; só um que começasse com `50` levaria antes `50 00`, e nem IPv4 nem aviso começa assim |
+
+Esses bytes não estão no rascunho: foram conferidos nos dois servidores (**srv**), salvo o `50 00`, que o servidor nunca precisou mandar (**inf**).
+
+Um pacote que não serve encerra a Sessão, e a Reconexão automática não insiste, porque daria no mesmo. O gateway está vivo: por UDP, o Engine o [avisa da saída](#sondagem-queda-e-despedida).
+
+- **Comprimido:** `Tunnel dropped: The gateway compresses packets, which is not supported`. Acontece com um 2.4 com `comp-lzo yes` ou `compress lz4` que não manda a opção ao cliente: ele comprime só os pacotes maiores que se repetem (**srv**), e descartá-los deixaria a Sessão no ar perdendo parte do tráfego. O comprimido começa com `66` (LZO), `69` (LZ4) ou `50` e um algoritmo diferente de `00`. Sem byte na frente, `66` e `69` também podem ser um IPv6, que se reconhece pelo tamanho que ele declara.
+- **Com outro enquadramento**, sem compressão: `Tunnel dropped: The gateway's compression setting does not match the .ovpn file`. Acontece com um servidor com `comp-lzo` que não manda a opção, e um arquivo sem ela. Ele descarta os pacotes do cliente (**srv**, no 2.4), e a sondagem dele já mostra o enquadramento (**srv**).
 
 ## Sondagem, queda e despedida
 
@@ -233,12 +285,12 @@ A sondagem é um pacote de dados com este conteúdo no lugar do IP (**rfc**): `2
 - Sem nenhum pacote válido do gateway por `ping-restart` segundos, o túnel cai com `Tunnel dropped: No response from the gateway`. Uma escrita travada tem o mesmo prazo. Se nem o gateway nem o arquivo o disserem, são 120 s; `0` o desliga (**doc**).
 - Conexão fechada pelo gateway e pedido de chaves novas também derrubam o túnel, com o motivo. As mensagens `RESTART`, `HALT` e `EXIT` só vão para o log.
 
-Por TCP não há despedida: o servidor encerra o cliente assim que a conexão fecha (**srv**). Por UDP, o Engine avisa da saída no `disconnect`, mesmo sem `explicit-exit-notify` no arquivo, e só o valor `0` o dispensa (**inf**):
+Por TCP não há despedida: o servidor encerra o cliente assim que a conexão fecha (**srv**). Por UDP, o Engine avisa da saída no `disconnect` e quando desiste de um gateway que [comprime ou enquadra de outro jeito](#enquadramento-de-compressão), mesmo sem `explicit-exit-notify` no arquivo, e só o valor `0` o dispensa (**inf**):
 
 - **Pelo canal de controle**, se o gateway mandou `protocol-flags` com `cc-exit`: a mensagem `EXIT`, reenviada até ele confirmar (**rfc**). O 2.7 encerra o cliente 5 s depois dela (**srv**).
 - **Pelo canal de dados**, nos outros: um pacote com `28 7f 34 6b d4 ef 7a 81 2d 56 b8 d3 af c5 45 9c` e o tipo `06` no lugar do IP, como no 2.4, que encerra o cliente na hora (**srv**). Não há confirmação: saem tantos quantos o `explicit-exit-notify` disser, até 5, um atrás do outro.
 
-O aviso tem 1 s, dentro do prazo que a sessão dá ao encerramento. Gateway mudo não segura o `disconnect`. O `cancel` no meio do login não avisa.
+O aviso tem 1 s; no `disconnect`, dentro do prazo que a sessão dá ao encerramento. Gateway mudo não segura o `disconnect`. O `cancel` no meio do login não avisa.
 
 Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexão-automática), o Engine não reabre o túnel sozinho, porque cada conexão é um login: com senha, o Helper faz o login em silêncio; só com certificado, a Sessão termina com `cause: expired`.
 
@@ -247,7 +299,11 @@ Na [Reconexão automática](fortinet-protocol.md#contrato-do-helper-na-reconexã
 `rust/helper/src/openvpn/tests/interop.rs` leva o Engine ao servidor openvpn 2.7.10 e ao 2.4.12, em contêineres; o `AGENTS.md` diz como rodar. Passam nos dois, com um ICMP echo de ida e volta pelo túnel e com o do maior pacote do MTU, cada um por TCP e por UDP:
 
 - o login por certificado, por senha e pelos dois, e a senha errada;
-- TLS 1.3 e 1.2, AES-256-GCM e AES-128-GCM, as chaves pelo exportador do TLS (2.7) e pela PRF (2.4), e um 2.4 que não negocia a cifra;
+- TLS 1.3 e 1.2, as chaves pelo exportador do TLS (2.7) e pela PRF (2.4);
+- as AES-GCM de 128, 192 e 256 bits, as AES-CBC dos três tamanhos, com cada digest em ao menos uma delas, o ChaCha20-Poly1305 (só no 2.7) e um 2.4 que não negocia a cifra, em GCM e em CBC;
+- `comp-lzo no`, `compress` e `compress stub-v2`, mandados pelo servidor, em GCM e em CBC, ou só escritos dos dois lados; o `compress migrate` do 2.7; a recusa de `comp-lzo yes` e `compress lz4` mandados por ele; e o fim da Sessão quando o 2.4 comprime em LZO ou em LZ4, ou quando só o servidor tem o `comp-lzo`;
+- a cifra fora do arquivo: recusada pelo 2.7, mandada pelo 2.4 ou só na linha de opções de um 2.4 que não negocia;
+- o arquivo sem reserva diante do 2.4: a cifra do cliente, com ou sem negociação, e a do servidor; o arquivo com uma de reserva diante de um 2.4 que usa outra da lista; e o fim da Sessão com a cifra errada, na segunda queda ou, só com certificado, na primeira;
 - o `DATA_V2` com o id do par, nos dois sentidos;
 - o `tls-auth` sem direção e com cada uma, com SHA-1, SHA-256, SHA-384 e SHA-512, o `tls-crypt` e, só no 2.7, o `tls-crypt-v2`, com o pedido da chave embrulhada por UDP; e a recusa de uma chave ou direção errada;
 - uma configuração em várias mensagens, as topologias `subnet` e `net30`, a sondagem dos dois lados, o fim da conexão por TCP e o aviso de saída por UDP.
@@ -256,4 +312,4 @@ Os dois servidores sempre dão o id do par: o `DATA_V1` só foi visto no gateway
 
 ## O que ainda não está aqui
 
-ChaCha20, AES-192-GCM, AES-CBC, compressão, renovação de chaves, reabertura com `auth-token` ou certificado, `static-challenge`, CRV1, login pelo navegador e IPv6.
+Renovação de chaves, reabertura com `auth-token` ou certificado, `static-challenge`, CRV1, login pelo navegador e IPv6.

@@ -23,7 +23,7 @@ Quem usa uma VPN OpenVPN recebe do administrador um `.ovpn` e precisa de outro c
 
 ## Consequences
 
-- O Helper ganha os canais de controle e de dados do OpenVPN para manter, e crates do RustCrypto para o que o `ring` não tem: AES-CBC, AES-CTR e MD5, este exigido pela derivação de chaves do protocolo.
+- O Helper ganha os canais de controle e de dados do OpenVPN para manter, e crates do RustCrypto para o que o `ring` não tem: AES-CBC, AES-CTR, AES-192-GCM e MD5, este exigido pela derivação de chaves do protocolo.
 - O login e o túnel são a mesma conexão no OpenVPN. O Engine guarda a conexão do `login` e a usa no primeiro `open_tunnel`; nas reaberturas, abre outra com o token do gateway ou com o certificado e, sem nenhum dos dois, pede um login novo à sessão.
 - Um gateway falso escrito a partir da mesma leitura do protocolo repetiria os erros do Engine. Um teste de interoperabilidade contra o openvpn oficial, em contêiner, cobre isso.
 - Ficam fora, com erro claro: `dev tap`, chave estática, proxy, compressão real, cifras de bloco de 64 bits, chave privada cifrada por senha e login pelo navegador.

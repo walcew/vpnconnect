@@ -3,19 +3,13 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 
-use super::data;
 use crate::engine::clean;
 use crate::net::{Route, TunnelConfig};
-use crate::profile::{OpenVpn, Proto};
+use crate::profile::{Framing, OpenVpn};
 use crate::validation::is_valid_hostname;
 use crate::LogFn;
 
 const DEFAULT_MTU: u32 = 1500;
-/// O pacote cifrado cabe inteiro na rede física. Por UDP, conta-se com os 1492 do PPPoE, onde ele sairia em dois
-/// fragmentos, e saem os cabeçalhos do IP e do UDP. Por TCP, que se ajusta sozinho à rede, são 1500, e saem o IP, o
-/// TCP com as opções e o tamanho que o protocolo põe antes de cada pacote.
-const MAX_MTU_UDP: u32 = 1492 - 20 - 8 - data::OVERHEAD as u32;
-const MAX_MTU_TCP: u32 = 1500 - 20 - 32 - 2 - data::OVERHEAD as u32;
 /// O menor que o IPv4 garante.
 const MIN_MTU: u32 = 576;
 /// Opções ignoradas que uma linha do log mostra.
@@ -28,6 +22,7 @@ const MAX_EXIT_NOTICES: u32 = 5;
 
 /// O que vale nesta Sessão.
 pub struct Settings {
+    /// O MTU é o que foi pedido: falta ver se ele, cifrado, cabe na rede física.
     pub tunnel: TunnelConfig,
     /// Em segundos; None desliga.
     pub ping: Option<u32>,
@@ -35,6 +30,8 @@ pub struct Settings {
     pub peer_id: Option<u32>,
     /// A cifra que o gateway escolheu; None se ele não negocia.
     pub cipher: Option<String>,
+    /// O enquadramento de compressão do gateway ou, se ele não diz, o do arquivo.
+    pub framing: Option<Framing>,
     /// As chaves saem do exportador do TLS, e não da PRF.
     pub exporter: bool,
     /// O aviso de saída vai pelo canal de controle, e não pelo de dados.
@@ -46,7 +43,7 @@ pub struct Settings {
 impl Settings {
     /// `options`: as opções que o gateway mandou, de todas as partes. As do arquivo somam; com o
     /// `route-nopull`, as rotas e o DNS são só os dele.
-    pub fn new(gateway: IpAddr, proto: Proto, options: &[String], file: &OpenVpn, log: &LogFn) -> Result<Self, String> {
+    pub fn new(gateway: IpAddr, options: &[String], file: &OpenVpn, log: &LogFn) -> Result<Self, String> {
         let options: Vec<Vec<&str>> = options.iter().map(|o| o.split_whitespace().collect()).collect();
         let pushed = |name: &str| options.iter().rev().find(|o| o.first() == Some(&name)).map(|o| &o[1..]);
         let address = |name: &str, at: usize| pushed(name)?.get(at)?.parse::<Ipv4Addr>().ok();
@@ -61,10 +58,6 @@ impl Settings {
         } else {
             (second, Route { addr: second, mask: Ipv4Addr::BROADCAST })
         };
-        let max_mtu = match proto {
-            Proto::Udp => MAX_MTU_UDP,
-            Proto::Tcp => MAX_MTU_TCP,
-        };
         let mut tunnel = TunnelConfig {
             gateway,
             ip,
@@ -74,7 +67,7 @@ impl Settings {
             full_tunnel: file.redirect_gateway,
             dns_servers: Vec::new(),
             dns_suffixes: Vec::new(),
-            mtu: number("tun-mtu").or(file.tun_mtu).unwrap_or(DEFAULT_MTU).clamp(MIN_MTU, max_mtu) as u16,
+            mtu: number("tun-mtu").or(file.tun_mtu).unwrap_or(DEFAULT_MTU).clamp(MIN_MTU, u16::MAX.into()) as u16,
             expires_at: None,
         };
         // Por onde a rota sai: sem gateway, pelo túnel; com ele, só se for o do túnel.
@@ -84,14 +77,20 @@ impl Settings {
                 Some(g) == address("route-gateway", 0) || network(g, own.mask) == Some(own)
             }),
         };
+        let framing = match options.iter().rev().find(|o| matches!(o.first(), Some(&("compress" | "comp-lzo")))).map(Vec::as_slice) {
+            None => file.compress,
+            Some(["comp-lzo", "no"]) => Some(Framing::Lzo),
+            Some(["compress"] | ["compress", "stub"]) => Some(Framing::Stub),
+            Some(["compress", "stub-v2"]) => Some(Framing::StubV2),
+            Some(real) => return Err(format!("The gateway requires compression ({}), which is not supported", clean(&real.join(" ")))),
+        };
         // Uma linha no log por motivo, com tudo o que ele deixou de fora.
         let mut ignored: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut ignore = |what, option: &[&str]| ignored.entry(what).or_default().push(clean(&option.join(" ")));
         for option in &options {
             match option.as_slice() {
                 ["ifconfig" | "topology" | "route-gateway" | "tun-mtu" | "ping" | "ping-restart" | "peer-id" | "cipher", ..] => {}
-                ["key-derivation" | "protocol-flags" | "explicit-exit-notify", ..] => {}
-                ["compress" | "comp-lzo", ..] => return Err("The gateway asked for compression, which is not supported yet".into()),
+                ["key-derivation" | "protocol-flags" | "explicit-exit-notify" | "compress" | "comp-lzo", ..] => {}
                 ["route" | "route-ipv6" | "redirect-gateway" | "dhcp-option", ..] if file.route_nopull => {
                     ignore("routes and DNS, because the .ovpn file has route-nopull", option);
                 }
@@ -144,6 +143,7 @@ impl Settings {
             ping_restart: number("ping-restart").or(file.ping_restart).or(Some(DEFAULT_PING_RESTART)).filter(|s| *s > 0),
             peer_id: number("peer-id"),
             cipher: pushed("cipher").and_then(|c| c.first()).map(|c| c.to_ascii_uppercase()),
+            framing,
             exporter: has_flag("key-derivation", "tls-ekm") || has_flag("protocol-flags", "tls-ekm"),
             exit_by_control: has_flag("protocol-flags", "cc-exit"),
             exit_notices: number("explicit-exit-notify").or(file.explicit_exit_notify).unwrap_or(1).min(MAX_EXIT_NOTICES),

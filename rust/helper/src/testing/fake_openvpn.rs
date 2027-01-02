@@ -1,5 +1,5 @@
 //! Gateway OpenVPN falso em loopback, por TCP ou por UDP. Fala o canal de controle, com a proteção de uma chave ou sem ela,
-//! o TLS do rustls dentro dele, a troca de chaves, o `PUSH_REPLY` e o canal de dados em AES-GCM. Os pacotes são
+//! o TLS do rustls dentro dele, a troca de chaves, o `PUSH_REPLY` e o canal de dados. Os pacotes são
 //! montados à mão a partir de `docs/openvpn-protocol.md`; só as chaves pela PRF usam o código do Engine,
 //! que tem testes de unidade com valores de fora. Modos novos entram como campos em `OpenVpnOptions`.
 
@@ -9,10 +9,12 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aes::cipher::{KeyIvInit, StreamCipher};
+use aes::cipher::block_padding::Pkcs7;
+use aes::cipher::{BlockCipher, BlockDecrypt, BlockDecryptMut, BlockEncrypt, BlockEncryptMut, KeyIvInit, StreamCipher};
+use aes_gcm::{AeadInPlace, KeyInit};
 use data_encoding::BASE64;
 use rcgen::{BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM, AES_256_GCM};
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM, AES_256_GCM, CHACHA20_POLY1305};
 use ring::hmac;
 use rustls::crypto::ring as provider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -143,6 +145,14 @@ pub struct OpenVpnOptions {
     pub udp: bool,
     /// Por UDP, perde, repete e troca de ordem os pacotes de controle, sempre do mesmo jeito (`Trouble`).
     pub lossy: bool,
+    /// A cifra do gateway que não manda nenhuma no `PUSH_REPLY`.
+    pub cipher: &'static str,
+    /// A cifra que a linha de opções do gateway diz; vazia, a linha não traz nenhuma.
+    pub line_cipher: &'static str,
+    /// O HMAC dos pacotes em AES-CBC.
+    pub digest: &'static str,
+    /// O enquadramento de compressão do gateway, como no Profile: `lzo`, `stub`, `stub-v2` ou nenhum.
+    pub framing: &'static str,
 }
 
 impl Default for OpenVpnOptions {
@@ -162,6 +172,10 @@ impl Default for OpenVpnOptions {
             noisy: false,
             udp: false,
             lossy: false,
+            cipher: "AES-256-GCM",
+            line_cipher: "",
+            digest: "SHA1",
+            framing: "",
         }
     }
 }
@@ -182,6 +196,10 @@ enum Order {
     Ip(Vec<u8>),
     /// O mesmo pacote cifrado, duas vezes.
     Twice(Vec<u8>),
+    /// Um conteúdo autêntico, sem o enquadramento de compressão.
+    Unframed(Vec<u8>),
+    /// Pacotes em AES-CBC que não servem: falsos, cortados e com o preenchimento errado.
+    BadCbc,
     /// Uma mensagem no canal de controle.
     Say(&'static str),
     /// Um pacote de controle pronto.
@@ -362,6 +380,13 @@ impl FakeOpenVpn {
         profile
     }
 
+    /// O `profile` com todos estes campos no bloco do OpenVPN.
+    pub fn profile_with_all(&self, fields: &Value) -> Value {
+        let mut profile = self.profile();
+        profile["openvpn"].as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        profile
+    }
+
     /// As credenciais de cada login, na ordem.
     pub fn logins(&self) -> Vec<ClientLogin> {
         self.shared.logins.lock().unwrap().clone()
@@ -386,6 +411,16 @@ impl FakeOpenVpn {
 
     pub fn send_twice(&self, packet: Vec<u8>) {
         let _ = self.orders.send(Order::Twice(packet));
+    }
+
+    /// Manda um conteúdo cifrado como está, sem o enquadramento de compressão.
+    pub fn send_unframed(&self, content: Vec<u8>) {
+        let _ = self.orders.send(Order::Unframed(content));
+    }
+
+    /// Manda pacotes em AES-CBC que o cliente tem de descartar.
+    pub fn send_bad_cbc(&self) {
+        let _ = self.orders.send(Order::BadCbc);
     }
 
     pub fn say(&self, message: &'static str) {
@@ -987,8 +1022,9 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
         return peer.stay_mute().await;
     }
     let ours = KeySource { pre_master: [0; 48], random1: [0x51; 32], random2: [0x52; 32] };
-    let occ = b"V4,dev-type tun\0";
-    peer.say(&[&[0, 0, 0, 0, 2][..], &ours.random1, &ours.random2, &[0, occ.len() as u8], occ].concat()).await;
+    let cipher = if options.line_cipher.is_empty() { String::new() } else { format!(",cipher {}", options.line_cipher) };
+    let line = format!("V4,dev-type tun{},keysize 128\0", cipher);
+    peer.say(&[&[0, 0, 0, 0, 2][..], &ours.random1, &ours.random2, &[0, line.len() as u8], line.as_bytes()].concat()).await;
 
     let refused_at_once = !accepted && options.refuse_at_once;
     while !refused_at_once && peer.message().await? != b"PUSH_REQUEST\0" {}
@@ -1012,7 +1048,7 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
     } else {
         keys::from_sources(&source, &ours, &client, &SESSION)
     };
-    let mut data = Data::new(&push, &material);
+    let mut data = Data::new(&push, &material, options);
     let mut orders = shared.orders.lock().await;
     loop {
         tokio::select! {
@@ -1034,6 +1070,12 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
                     let packet = data.seal(&ip);
                     peer.wire.send(&packet).await;
                     peer.wire.send(&packet).await;
+                }
+                Order::Unframed(content) => peer.wire.send(&data.seal_raw(&content)).await,
+                Order::BadCbc => {
+                    for packet in data.bad_cbc() {
+                        peer.wire.send(&packet).await;
+                    }
                 }
                 Order::Say(message) => peer.say(&[message.as_bytes(), b"\0"].concat()).await,
                 Order::Control(packet) => peer.send_control(packet).await,
@@ -1064,50 +1106,182 @@ async fn serve(wire: Wire, shared: Arc<Shared>) -> Option<()> {
 
 /// O canal de dados do lado do gateway.
 struct Data {
-    from_client: (LessSafeKey, [u8; 8]),
-    to_client: (LessSafeKey, [u8; 8]),
+    cipher: String,
+    digest: hmac::Algorithm,
+    framing: &'static str,
+    /// O material de cada sentido: 64 bytes de cifra e 64 de autenticação.
+    from_client: Vec<u8>,
+    to_client: Vec<u8>,
     /// Tipo 9 com o id que o gateway deu ao cliente, ou o tipo 6, sem ele.
     header: Vec<u8>,
     received: u32,
     sent: u32,
+    /// Em CBC, o vetor inicial do último pacote do cliente, que nunca se repete.
+    last_iv: Vec<u8>,
 }
 
 impl Data {
-    fn new(push: &str, material: &[u8; 256]) -> Self {
-        let algorithm = if push.contains("cipher AES-128-GCM") { &AES_128_GCM } else { &AES_256_GCM };
-        let direction = |half: &[u8]| {
-            (LessSafeKey::new(UnboundKey::new(algorithm, &half[..algorithm.key_len()]).unwrap()), half[64..72].try_into().unwrap())
+    fn new(push: &str, material: &[u8; 256], options: &OpenVpnOptions) -> Self {
+        let cipher = push.split(',').find_map(|o| o.strip_prefix("cipher ")).unwrap_or(options.cipher).to_string();
+        let digest = match options.digest {
+            "SHA1" => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+            "SHA256" => hmac::HMAC_SHA256,
+            "SHA384" => hmac::HMAC_SHA384,
+            "SHA512" => hmac::HMAC_SHA512,
+            other => panic!("unknown digest {}", other),
         };
+        assert!(["", "lzo", "stub", "stub-v2"].contains(&options.framing), "unknown framing {}", options.framing);
         let header = if push.contains("peer-id 7") { vec![9 << 3, 0, 0, 7] } else { vec![6 << 3] };
-        Self { from_client: direction(&material[..128]), to_client: direction(&material[128..]), header, received: 0, sent: 0 }
+        let (from_client, to_client) = (material[..128].to_vec(), material[128..].to_vec());
+        Self { cipher, digest, framing: options.framing, from_client, to_client, header, received: 0, sent: 0, last_iv: Vec::new() }
     }
 
-    fn nonce(id: [u8; 4], iv: &[u8; 8]) -> Nonce {
-        Nonce::try_assume_unique_for_key(&[&id[..], iv].concat()).unwrap()
+    fn is_cbc(&self) -> bool {
+        self.cipher.ends_with("-CBC")
     }
 
-    /// Com o id do par, o cabeçalho também é autenticado.
-    fn aad(&self, id: [u8; 4]) -> Aad<Vec<u8>> {
-        Aad::from(if self.header.len() == 4 { [&self.header[..], &id].concat() } else { id.to_vec() })
+    /// O HMAC só usa o começo do material de autenticação, do tamanho do digest.
+    fn mac(&self, half: &[u8]) -> hmac::Key {
+        hmac::Key::new(self.digest, &half[64..64 + self.digest.digest_algorithm().output_len()])
     }
 
-    /// Cabeçalho, número, autenticação e o conteúdo cifrado, nesta ordem.
     fn open(&mut self, packet: Vec<u8>, may_lose: bool) -> Vec<u8> {
         let rest = packet.strip_prefix(&self.header[..]).expect("unexpected data header");
-        let id: [u8; 4] = rest[..4].try_into().unwrap();
+        let (id, content) = if self.is_cbc() { self.open_cbc(rest) } else { self.open_aead(rest) };
         let number = u32::from_be_bytes(id);
         assert!(if may_lose { number > self.received } else { number == self.received + 1 }, "packet number out of order");
         self.received = number;
-        // O ring espera a autenticação no fim.
-        let mut sealed = [&rest[20..], &rest[4..20]].concat();
-        self.from_client.0.open_in_place(Self::nonce(id, &self.from_client.1), self.aad(id), &mut sealed).expect("forged packet").to_vec()
+        match self.framing {
+            // Um byte na frente.
+            "lzo" => content.strip_prefix(&[0xfa]).expect("no comp-lzo framing").to_vec(),
+            // Um byte no lugar do primeiro, que vai para o fim.
+            "stub" => {
+                let rest = content.strip_prefix(&[0xfb]).expect("no compress framing");
+                [&rest[rest.len() - 1..], &rest[..rest.len() - 1]].concat()
+            }
+            // Nada, salvo se o conteúdo começasse com a marca dele.
+            _ => {
+                assert!(content[0] != 0x50, "compressed");
+                content
+            }
+        }
     }
 
     fn seal(&mut self, content: &[u8]) -> Vec<u8> {
+        let framed = match self.framing {
+            "lzo" => [&[0xfa], content].concat(),
+            "stub" => [&[0xfb], &content[1..], &content[..1]].concat(),
+            _ => content.to_vec(),
+        };
+        self.seal_raw(&framed)
+    }
+
+    fn seal_raw(&mut self, content: &[u8]) -> Vec<u8> {
         self.sent += 1;
         let id = self.sent.to_be_bytes();
-        let mut sealed = content.to_vec();
-        let tag = self.to_client.0.seal_in_place_separate_tag(Self::nonce(id, &self.to_client.1), self.aad(id), &mut sealed).unwrap();
-        [&self.header[..], &id, tag.as_ref(), &sealed].concat()
+        if self.is_cbc() {
+            return self.seal_cbc(&self.encrypt_cbc(&[&id[..], content].concat()));
+        }
+        let (tag, sealed) = self.aead(&self.to_client, id, content, None);
+        [&self.header[..], &id, &tag, &sealed].concat()
+    }
+
+    /// O IV, sempre o mesmo, e o texto cifrado.
+    fn encrypt_cbc(&self, text: &[u8]) -> Vec<u8> {
+        let iv = [0x3c; 16];
+        [&iv[..], &aes_cbc(&self.cipher, &self.to_client, &iv, text, true)].concat()
+    }
+
+    /// Autenticação, IV e o texto cifrado, nesta ordem; o cabeçalho não é autenticado.
+    fn seal_cbc(&self, iv_and_text: &[u8]) -> Vec<u8> {
+        [&self.header[..], hmac::sign(&self.mac(&self.to_client), iv_and_text).as_ref(), iv_and_text].concat()
+    }
+
+    /// O número vem dentro do texto claro.
+    fn open_cbc(&mut self, rest: &[u8]) -> ([u8; 4], Vec<u8>) {
+        let (tag, body) = rest.split_at(self.digest.digest_algorithm().output_len());
+        hmac::verify(&self.mac(&self.from_client), body, tag).expect("forged packet");
+        let (iv, text) = body.split_at(16);
+        assert_ne!(std::mem::replace(&mut self.last_iv, iv.to_vec()), iv, "repeated IV");
+        let text = aes_cbc(&self.cipher, &self.from_client, iv, text, false);
+        (text[..4].try_into().unwrap(), text[4..].to_vec())
+    }
+
+    /// Número, autenticação e o conteúdo cifrado, nesta ordem.
+    fn open_aead(&self, rest: &[u8]) -> ([u8; 4], Vec<u8>) {
+        let id = rest[..4].try_into().unwrap();
+        (id, self.aead(&self.from_client, id, &rest[20..], Some(&rest[4..20])).1)
+    }
+
+    /// Cifra ou, com `tag`, decifra; devolve a autenticação e o resultado. Com o id do par, o cabeçalho também é autenticado.
+    fn aead(&self, half: &[u8], id: [u8; 4], text: &[u8], tag: Option<&[u8]>) -> (Vec<u8>, Vec<u8>) {
+        let nonce: [u8; 12] = [&id[..], &half[64..72]].concat().try_into().unwrap();
+        let aad = if self.header.len() == 4 { [&self.header[..], &id].concat() } else { id.to_vec() };
+        let mut text = text.to_vec();
+        let algorithm = match &self.cipher[..] {
+            "AES-256-GCM" => &AES_256_GCM,
+            "AES-128-GCM" => &AES_128_GCM,
+            "CHACHA20-POLY1305" => &CHACHA20_POLY1305,
+            // O ring não tem esta.
+            "AES-192-GCM" => {
+                let key = aes_gcm::AesGcm::<aes::Aes192, aes_gcm::aead::consts::U12>::new_from_slice(&half[..24]).unwrap();
+                let tag = match tag {
+                    Some(tag) => {
+                        key.decrypt_in_place_detached(&nonce.into(), &aad, &mut text, tag.into()).expect("forged packet");
+                        tag.to_vec()
+                    }
+                    None => key.encrypt_in_place_detached(&nonce.into(), &aad, &mut text).unwrap().to_vec(),
+                };
+                return (tag, text);
+            }
+            other => panic!("unknown cipher {}", other),
+        };
+        let key = LessSafeKey::new(UnboundKey::new(algorithm, &half[..algorithm.key_len()]).unwrap());
+        let nonce = Nonce::assume_unique_for_key(nonce);
+        let Some(tag) = tag else {
+            let tag = key.seal_in_place_separate_tag(nonce, Aad::from(aad), &mut text).unwrap();
+            return (tag.as_ref().to_vec(), text);
+        };
+        // O ring espera a autenticação no fim.
+        let mut sealed = [&text, tag].concat();
+        (tag.to_vec(), key.open_in_place(nonce, Aad::from(aad), &mut sealed).expect("forged packet").to_vec())
+    }
+
+    fn bad_cbc(&mut self) -> Vec<Vec<u8>> {
+        let good = self.encrypt_cbc(b"0123 a content that is long enough");
+        let sealed = self.seal_cbc(&good);
+        // O corpo intacto: só a conferência do HMAC o pega, e não o preenchimento.
+        let mut other_mac = sealed.clone();
+        other_mac[self.header.len()] ^= 1;
+        vec![
+            // Autênticos: cortado no meio de um bloco, sem nenhum bloco, sem o IV, e sem o último bloco, o do preenchimento.
+            self.seal_cbc(&good[..good.len() - 1]),
+            self.seal_cbc(&good[..16]),
+            self.seal_cbc(&good[..3]),
+            self.seal_cbc(&good[..good.len() - 16]),
+            // Autêntico, mas curto demais para ter um número.
+            self.seal_cbc(&self.encrypt_cbc(b"abc")),
+            // Com a autenticação errada, e cortados antes do fim dela.
+            forged(&sealed),
+            other_mac,
+            sealed[..self.header.len() + 5].to_vec(),
+            self.header.clone(),
+        ]
+    }
+}
+
+/// Cifra ou decifra com o começo do material.
+fn aes_cbc(cipher: &str, key: &[u8], iv: &[u8], text: &[u8], encrypt: bool) -> Vec<u8> {
+    fn run<C: BlockCipher + BlockEncrypt + BlockDecrypt + KeyInit>(key: &[u8], iv: &[u8], text: &[u8], encrypt: bool) -> Vec<u8> {
+        if encrypt {
+            return cbc::Encryptor::<C>::new_from_slices(key, iv).unwrap().encrypt_padded_vec_mut::<Pkcs7>(text);
+        }
+        cbc::Decryptor::<C>::new_from_slices(key, iv).unwrap().decrypt_padded_vec_mut::<Pkcs7>(text).expect("bad padding")
+    }
+    match cipher {
+        "AES-128-CBC" => run::<aes::Aes128>(&key[..16], iv, text, encrypt),
+        "AES-192-CBC" => run::<aes::Aes192>(&key[..24], iv, text, encrypt),
+        "AES-256-CBC" => run::<aes::Aes256>(&key[..32], iv, text, encrypt),
+        other => panic!("unknown cipher {}", other),
     }
 }

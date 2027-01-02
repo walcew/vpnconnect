@@ -81,6 +81,8 @@ enum End {
     NeedsOption(String, Vec<LoginOption>),
     /// Já conectada, caiu ou expirou.
     Lost(String, Cause),
+    /// Já conectada, caiu por um motivo que outra conexão não resolve: sem Reconexão automática.
+    Hopeless(String),
 }
 
 /// O túnel aberto pelo Engine: a configuração do gateway, os pacotes e a task.
@@ -410,6 +412,7 @@ impl Session {
                     (Some(reason), None)
                 }
                 Ok(End::Lost(reason, cause)) => (Some(reason), Some(cause)),
+                Ok(End::Hopeless(reason)) => (Some(reason), Some(Cause::TunnelDropped)),
                 Err(e) => {
                     session.teardown();
                     (Some(format!("Session task failed: {}", e)), None)
@@ -696,7 +699,7 @@ impl Session {
         tokio::pin!(expiry);
         let end = loop {
             tokio::select! {
-                r = tunnel.closed() => break End::Lost(r, Cause::TunnelDropped),
+                r = tunnel.closed() => break if tunnel.is_hopeless() { End::Hopeless(r) } else { End::Lost(r, Cause::TunnelDropped) },
                 _ = &mut expiry => break End::Lost("Session expired".into(), Cause::Expired),
                 _ = cancel.notified() => break End::Stopped,
                 _ = self.network_settled() => {
@@ -708,8 +711,8 @@ impl Session {
                 }
             }
         };
-        // Sem logout na queda nem na expiração: o gateway não responde ou já encerrou a sessão,
-        // e o prazo do logout só atrasaria o `disconnected`.
+        // Sem logout na queda nem na expiração: o gateway não responde, já encerrou a sessão ou já teve o
+        // aviso do Engine que desistiu do túnel, e o prazo do logout só atrasaria o `disconnected`.
         self.finish(tunnel, engine, matches!(end, End::Stopped)).await;
         end
     }

@@ -46,7 +46,9 @@ pub enum Cmd {
         bringing a session that was up back by itself (see `settings set auto-reconnect`). It ends in \
         \"connected\" again, or \"disconnected\" with a reason: cause \"expired\" means the session needs a login \
         the Helper cannot do alone (browser, code, phone approval, or a refused password), \"tunnel-dropped\" that the \
-        gateway could not be reached for 5 minutes or the tunnel kept dropping.\n\n\
+        gateway could not be reached for 5 minutes or the tunnel kept dropping. An OpenVPN session that another connection \
+        would not fix ends at once with \"tunnel-dropped\", and the reason says what to fix: the gateway compresses packets, its \
+        compression setting does not match the .ovpn file, or it may use another cipher.\n\n\
         With --json, prints the Helper's state as-is (state, profile_id, resuming, ip, since, expires_at, \
         dns_servers, dns_suffixes, full_tunnel, url, prompt, reason, cause, cert_digest, login_options; only the fields of the \
         current state) plus \"profile\": {\"id\", \"name\"}, or null when no session is active. \"name\" is \
@@ -69,9 +71,10 @@ pub enum Cmd {
         code from another command with `vpnconnect otp <code>`; raise --timeout if the e-mail is slow.\n\n\
         OpenVPN Profile: signs in with the client certificate of its .ovpn file, with the password, or with both. A key \
         missing from ", the_vault!(), " fails with CREDENTIALS_MISSING: import the file again. This version connects over UDP or \
-        TCP, with TLS 1.2 or newer and AES-GCM, and with the tls-auth, tls-crypt or tls-crypt-v2 key of the file. A gateway \
-        that needs another cipher, compression or a code along with the password is not supported yet, and the error says \
-        which. The gateways of the file are tried in order, or shuffled if it has remote-random, until one answers: each address \
+        TCP, with TLS 1.2 or newer and the tls-auth, tls-crypt or tls-crypt-v2 key of the file. The packets go with AES-GCM, \
+        ChaCha20-Poly1305 or AES-CBC, whichever the gateway picks among the ciphers of the file, and never compressed: a \
+        gateway that requires compression is refused, and the error says so. A code along with the password is not supported \
+        yet. The gateways of the file are tried in order, or shuffled if it has remote-random, until one answers: each address \
         takes up to 15 s, or 60 s more if it goes silent after the credentials, so raise --timeout for a file with many. When \
         a gateway says that it refuses the password or the certificate, or drops the connection after the password, the login \
         ends without trying the next one. If the error says that the key in the file may be wrong, the gateway may also be \
@@ -165,8 +168,9 @@ pub enum Cmd {
         back by itself instead of ending it (state \"connecting\" with \"resuming\": true, then \"connected\" again). It \
         reopens the tunnel and, for a Profile that logs in with a saved password and no OTP, logs in again silently. A \
         Profile that needs the browser, a code or a phone approval is never reconnected by itself: the session ends \
-        \"disconnected\" with the reason and cause \"expired\", and you connect again. The setting applies from the next \
-        connection, not to a session already up.")]
+        \"disconnected\" with the reason and cause \"expired\", and you connect again. An OpenVPN session that another \
+        connection would not fix also ends: see `status --help`. The setting applies from the next connection, not to a session \
+        already up.")]
     Settings(SettingsCmd),
     #[command(
         subcommand,

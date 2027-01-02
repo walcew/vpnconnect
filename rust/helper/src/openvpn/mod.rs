@@ -16,10 +16,12 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{ClientConfig, ClientConnection};
 use tokio::sync::{mpsc, Notify};
@@ -31,7 +33,7 @@ use crate::profile::{self, Auth, Profile, Proto, Remote};
 use crate::validation::is_valid_hostname;
 use crate::LogFn;
 use control::Control;
-use data::{Cipher, DataChannel, CIPHERS};
+use data::{Cipher, DataChannel, CIPHERS, DEFAULT_CIPHER_COUNT};
 use keys::KeySource;
 use link::Link;
 use push::Settings;
@@ -46,6 +48,11 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 const PUSH_REQUEST_INTERVAL: Duration = Duration::from_secs(5);
 /// Teto da configuração somada de todas as partes, para um gateway não crescer a memória sem limite.
 const MAX_PUSH: usize = 256 * 1024;
+/// O maior pacote cifrado que cabe inteiro na rede física. Por UDP, conta-se com os 1492 do PPPoE, onde ele sairia em
+/// dois fragmentos, e saem os cabeçalhos do IP e do UDP. Por TCP, que se ajusta sozinho à rede, são 1500, e saem o IP,
+/// o TCP com as opções e o tamanho que o protocolo põe antes de cada pacote.
+const MAX_PACKET_UDP: u16 = 1492 - 20 - 8;
+const MAX_PACKET_TCP: u16 = 1500 - 20 - 32 - 2;
 /// O conteúdo de um pacote de sondagem, que não é um pacote IP.
 const PING: [u8; 16] = [0x2a, 0x18, 0x7b, 0xf3, 0x64, 0x1e, 0xb4, 0xcb, 0x07, 0xed, 0x2d, 0x0a, 0x98, 0x1f, 0xc7, 0x48];
 /// O aviso de saída pelo canal de dados: a marca dos avisos do protocolo e o tipo 6.
@@ -53,6 +60,12 @@ const EXIT: [u8; 17] = [0x28, 0x7f, 0x34, 0x6b, 0xd4, 0xef, 0x7a, 0x81, 0x2d, 0x
 /// O `IV_PROTO` que o Engine anuncia: dados com o id do par (bit 1), chaves pelo exportador do TLS (bit 3) e aviso de
 /// saída pelo canal de controle (bit 7).
 const PROTOCOL_FLAGS: u32 = 1 << 1 | 1 << 3 | 1 << 7;
+/// As duas cifras que o `IV_NCP=2` promete. São também a lista padrão de um gateway 2.4.
+const NCP_CIPHERS: [&str; 2] = ["AES-256-GCM", "AES-128-GCM"];
+/// Prazo do aviso de saída quando quem encerra é o Engine; no `disconnect`, o prazo é da sessão.
+const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
+/// O `AUTH_FAILED` que não é do login: o gateway não fala nenhuma das cifras oferecidas.
+const CIPHERS_REFUSED: &[u8] = b"AUTH_FAILED,Data channel cipher negotiation failed";
 
 /// O Engine OpenVPN de um `connect`. O login deixa a conexão pronta em `established`, e o `open_tunnel` a leva.
 pub struct OpenVpn {
@@ -61,11 +74,15 @@ pub struct OpenVpn {
     username: String,
     /// As cifras oferecidas ao gateway: as do arquivo que o Engine fala.
     ciphers: Vec<&'static Cipher>,
+    /// O HMAC dos pacotes em CBC e do `tls-auth`.
+    digest: hmac::Algorithm,
     tls: Arc<ClientConfig>,
     control_key: Option<ControlKey>,
     step_timeout: Duration,
     login_timeout: Duration,
     established: Mutex<Option<Established>>,
+    /// O túnel anterior caiu sem resposta de um gateway que pode estar com outra cifra (`other_cipher`).
+    doubted: Arc<AtomicBool>,
     log: LogFn,
 }
 
@@ -103,6 +120,8 @@ struct Established {
     channel: Channel,
     data: DataChannel,
     settings: Settings,
+    /// O que dizer se o gateway não responder: ele pode estar com outra cifra, sem ter como saber antes dos pacotes dele.
+    other_cipher: Option<String>,
 }
 
 impl Established {
@@ -126,9 +145,6 @@ impl OpenVpn {
         if file.static_challenge.is_some() {
             return Err("This gateway asks for a code along with the password, which is not supported yet".into());
         }
-        if file.compress.is_some() {
-            return Err("This gateway uses compression framing, which is not supported yet".into());
-        }
         if file.remotes.is_empty() {
             return Err("The Profile has no gateway".into());
         }
@@ -142,12 +158,18 @@ impl OpenVpn {
         if let Some(domain) = file.dns_domains.iter().find(|d| !is_valid_hostname(d)) {
             return Err(format!("Invalid DNS domain: {}", domain));
         }
-        let allowed = |cipher: &Cipher| file.data_ciphers.is_empty() || file.data_ciphers.iter().any(|c| c.eq_ignore_ascii_case(cipher.name));
-        let ciphers: Vec<_> = CIPHERS.iter().filter(|c| allowed(c)).collect();
+        let ciphers: Vec<_> = if file.data_ciphers.is_empty() {
+            // Sem a lista, valem as do protocolo e a do arquivo, que já foi a única.
+            let (defaults, others) = CIPHERS.split_at(DEFAULT_CIPHER_COUNT);
+            defaults.iter().chain(others.iter().filter(|c| fallback(&file).is_some_and(|name| c.is_called(name)))).collect()
+        } else {
+            CIPHERS.iter().filter(|c| file.data_ciphers.iter().any(|name| c.is_called(name))).collect()
+        };
         if ciphers.is_empty() {
-            return Err(format!("None of the Profile's ciphers is supported yet: {}", file.data_ciphers.join(", ")));
+            return Err(format!("None of the Profile's ciphers is supported: {}", file.data_ciphers.join(", ")));
         }
-        let control_key = file.control_key.as_ref().map(|k| ControlKey::new(k, file.auth.as_deref(), credentials.control_key.as_deref())).transpose()?;
+        let digest = wrap::digest(file.auth.as_deref())?;
+        let control_key = file.control_key.as_ref().map(|k| ControlKey::new(k, digest, credentials.control_key.as_deref())).transpose()?;
         let tls = tls::config(&file, credentials.private_key.as_deref())?;
         Ok(Self {
             tls,
@@ -155,9 +177,11 @@ impl OpenVpn {
             auth: profile.auth,
             username,
             ciphers,
+            digest,
             step_timeout: tuning.login_timeout.unwrap_or(STEP_TIMEOUT),
             login_timeout: tuning.login_timeout.unwrap_or(LOGIN_TIMEOUT),
             established: Mutex::new(None),
+            doubted: Arc::default(),
             log,
             file,
         })
@@ -175,33 +199,46 @@ impl OpenVpn {
         }
     }
 
-    /// As informações deste cliente. O endereço físico da placa, que outros clientes mandam, não vai.
-    fn peer_info(&self) -> String {
-        // O `IV_NCP=2` promete as duas cifras AES-GCM a um gateway antigo, que não lê a lista.
-        let both = if self.ciphers.len() == CIPHERS.len() { "IV_NCP=2\n" } else { "" };
-        let ciphers: Vec<_> = self.ciphers.iter().map(|c| c.name).collect();
-        format!("IV_GUI_VER=VPN Connect {}\nIV_PROTO={}\n{}IV_CIPHERS={}\n", env!("CARGO_PKG_VERSION"), PROTOCOL_FLAGS, both, ciphers.join(":"))
+    /// Se o `IV_NCP=2` vai. Ele fala a um gateway antigo, que não lê a lista.
+    fn offers_both_gcm(&self) -> bool {
+        NCP_CIPHERS.iter().all(|name| self.ciphers.iter().any(|c| c.is_called(name)))
     }
 
-    /// A cifra que o arquivo manda usar com um gateway que não negocia.
-    fn fallback(&self) -> Option<&String> {
-        self.file.data_ciphers_fallback.as_ref().or(self.file.cipher.as_ref())
+    /// A cifra da nossa linha de opções, a que um gateway 2.4 pode passar sem avisar.
+    fn line_cipher(&self) -> &'static Cipher {
+        fallback(&self.file).and_then(|name| data::cipher(name)).unwrap_or(self.ciphers[0])
+    }
+
+    /// As informações deste cliente. O endereço físico da placa, que outros clientes mandam, não vai.
+    fn peer_info(&self) -> String {
+        let both = if self.offers_both_gcm() { "IV_NCP=2\n" } else { "" };
+        let ciphers: Vec<_> = self.ciphers.iter().map(|c| c.name).collect();
+        // Os `STUB` dizem que o enquadramento de compressão é entendido; comprimir, nunca.
+        format!(
+            "IV_GUI_VER=VPN Connect {}\nIV_PROTO={}\n{}IV_CIPHERS={}\nIV_LZO_STUB=1\nIV_COMP_STUB=1\nIV_COMP_STUBv2=1\n",
+            env!("CARGO_PKG_VERSION"),
+            PROTOCOL_FLAGS,
+            both,
+            ciphers.join(":")
+        )
     }
 
     /// A mensagem de chaves do cliente, que leva também o usuário, a senha e as informações dele.
     fn key_message(&self, source: &KeySource, password: &str, proto: Proto) -> Result<Vec<u8>, LoginError> {
         let (username, password) = if self.auth == Auth::Password { (self.username.as_str(), password) } else { ("", "") };
         // O gateway compara a linha com a dele e só registra as diferenças.
-        let fallback = self.fallback().and_then(|name| CIPHERS.iter().find(|c| c.name.eq_ignore_ascii_case(name)));
-        let cipher = fallback.unwrap_or(self.ciphers[0]);
+        let cipher = self.line_cipher();
         let options = format!(
-            "V4,dev-type tun,tun-mtu 1500,proto {},cipher {},auth [null-digest],keysize {},key-method 2,tls-client",
+            "V4,dev-type tun,tun-mtu 1500,proto {}{},cipher {},auth {},keysize {},key-method 2,tls-client",
             match proto {
                 Proto::Udp => "UDPv4",
                 Proto::Tcp => "TCPv4_CLIENT",
             },
+            // Assim a linha anuncia qualquer enquadramento de compressão, e não só o deste nome.
+            if self.file.compress.is_some() { ",comp-lzo" } else { "" },
             cipher.name,
-            cipher.key_bits()
+            if cipher.is_cbc() { self.file.auth.as_deref().unwrap_or("SHA1") } else { "[null-digest]" },
+            cipher.key_bits
         );
         let mut message = [&[0, 0, 0, 0, 2][..], &source.pre_master, &source.random1, &source.random2].concat();
         for text in [&options, username, password, &self.peer_info()] {
@@ -269,42 +306,65 @@ impl OpenVpn {
         };
         check_refusal(&message)?;
         let theirs = server_source(&message).ok_or_else(|| Failure::end("Invalid key message from the gateway"))?;
-        let options = self.request_settings(&mut channel).await?;
-        let settings = Settings::new(channel.link.gateway(), channel.link.proto(), &options, &self.file, &self.log)
-            .map_err(Failure::end)?;
+        let gateway_cipher = server_cipher(&message);
+        let options = self.request_settings(&mut channel, gateway_cipher.as_deref()).await?;
+        let mut settings = Settings::new(channel.link.gateway(), &options, &self.file, &self.log).map_err(Failure::end)?;
 
-        let cipher = match &settings.cipher {
-            Some(name) => *self.ciphers.iter().find(|c| c.name == name).ok_or_else(|| {
-                Failure::end(format!("The gateway picked the cipher {}, which is not one of the Profile's", clean(name)))
+        let announced = self.line_cipher();
+        // Mesmo fora da lista, a de reserva vale também se o gateway a escolher.
+        let reserve = fallback(&self.file).and_then(|name| data::cipher(name));
+        // Quem negocia manda a cifra a um cliente com o `IV_NCP=2`; quem não manda usa a da linha de opções dele. Sem o
+        // `IV_NCP=2`, essa linha não basta: um 2.4 pode ter passado à cifra da nossa sem avisar.
+        let picked = settings.cipher.as_ref().or(gateway_cipher.as_ref().filter(|_| self.offers_both_gcm()));
+        let cipher = match picked {
+            Some(name) => self.ciphers.iter().copied().chain(reserve).find(|c| c.is_called(name)).ok_or_else(|| {
+                let problem = if data::cipher(name).is_some() { "not one of the Profile's" } else { "weak or not supported" };
+                Failure::end(format!("The gateway picked the cipher {}, which is {}", clean(name), problem))
             })?,
-            // Sem negociação vale a do arquivo.
             None => {
-                let name = self.fallback().ok_or_else(|| {
-                    Failure::end("The gateway picked no cipher and the .ovpn file has no fallback one")
-                })?;
-                CIPHERS
-                    .iter()
-                    .find(|c| c.name.eq_ignore_ascii_case(name))
-                    .ok_or_else(|| Failure::end(format!("The cipher {} is not supported yet", clean(name))))?
+                if let (Some(name), None) = (fallback(&self.file), reserve) {
+                    return Err(Failure::end(format!("The cipher {} is not supported", clean(name))));
+                }
+                // A da nossa linha, que é a de reserva se houver uma, salvo se a dele também foi oferecida e um 2.4 com a
+                // lista padrão não trocaria de uma para a outra.
+                let own = self.ciphers.iter().copied().find(|c| gateway_cipher.as_ref().is_some_and(|name| c.is_called(name)));
+                own.filter(|_| !NCP_CIPHERS.contains(&announced.name)).unwrap_or(announced)
             }
         };
+        // Quem não disse a cifra está com a da linha dele ou com a da nossa: falta dizer a que não escolhemos.
+        let unsure = settings.cipher.is_none() && !self.offers_both_gcm();
+        let other_cipher = gateway_cipher.as_deref().into_iter().chain([announced.name]).find(|name| unsure && !cipher.is_called(name));
+        let other_cipher = other_cipher.map(|name| format!("it may use the cipher {} instead of {}", name, cipher.name));
         let keys = if settings.exporter {
             channel.tls.export_keying_material([0; keys::KEYS_LEN], keys::EXPORTER_LABEL, None).map_err(|e| Failure::end(e.to_string()))?
         } else {
             let peer = channel.control.peer.ok_or_else(|| Failure::end("The gateway has no session"))?;
             keys::from_sources(&ours, &theirs, &channel.control.session, &peer)
         };
-        let data = DataChannel::new(cipher, &keys, settings.peer_id);
-        Ok(Established { channel, data, settings })
+        let data = DataChannel::new(cipher, self.digest, settings.framing, &keys, settings.peer_id);
+        let max_packet = match channel.link.proto() {
+            Proto::Udp => MAX_PACKET_UDP,
+            Proto::Tcp => MAX_PACKET_TCP,
+        };
+        settings.tunnel.mtu = settings.tunnel.mtu.min(data.max_ip(max_packet));
+        Ok(Established { channel, data, settings, other_cipher })
     }
 
-    /// Pede a configuração até o gateway mandar todas as partes, e devolve as opções.
-    async fn request_settings(&self, channel: &mut Channel) -> Result<Vec<String>, Failure> {
+    /// Pede a configuração até o gateway mandar todas as partes, e devolve as opções. `gateway_cipher` só entra no motivo
+    /// de uma recusa.
+    async fn request_settings(&self, channel: &mut Channel, gateway_cipher: Option<&str>) -> Result<Vec<String>, Failure> {
         let mut options: Vec<String> = Vec::new();
         let mut size = 0;
         let mut ask = tokio::time::interval(PUSH_REQUEST_INTERVAL);
         loop {
             while let Some(message) = channel.messages.pop_front() {
+                if message.starts_with(CIPHERS_REFUSED) {
+                    let ours: Vec<_> = self.ciphers.iter().map(|c| c.name).collect();
+                    // O 2.7 pode dizer na linha uma cifra que não está na lista dele.
+                    let own = gateway_cipher.filter(|name| !self.ciphers.iter().any(|c| c.is_called(name)));
+                    let own = own.map(|name| format!("; the gateway's own is {}", name)).unwrap_or_default();
+                    return Err(Failure::end(format!("The gateway accepts none of the Profile's ciphers ({}){}", ours.join(", "), own)));
+                }
                 check_refusal(&message)?;
                 let text: String = String::from_utf8_lossy(&message).chars().filter(|c| !c.is_control()).collect();
                 let Some(part) = text.strip_prefix("PUSH_REPLY") else {
@@ -327,6 +387,11 @@ impl OpenVpn {
             }
         }
     }
+}
+
+/// A cifra que o arquivo manda usar com um gateway que não negocia.
+fn fallback(file: &profile::OpenVpn) -> Option<&String> {
+    file.data_ciphers_fallback.as_ref().or(file.cipher.as_ref())
 }
 
 /// Uma etapa do login, até `deadline`.
@@ -372,7 +437,13 @@ fn check_refusal(message: &[u8]) -> Result<(), LoginError> {
     Ok(())
 }
 
-/// A fonte de chaves do gateway: zeros, o método 2 e os dois números aleatórios. O que vem depois não é usado.
+/// A cifra da linha de opções do gateway, o texto que vem depois da fonte de chaves e do tamanho dele.
+fn server_cipher(message: &[u8]) -> Option<String> {
+    let line = message.get(5 + 64 + 2..)?.split(|b| *b == 0).next()?;
+    String::from_utf8_lossy(line).split(',').find_map(|o| o.strip_prefix("cipher ")).map(|name| clean(name).to_ascii_uppercase())
+}
+
+/// A fonte de chaves do gateway: zeros, o método 2 e os dois números aleatórios.
 fn server_source(message: &[u8]) -> Option<KeySource> {
     let random = message.strip_prefix(&[0, 0, 0, 0, 2])?;
     let (random1, rest) = random.split_first_chunk()?;
@@ -517,8 +588,10 @@ async fn write_by<T>(deadline: Instant, write: impl Future<Output = Result<T, St
 
 /// Conduz o túnel até ele cair e devolve o motivo. Uma sondagem sai depois de `ping` sem nada mandar e a
 /// cada `probe`; `ping-restart` sem ouvir o gateway derruba o túnel. `stop` avisa o gateway da saída e termina.
+/// `hopeless` sai verdadeiro se outra conexão cairia do mesmo jeito.
 async fn run(
-    established: Established,
+    established: &mut Established,
+    hopeless: &AtomicBool,
     probe: Arc<Notify>,
     stop: Arc<Notify>,
     to_iface: mpsc::Sender<Vec<u8>>,
@@ -527,7 +600,7 @@ async fn run(
 ) -> String {
     /// Sem o intervalo do gateway, um tão longo que nunca chega.
     const NEVER: u32 = u32::MAX;
-    let Established { mut channel, mut data, settings } = established;
+    let Established { channel, data, settings, .. } = established;
     let interval = |seconds: Option<u32>| Duration::from_secs(seconds.unwrap_or(NEVER).into());
     let (ping, silence) = (interval(settings.ping), interval(settings.ping_restart));
     let (mut sent, mut heard) = (Instant::now(), Instant::now());
@@ -539,8 +612,16 @@ async fn run(
                     Err(e) => return format!("Tunnel dropped: {}", e),
                 };
                 if control::is_data(&packet) {
-                    let Some(ip) = data.open(packet) else { continue };
+                    let Some(content) = data.open(&packet) else { continue };
                     heard = Instant::now();
+                    let ip = match data.unframe(content) {
+                        Ok(ip) => ip,
+                        // Seguir em frente perderia pacotes, parte deles ou todos, com a Sessão parecendo boa.
+                        Err(reason) => {
+                            hopeless.store(true, Ordering::Relaxed);
+                            return format!("Tunnel dropped: {}", reason);
+                        }
+                    };
                     // Só IPv4 vai para a interface. A sondagem e os outros avisos do protocolo não são pacotes IP.
                     if ip.first().is_some_and(|b| b >> 4 == 4) {
                         // A interface já pode ter sido desfeita no teardown.
@@ -560,7 +641,7 @@ async fn run(
             _ = tokio::time::sleep_until(sent + ping) => PING.to_vec(),
             _ = probe.notified() => PING.to_vec(),
             _ = stop.notified() => {
-                let _ = channel.say_goodbye(&mut data, &settings).await;
+                let _ = channel.say_goodbye(data, settings).await;
                 return "Closed by the user".into();
             }
             _ = tokio::time::sleep_until(heard + silence) => return "Tunnel dropped: No response from the gateway".into(),
@@ -608,15 +689,38 @@ impl engine::Engine for OpenVpn {
 
     /// Usa a conexão do login. Depois que ela cai, só outro login abre outra.
     async fn open_tunnel(&self, _: DateTime<Utc>) -> Result<(TunnelConfig, Packets, Tunnel), TunnelError> {
-        let established = self.established.lock().unwrap().take().ok_or_else(|| TunnelError::Refused("The connection with the gateway is over".into()))?;
+        let mut established = self.established.lock().unwrap().take().ok_or_else(|| TunnelError::Refused("The connection with the gateway is over".into()))?;
         let config = established.settings.tunnel.clone();
         let (to_iface, rx) = mpsc::channel(256);
         let (tx, from_iface) = mpsc::channel(256);
         let probe = Arc::new(Notify::new());
         let stop = Arc::new(Notify::new());
         let says_goodbye = established.says_goodbye();
-        let task = tokio::spawn(run(established, probe.clone(), stop.clone(), to_iface, from_iface, self.log.clone()));
-        let tunnel = Tunnel::new(task, probe);
+        let hopeless = Arc::new(AtomicBool::new(false));
+        // Só com o certificado a Sessão acaba em qualquer queda: não há uma segunda para esperar.
+        let last_chance = self.auth == Auth::Certificate;
+        let (probing, stopping, over, doubted, log) = (probe.clone(), stop.clone(), hopeless.clone(), self.doubted.clone(), self.log.clone());
+        let task = tokio::spawn(async move {
+            let reason = run(&mut established, &over, probing, stopping, to_iface, from_iface, log).await;
+            // Quem desiste é o Engine: o gateway está vivo e, por UDP, só sabe da saída pelo aviso.
+            if over.load(Ordering::Relaxed) && says_goodbye {
+                let _ = tokio::time::timeout(GOODBYE_TIMEOUT, established.channel.say_goodbye(&mut established.data, &established.settings)).await;
+            }
+            match &established.other_cipher {
+                Some(doubt) if established.data.is_unanswered() => {
+                    // Uma queda assim também pode ser só da rede. Na segunda seguida, a cifra é a suspeita.
+                    if doubted.swap(true, Ordering::Relaxed) || last_chance {
+                        over.store(true, Ordering::Relaxed);
+                    }
+                    format!("{}: {}", reason, doubt)
+                }
+                _ => {
+                    doubted.store(false, Ordering::Relaxed);
+                    reason
+                }
+            }
+        });
+        let tunnel = Tunnel::new(task, probe).with_hopeless(hopeless);
         Ok((config, Packets { tx, rx }, if says_goodbye { tunnel.with_stop(stop) } else { tunnel }))
     }
 
