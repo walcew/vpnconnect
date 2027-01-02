@@ -1408,10 +1408,8 @@ fn an_openvpn_profile_that_cannot_connect_says_why_before_asking_for_a_code() {
     use crate::models::{OpenVpn, StaticChallenge};
     let no_key = OpenVpn { cert: vec!["AQ==".into()], ..Default::default() };
     let with_code = OpenVpn { cert: vec!["AQ==".into()], static_challenge: Some(StaticChallenge { text: "Code".into(), echo: true }), ..Default::default() };
-    for (openvpn, auth_type, reason) in [
-        (no_key, AuthType::Certificate, "No private key stored for profile 'alpha'. Import its .ovpn file again."),
-        (with_code, AuthType::Password, "No private key stored for profile 'alpha'. Import its .ovpn file again."),
-    ] {
+    let reason = "No private key stored for profile 'alpha'. Import its .ovpn file again.";
+    for (openvpn, auth_type) in [(no_key, AuthType::Certificate), (with_code, AuthType::Password)] {
         let otp_required = openvpn.static_challenge.is_some();
         let profile = VpnProfile { engine: Engine::Openvpn, auth_type, username: Some("j.doe".into()), otp_required, openvpn: Some(openvpn), ..profile("alpha") };
         let (shell, helper) = Shell::with_helper(&[profile], idle());

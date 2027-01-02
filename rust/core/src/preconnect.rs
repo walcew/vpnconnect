@@ -72,7 +72,10 @@ pub fn extra_args_notice(profile: &VpnProfile) -> Option<String> {
 
 pub fn check_otp_provided(profile: &VpnProfile, otp: Option<&str>) -> Result<(), String> {
     if profile.needs_otp() && profile.otp_to_send(otp).is_none() {
-        return Err("OTP is required for this profile".into());
+        // Só o arquivo diz qual código é, como "PIN e depois o token".
+        let asks = profile.openvpn.as_ref().and_then(|o| o.static_challenge.as_ref());
+        let asks = asks.map(|c| format!(" (its .ovpn file asks: {})", c.text)).unwrap_or_default();
+        return Err(format!("OTP is required for this profile{asks}"));
     }
     Ok(())
 }

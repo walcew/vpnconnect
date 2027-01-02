@@ -59,8 +59,8 @@ pub enum Cmd {
         status, same format as `status`) or has failed (exit 1 and the error code). The session \
         lives in the Helper: it stays up after this command returns or the terminal closes.\n\n\
         Runs the same checks as the app: the password comes from ", the_vault!(), " (no prompt, there is \
-        no password flag), an OTP Profile needs --otp (else OTP_REQUIRED), --otp on a Check Point \
-        Profile, or on an OpenVPN one whose file has no static-challenge, is refused with INVALID_ARGUMENT, extra_args only print a warning, and the DNS fallback setting applies. Refused with SESSION_ACTIVE when a session \
+        no password flag), an OTP Profile needs --otp (else OTP_REQUIRED, with the text the .ovpn file asks for the code with), --otp on a Check Point \
+        Profile, or on an OpenVPN one with \"otp_required\": false, is refused with INVALID_ARGUMENT, extra_args only print a warning, and the DNS fallback setting applies. Refused with SESSION_ACTIVE when a session \
         is already active.\n\n\
         Check Point Profile without a login option: when the gateway offers several, it fails with \
         LOGIN_OPTION_REQUIRED and the list in the error JSON (\"login_options\": [{\"id\", \"name\"}]), before \
@@ -73,8 +73,8 @@ pub enum Cmd {
         missing from ", the_vault!(), " fails with CREDENTIALS_MISSING: import the file again. This version connects over UDP or \
         TCP, with TLS 1.2 or newer and the tls-auth, tls-crypt or tls-crypt-v2 key of the file. The packets go with AES-GCM, \
         ChaCha20-Poly1305 or AES-CBC, whichever the gateway picks among the ciphers of the file, and never compressed: a \
-        gateway that requires compression is refused, and the error says so. A file with static-challenge needs \
-        a code along with the password, in --otp. Without it, the gateway may still ask for a code after the password, as on Check \
+        gateway that requires compression is refused, and the error says so. A file with auth-user-pass and \
+        static-challenge needs a code along with the password, in --otp. Without it, the gateway may still ask for a code after the password, as on Check \
         Point: stderr shows its prompt, and you send the code with `vpnconnect otp <code>`. The code goes only to that gateway, \
         never to the next one of the file. A gateway that requires signing in through the browser is not supported, and the login \
         ends at once. The gateways of the file are tried in order, or shuffled if it has remote-random, until one answers: each address \

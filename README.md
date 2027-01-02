@@ -19,7 +19,7 @@ The window is native on each system, SwiftUI on macOS and WinUI 3 on Windows: si
 - **Share a Profile** — export it to a `.vpnconnect` file and send it; whoever gets it imports it, checks the gateway and fills in their own user name and password, which never go in the file
 - **SAML authentication** — full support for SSO/SAML login flows (Fortinet), and the identity provider login in the browser (Check Point)
 - **Password auth** — on the three engines, with the password stored in the macOS Keychain or in Windows Credential Manager
-- **Second factor** — one-time password (OTP) on Fortinet and Check Point, and FortiToken push on Fortinet
+- **Second factor** — one-time password (OTP) on the three engines, and FortiToken push on Fortinet
 - **Networks through the VPN** — limit a Profile to the networks you choose, instead of the routes the gateway sends
 - **Full tunnel warning** — the app and the CLI tell you when all your traffic goes through the VPN
 - **Certificate trust management** — pin server certificates by SHA256 digest
