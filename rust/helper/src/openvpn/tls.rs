@@ -15,7 +15,7 @@ use x509_parser::oid_registry::{asn1_rs::oid, OID_PKCS1_MD5WITHRSAENC, OID_PKCS1
 use x509_parser::objects::{oid2abbrev, oid_registry};
 use x509_parser::parse_x509_certificate;
 use x509_parser::public_key::PublicKey;
-use x509_parser::x509::X509Name;
+use x509_parser::x509::{X509Name, X509Version};
 
 use crate::engine::clean;
 use crate::profile::{NameMatch, OpenVpn, VerifyName};
@@ -134,12 +134,17 @@ impl Verifier {
     fn verify(&self, end_entity: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>], now: UnixTime) -> Result<(), String> {
         let (_, cert) = parse_x509_certificate(end_entity).map_err(|_| "The gateway's certificate cannot be read")?;
         for der in std::iter::once(end_entity).chain(intermediates) {
-            if let Some(weak) = weak_key(der).or_else(|| weak_signature(der)) {
+            // A assinatura de uma autoridade que o gateway manda junto não conta: quem vale é a do arquivo.
+            let signature = || weak_signature(der).filter(|_| der == end_entity || !self_signed(der));
+            if let Some(weak) = weak_key(der).or_else(signature) {
                 return Err(format!("The gateway's certificate has {}", weak));
             }
         }
         if cert.is_ca() {
             return Err("The gateway's certificate is one of a certificate authority (CA:TRUE), not of a gateway".into());
+        }
+        if cert.version() != X509Version::V3 {
+            return Err(format!("The gateway's certificate is X.509 version {}, which is not supported; the gateway needs one of version 3", cert.version().0 + 1));
         }
         ParsedCertificate::try_from(end_entity)
             .and_then(|cert| verify_server_cert_signed_by_trust_anchor(&cert, &self.roots, intermediates, now, self.algorithms.all))
@@ -162,6 +167,9 @@ impl Verifier {
             Error::InvalidCertificate(CertificateError::Expired | CertificateError::ExpiredContext { .. }) => return "The gateway's certificate has expired".into(),
             Error::InvalidCertificate(CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. }) => return "The gateway's certificate is not valid yet".into(),
             Error::InvalidCertificate(CertificateError::UnknownIssuer | CertificateError::BadSignature) => None,
+            Error::InvalidCertificate(
+                CertificateError::UnsupportedSignatureAlgorithmContext { .. } | CertificateError::UnsupportedSignatureAlgorithmForPublicKeyContext { .. },
+            ) => return "The gateway's certificate is signed with an algorithm that is not supported".into(),
             Error::InvalidCertificate(CertificateError::Other(reason)) => Some(reason.to_string()),
             other => Some(other.to_string()),
         };
@@ -189,7 +197,7 @@ fn weak_key(der: &[u8]) -> Option<String> {
     }
 }
 
-/// Assinatura com SHA-1 ou MD5. A de um certificado autoassinado não conta: quem vale é o do arquivo.
+/// Assinatura com SHA-1 ou MD5.
 fn weak_signature(der: &[u8]) -> Option<String> {
     let (_, cert) = parse_x509_certificate(der).ok()?;
     let algorithm = &cert.signature_algorithm.algorithm;
@@ -200,7 +208,11 @@ fn weak_signature(der: &[u8]) -> Option<String> {
     } else {
         return None;
     };
-    (cert.subject() != cert.issuer()).then(|| format!("a signature with {}, which is not safe; the gateway needs a new one", hash))
+    Some(format!("a signature with {}, which is not safe; the gateway needs a new one", hash))
+}
+
+fn self_signed(der: &[u8]) -> bool {
+    parse_x509_certificate(der).is_ok_and(|(_, cert)| cert.subject() == cert.issuer())
 }
 
 /// O `verify-x509-name`: o sujeito inteiro, o CN ou o começo do CN.

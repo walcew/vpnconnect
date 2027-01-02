@@ -68,6 +68,8 @@ O certificado do gateway passa por estas conferências, e cada recusa tem a sua 
 - `verify-x509-name` compara o sujeito inteiro (`C=BR, O=Example, CN=vpn.example`), o CN ou o começo do CN (**doc**).
 - O sujeito leva os nomes curtos do `openssl` (`GN`, `SN`, `UID`, `street`, `emailAddress`), conferidos com o comando dele.
 - RSA abaixo de 2048 bits e assinatura com SHA-1 ou MD5 são recusados. Um gateway que só fala TLS anterior ao 1.2, também.
+- A assinatura do próprio certificado do gateway conta mesmo quando ele é autoassinado. Um algoritmo que o rustls não confere, como o SHA-224, é recusado.
+- O certificado do gateway tem de ser X.509 versão 3. O de versão 1, que o `openssl x509 -req` antigo emite quando não recebe extensões, é recusado.
 - Um certificado de autoridade (`CA:TRUE`) não serve de certificado do gateway, nem um com extensão crítica desconhecida.
 
 ## Troca de chaves e login

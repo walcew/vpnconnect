@@ -277,6 +277,10 @@ async fn weak_tls_and_weak_certificates_end_with_a_clear_reason() {
         (weak_certs::RSA_1024, weak_certs::CA, "The gateway's certificate has an RSA key of 1024 bits; at least 2048 are required"),
         (weak_certs::SHA1, weak_certs::CA, "The gateway's certificate has a signature with SHA-1, which is not safe; the gateway needs a new one"),
         (weak_certs::BY_CA_1024, weak_certs::CA_1024, "The certificate authority in the .ovpn file has an RSA key of 1024 bits; at least 2048 are required"),
+        // Autoassinados, são também a autoridade do arquivo.
+        (weak_certs::SELF_SIGNED_SHA1, weak_certs::SELF_SIGNED_SHA1, "The gateway's certificate has a signature with SHA-1, which is not safe; the gateway needs a new one"),
+        (weak_certs::SELF_SIGNED_SHA224, weak_certs::SELF_SIGNED_SHA224, "The gateway's certificate is signed with an algorithm that is not supported"),
+        (weak_certs::SELF_SIGNED_V1, weak_certs::SELF_SIGNED_V1, "The gateway's certificate is X.509 version 1, which is not supported; the gateway needs one of version 3"),
     ] {
         let options = OpenVpnOptions { certificate: GatewayCert::Ready(certificate), ..Default::default() };
         let state = failed_login(options, |gw| connect_cmd(gw.profile_with("ca", json!([ca])), PASSWORD, "")).await;
