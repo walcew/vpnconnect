@@ -131,6 +131,11 @@ impl Control {
         self.queue.extend(tls.chunks(MAX_PAYLOAD).map(|c| (CONTROL_V1, c.to_vec())));
     }
 
+    /// Põe na fila um pacote sem TLS nenhum, que não diz nada e mesmo assim o gateway confirma.
+    pub fn ask_for_ack(&mut self) {
+        self.queue.push_back((CONTROL_V1, Vec::new()));
+    }
+
     /// Lê um pacote do gateway, já sem a proteção, e devolve os bytes do TLS que ele trouxe ou destravou, vazio se
     /// nenhum é novo. None se ele não conta como vindo do gateway: por UDP, ele não é do protocolo.
     pub fn receive(&mut self, packet: &[u8]) -> Result<Option<Vec<u8>>, String> {

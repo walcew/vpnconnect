@@ -1,6 +1,7 @@
 //! A ligação com um gateway, que entrega e leva pacotes inteiros do protocolo. Por UDP, cada um é um datagrama;
 //! por TCP, vai atrás do tamanho dele, em 16 bits.
 
+use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
@@ -20,6 +21,8 @@ pub struct Link {
     transport: Transport,
     gateway: IpAddr,
     buf: Vec<u8>,
+    /// Por TCP, foi o gateway quem fechou a conexão, e não uma falha da rede.
+    hung_up: bool,
 }
 
 enum Transport {
@@ -73,7 +76,7 @@ impl Link {
                 Transport::Udp { socket, unheard: Some(remote.clone()) }
             }
         };
-        Ok(Self { transport, gateway: address.ip(), buf: Vec::new() })
+        Ok(Self { transport, gateway: address.ip(), buf: Vec::new(), hung_up: false })
     }
 
     pub fn gateway(&self) -> IpAddr {
@@ -87,11 +90,31 @@ impl Link {
         }
     }
 
+    pub fn hung_up(&self) -> bool {
+        self.hung_up
+    }
+
     /// O gateway respondeu.
     pub fn heard(&mut self) {
         if let Transport::Udp { unheard, .. } = &mut self.transport {
             *unheard = None;
         }
+    }
+
+    /// Depois de uma troca de rede, passa por UDP a um socket novo se o sistema agora chega ao gateway por outro endereço
+    /// local: o de antes está preso ao endereço antigo. A rota até o gateway já tem de estar refeita. Se ela falta, em Full
+    /// tunnel, o caminho seria o próprio túnel, e o endereço, `tunnel`: aí o socket fica. `anyway` não confere se mudou.
+    pub async fn roam(&mut self, tunnel: Ipv4Addr, anyway: bool) -> io::Result<bool> {
+        let Transport::Udp { socket, .. } = &mut self.transport else { return Ok(false) };
+        let fresh = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+        fresh.connect(socket.peer_addr()?).await?;
+        let address = fresh.local_addr()?.ip();
+        let moved = socket.local_addr().map_or(true, |old| old.ip() != address);
+        if address == tunnel || !(moved || anyway) {
+            return Ok(false);
+        }
+        *socket = fresh;
+        Ok(true)
     }
 
     /// O próximo pacote inteiro. Pode ser cancelado sem perder dados.
@@ -114,9 +137,15 @@ impl Link {
                     None => read.await,
                 };
                 match read {
-                    Ok(0) => return Err("Connection closed by the gateway".into()),
+                    Ok(0) => {
+                        self.hung_up = true;
+                        return Err("Connection closed by the gateway".into());
+                    }
                     Ok(_) => {}
-                    Err(e) => return Err(format!("Read failed: {}", e)),
+                    Err(e) => {
+                        self.hung_up = was_closed(&e);
+                        return Err(format!("Read failed: {}", e));
+                    }
                 }
             },
             Transport::Udp { socket, unheard } => loop {
@@ -137,7 +166,10 @@ impl Link {
                 let len = u16::try_from(packet.len()).map_err(|_| "Packet too large")?;
                 if broken.is_none() {
                     let written = stream.write_all(&[&len.to_be_bytes()[..], packet].concat()).await;
-                    *broken = written.err().map(|e| (format!("Write failed: {}", e), Instant::now() + LAST_WORDS));
+                    if let Err(e) = written {
+                        self.hung_up = was_closed(&e);
+                        *broken = Some((format!("Write failed: {}", e), Instant::now() + LAST_WORDS));
+                    }
                 }
                 Ok(())
             }
@@ -147,6 +179,11 @@ impl Link {
             },
         }
     }
+}
+
+/// O erro é de uma conexão que o outro lado fechou. O Windows pode dizer que ela foi abortada.
+fn was_closed(e: &io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe)
 }
 
 #[cfg(test)]

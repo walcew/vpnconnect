@@ -566,7 +566,7 @@ impl Session {
             r = engine.login(credentials, &waiting) => match r {
                 Ok(()) => {}
                 Err(LoginError::Refused(e)) => return End::Refused(e),
-                Err(LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e)) => return End::Failed(e),
+                Err(LoginError::Failed(e) | LoginError::MaybeRefused(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e)) => return End::Failed(e),
                 Err(LoginError::NeedsOption(e, options)) => return End::NeedsOption(e, options),
             },
             _ = cancel.notified() => return End::Stopped,
@@ -704,6 +704,7 @@ impl Session {
                 r = tunnel.closed() => break match tunnel.hopeless() {
                     Some(Hopeless::Tunnel) => End::Hopeless(r, Cause::TunnelDropped),
                     Some(Hopeless::Login) => End::Hopeless(r, Cause::Expired),
+                    Some(Hopeless::Token) => End::Lost(r, Cause::Expired),
                     None => End::Lost(r, Cause::TunnelDropped),
                 },
                 _ = &mut expiry => break End::Lost("Session expired".into(), Cause::Expired),
@@ -874,6 +875,10 @@ impl Session {
                 self.log(format!("automatic login refused: {}", e));
                 // Nunca outra tentativa: repetir a senha recusada pode bloquear a conta.
                 Err(Retry::GiveUp(End::Lost("The gateway refused the saved password; connect again".into(), Cause::Expired)))
+            }
+            Err(LoginError::MaybeRefused(e)) => {
+                self.log(format!("automatic login without an answer: {}", e));
+                Err(Retry::GiveUp(End::Lost("The gateway may have refused the saved password; connect again".into(), Cause::Expired)))
             }
             Err(LoginError::Failed(e) | LoginError::NeedsOtp(e) | LoginError::Unsupported(e) | LoginError::NeedsOption(e, _)) => Err(Retry::Later(e)),
         }
