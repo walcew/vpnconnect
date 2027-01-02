@@ -43,6 +43,8 @@ pub struct OpenVpn {
     pub data_ciphers: Vec<String>,
     /// A de um gateway que não negocia.
     pub data_ciphers_fallback: Option<String>,
+    /// O digest do `tls-auth`; sem ele, vale o SHA-1.
+    pub auth: Option<String>,
     pub static_challenge: Option<IgnoredAny>,
     /// O certificado do gateway precisa dizer que é de servidor.
     pub remote_cert_tls: bool,
@@ -81,6 +83,9 @@ pub enum Proto {
 pub struct ControlKey {
     /// `tls-auth`, `tls-crypt` ou `tls-crypt-v2`.
     pub kind: String,
+    /// Só do `tls-auth`; sem ela, a chave vale igual nos dois sentidos.
+    #[serde(default)]
+    pub direction: Option<u8>,
 }
 
 /// O nome que o certificado do gateway tem de ter (`verify-x509-name`).

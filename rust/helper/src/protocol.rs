@@ -34,6 +34,9 @@ pub enum Request {
         /// OpenVPN: a chave privada do certificado, em base64; só no corpo, como a senha.
         #[serde(default)]
         private_key: Option<String>,
+        /// OpenVPN: a chave do canal de controle, também em base64 e só no corpo.
+        #[serde(default)]
+        control_key: Option<String>,
         /// Reconexão automática desta Sessão (ADR 0007); ausente vale desligada.
         #[serde(default)]
         auto_reconnect: bool,
