@@ -33,14 +33,6 @@ fn resolve_password_creds(profile: &VpnProfile, get_password: impl Fn(&str) -> R
     Ok((username.to_string(), password))
 }
 
-/// Recusa o Profile que o Helper ainda não conecta, antes de a pessoa buscar e digitar um código à toa.
-pub fn check_supported(profile: &VpnProfile) -> Result<(), String> {
-    if profile.openvpn.as_ref().is_some_and(|o| o.static_challenge.is_some()) {
-        return Err("This gateway asks for a code along with the password, which is not supported yet".into());
-    }
-    Ok(())
-}
-
 /// As credenciais do `connect`: o usuário e a senha, as chaves do OpenVPN, ou nenhuma no SAML. Fora dos
 /// testes, `get_password` é o `keychain::get_password` e `get_key`, o `keychain::get`.
 pub fn resolve_credentials(
@@ -48,7 +40,6 @@ pub fn resolve_credentials(
     get_password: impl Fn(&str) -> Result<Option<String>, String>,
     get_key: impl Fn(&str, Item) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<Credentials, String> {
-    check_supported(profile)?;
     let login = match profile.auth_type {
         AuthType::Password => Some(resolve_password_creds(profile, get_password)?),
         AuthType::Saml | AuthType::Certificate => None,

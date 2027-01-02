@@ -60,11 +60,17 @@ sealed class LoginDialog
         IsSpellCheckEnabled = false,
         IsTextPredictionEnabled = false,
     };
+    /// No lugar do `code` quando o código não pode aparecer enquanto se digita.
+    readonly PasswordBox hiddenCode = new() { CharacterSpacing = 140 };
     /// Sob o campo: o que há de errado no código, ou que ele está sendo conferido.
     readonly TextBlock note = new() { Visibility = Visibility.Collapsed };
     LoginRequest request;
 
     public ContentDialog View { get; }
+
+    bool Hidden => request.Input is LoginInput.Code { Hidden: true };
+    string Typed => Hidden ? hiddenCode.Password : code.Text;
+    Control Field => Hidden ? hiddenCode : code;
 
     /// O código saiu, e o gateway ainda o confere.
     public bool Checking { get; private set; }
@@ -83,13 +89,14 @@ sealed class LoginDialog
         {
             case LoginInput.Code:
                 code.TextChanged += (_, _) => RenderCode();
-                content.Children.Add(new StackPanel { Spacing = 6, Children = { code, note } });
+                hiddenCode.PasswordChanged += (_, _) => RenderCode();
+                content.Children.Add(new StackPanel { Spacing = 6, Children = { code, hiddenCode, note } });
                 View.DefaultButton = ContentDialogButton.Primary;
                 View.PrimaryButtonClick += (_, e) =>
                 {
                     // Aberto até o Rust responder: o código pode ser recusado.
                     e.Cancel = true;
-                    facade.SubmitCode(this.request.Id, code.Text);
+                    facade.SubmitCode(this.request.Id, Typed);
                 };
                 break;
             case LoginInput.Certificate input:
@@ -154,27 +161,32 @@ sealed class LoginDialog
         View.Title = request.Title;
         View.PrimaryButtonText = request.Confirm;
         Tell(message, request.Message);
+        if (request.Input is LoginInput.Code input)
+        {
+            code.Header = hiddenCode.Header = input.Label;
+            code.PlaceholderText = hiddenCode.PlaceholderText = input.Placeholder;
+            code.Visibility = input.Hidden ? Visibility.Collapsed : Visibility.Visible;
+            hiddenCode.Visibility = input.Hidden ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (Checking)
         {
             Checking = false;
             code.IsReadOnly = false;
-            code.Text = "";
-            code.Focus(FocusState.Programmatic);
+            code.Text = hiddenCode.Password = "";
+            // O campo que acabou de aparecer só aceita o foco depois do layout.
+            Field.UpdateLayout();
+            Field.Focus(FocusState.Programmatic);
         }
-        if (request.Input is LoginInput.Code input)
-        {
-            code.Header = input.Label;
-            code.PlaceholderText = input.Placeholder;
+        if (request.Input is LoginInput.Code)
             RenderCode();
-        }
     }
 
     public void Check(string text)
     {
         // Um controle desabilitado passa o foco ao Cancel, e um segundo Enter desistiria do login: o foco sai do
-        // Continue antes, e o campo só fica para leitura.
+        // Continue antes, e o campo só fica para leitura. O de senha não tem esse modo: o que se digitar nele se perde.
         if (!Checking)
-            code.Focus(FocusState.Programmatic);
+            Field.Focus(FocusState.Programmatic);
         Checking = true;
         code.IsReadOnly = true;
         View.IsPrimaryButtonEnabled = false;
@@ -185,7 +197,7 @@ sealed class LoginDialog
     {
         if (Checking)
             return;
-        var check = VpnconnectCoreMethods.CheckCode(code.Text);
+        var check = VpnconnectCoreMethods.CheckCode(Typed);
         View.IsPrimaryButtonEnabled = check.Ready;
         ShowNote(check.Problem ?? request.Error ?? "", "CriticalCaptionStyle");
     }

@@ -50,7 +50,7 @@ pub enum Cmd {
         would not fix ends at once with \"tunnel-dropped\", and the reason says what to fix: the gateway compresses packets, its \
         compression setting does not match the .ovpn file, or it may use another cipher.\n\n\
         With --json, prints the Helper's state as-is (state, profile_id, resuming, ip, since, expires_at, \
-        dns_servers, dns_suffixes, full_tunnel, url, prompt, reason, cause, cert_digest, login_options; only the fields of the \
+        dns_servers, dns_suffixes, full_tunnel, url, prompt, hidden, reason, cause, cert_digest, login_options; only the fields of the \
         current state) plus \"profile\": {\"id\", \"name\"}, or null when no session is active. \"name\" is \
         null when the Profile no longer exists on ", this_computer!(), "."))]
     Status,
@@ -60,7 +60,7 @@ pub enum Cmd {
         lives in the Helper: it stays up after this command returns or the terminal closes.\n\n\
         Runs the same checks as the app: the password comes from ", the_vault!(), " (no prompt, there is \
         no password flag), an OTP Profile needs --otp (else OTP_REQUIRED), --otp on a Check Point \
-        Profile is refused with INVALID_ARGUMENT, extra_args only print a warning, and the DNS fallback setting applies. Refused with SESSION_ACTIVE when a session \
+        Profile, or on an OpenVPN one whose file has no static-challenge, is refused with INVALID_ARGUMENT, extra_args only print a warning, and the DNS fallback setting applies. Refused with SESSION_ACTIVE when a session \
         is already active.\n\n\
         Check Point Profile without a login option: when the gateway offers several, it fails with \
         LOGIN_OPTION_REQUIRED and the list in the error JSON (\"login_options\": [{\"id\", \"name\"}]), before \
@@ -73,8 +73,11 @@ pub enum Cmd {
         missing from ", the_vault!(), " fails with CREDENTIALS_MISSING: import the file again. This version connects over UDP or \
         TCP, with TLS 1.2 or newer and the tls-auth, tls-crypt or tls-crypt-v2 key of the file. The packets go with AES-GCM, \
         ChaCha20-Poly1305 or AES-CBC, whichever the gateway picks among the ciphers of the file, and never compressed: a \
-        gateway that requires compression is refused, and the error says so. A code along with the password is not supported \
-        yet. The gateways of the file are tried in order, or shuffled if it has remote-random, until one answers: each address \
+        gateway that requires compression is refused, and the error says so. A file with static-challenge needs \
+        a code along with the password, in --otp. Without it, the gateway may still ask for a code after the password, as on Check \
+        Point: stderr shows its prompt, and you send the code with `vpnconnect otp <code>`. The code goes only to that gateway, \
+        never to the next one of the file. A gateway that requires signing in through the browser is not supported, and the login \
+        ends at once. The gateways of the file are tried in order, or shuffled if it has remote-random, until one answers: each address \
         takes up to 15 s, or 60 s more if it goes silent after the credentials, so raise --timeout for a file with many. When \
         a gateway says that it refuses the password or the certificate, or drops the connection after the password, the login \
         ends without trying the next one. If the error says that the key in the file may be wrong, the gateway may also be \
@@ -96,7 +99,7 @@ pub enum Cmd {
     Connect {
         /// Profile id or exact name; partial or ambiguous names are refused
         profile: String,
-        /// One-time password, for a Fortinet Profile that requires OTP
+        /// One-time password, for a Fortinet or OpenVPN Profile that requires OTP
         #[arg(long, value_name = "CODE")]
         otp: Option<String>,
         /// Seconds to wait for the session before cancelling the login
@@ -117,7 +120,7 @@ pub enum Cmd {
     /// Send the OTP the gateway asked for during a pending login
     #[command(long_about = "Send the OTP that the gateway asked for in the middle of a login (state \
         \"waiting-otp\", with the gateway's \"prompt\"), as on a Check Point password Profile that \
-        sends a code by e-mail. The `connect` that is waiting, from the app or the CLI, goes on by \
+        sends a code by e-mail, or on an OpenVPN Profile. The `connect` that is waiting, from the app or the CLI, goes on by \
         itself; this command prints the state right after the Helper takes the code (\"connecting\").\n\n\
         Without a login waiting for an OTP it fails with NO_OTP_PENDING (exit 1). A code with control \
         or non-ASCII characters, or longer than 256, fails with INVALID_ARGUMENT. A wrong code ends the \
@@ -138,7 +141,7 @@ pub enum Cmd {
         after_help = "Each line has an \"event\" field that says which one it is:\n\
             \x20 {\"event\":\"state\",\"state\":\"connected\",\"profile_id\":\"...\",\"ip\":\"10.0.0.2\",\"since\":\"...\",\"expires_at\":\"...\",\"dns_servers\":[...],\"dns_suffixes\":[...],\"full_tunnel\":false,\"profile\":{\"id\":\"...\",\"name\":\"...\"}}\n\
             \x20   the session state, the same fields as `status --json` plus \"event\"; the other states are \"connecting\" (with \"resuming\": true while the Helper reconnects a session that was up),\n\
-            \x20   \"waiting-saml\" (with \"url\"), \"waiting-push\", \"waiting-otp\" (with \"prompt\") and \"disconnected\" (with \"reason\", \"cause\" (tunnel-dropped, expired, login-failed), \"cert_digest\" or \"login_options\" when they apply)\n\
+            \x20   \"waiting-saml\" (with \"url\"), \"waiting-push\", \"waiting-otp\" (with \"prompt\" and, if the gateway asks not to show the code, \"hidden\": true) and \"disconnected\" (with \"reason\", \"cause\" (tunnel-dropped, expired, login-failed), \"cert_digest\" or \"login_options\" when they apply)\n\
             \x20 {\"event\":\"log\",\"line\":\"...\"}                                  a line of the Helper's session log\n\
             \x20 {\"event\":\"bandwidth\",\"rx_bytes\":1024,\"tx_bytes\":512}      session totals in IP bytes, every few seconds\n\
             \x20 {\"event\":\"expiring\",\"expires_at\":\"...\"}                      the session expires soon (once per session)\n\

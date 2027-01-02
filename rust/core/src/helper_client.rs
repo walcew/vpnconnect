@@ -340,7 +340,7 @@ fn parse_state(v: &Value) -> Option<ConnectionState> {
         "connecting" => ConnectionState::Connecting { profile_id: text("profile_id"), resuming: v["resuming"].as_bool().unwrap_or(false) },
         "waiting-saml" => ConnectionState::WaitingSaml { profile_id: text("profile_id"), url: text("url") },
         "waiting-push" => ConnectionState::WaitingPush { profile_id: text("profile_id") },
-        "waiting-otp" => ConnectionState::WaitingOtp { profile_id: text("profile_id"), prompt: text("prompt") },
+        "waiting-otp" => ConnectionState::WaitingOtp { profile_id: text("profile_id"), prompt: text("prompt"), hidden: v["hidden"].as_bool().unwrap_or(false) },
         "connected" => ConnectionState::Connected {
             profile_id: text("profile_id"),
             ip: v["ip"].as_str().unwrap_or("unknown").to_string(),

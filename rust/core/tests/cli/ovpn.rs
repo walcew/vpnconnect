@@ -543,19 +543,39 @@ fn an_openvpn_profile_with_a_certificate_only_connects_without_user_or_password(
     assert_eq!(request["private_key"], BASE64.encode(&key(2375)));
 }
 
-/// O Helper recusaria o código: pedi-lo gastaria um à toa.
 #[test]
-fn a_profile_that_needs_a_code_with_the_password_is_refused_before_the_code_is_asked() {
+fn a_static_challenge_profile_connects_only_with_the_code() {
     let home = Home::new();
-    let out = home.import(&office().replace("auth-user-pass\n", "auth-user-pass\nstatic-challenge \"Enter the code\" 1\n"), &["--name", "Office", "--username", "john.doe"]);
+    let file = with_password() + "static-challenge \"Enter the code\" 1\n";
+    let out = home.import(&file, &["--name", "Office"]);
     assert_eq!((out.status.code(), &json_out(&out)["otp_required"]), (Some(0), &json!(true)), "{}", text(&out.stderr));
-    let helper = FakeHelper::idle(&home.socket(), vec![]);
-    for flags in [&[][..], &["--otp", "123456"]] {
-        let out = home.run(&[&["connect", "Office", "--json"], flags].concat());
-        assert_refused(&out, 1, "CONNECT_FAILED");
-        assert_eq!(refusal_of(&out), "This gateway asks for a code along with the password, which is not supported yet");
+    let helper = FakeHelper::idle(&home.socket(), vec![connected_event()]);
+    for code in [&[][..], &["--otp", " "]] {
+        let out = home.run(&[&["connect", "Office", "--json"], code].concat());
+        assert_refused(&out, 1, "OTP_REQUIRED");
     }
     assert_eq!(helper.commands(), [""; 0]);
+
+    let out = home.run(&["connect", "Office", "--otp", " 482913 ", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(![&out.stdout, &out.stderr].iter().any(|o| text(o).contains("482913")));
+    let request = helper.requests().into_iter().find(|r| r["cmd"] == "connect").unwrap();
+    assert_eq!((&request["otp"], &request["profile"]["openvpn"]["static_challenge"]["text"]), (&json!("482913"), &json!("Enter the code")));
+}
+
+/// Sem `static-challenge`, quem pede o código é o gateway, no meio do login.
+#[test]
+fn otp_on_an_openvpn_profile_without_a_static_challenge_points_to_the_otp_command() {
+    let certificate = office().replace("auth-user-pass\n", "");
+    for file in [with_password(), certificate.clone(), format!("{certificate}static-challenge Code 1\n")] {
+        let home = Home::new();
+        home.import(&file, &["--name", "Office"]);
+        let helper = FakeHelper::idle(&home.socket(), vec![]);
+        let out = home.run(&["connect", "Office", "--otp", "482913", "--json"]);
+        assert_refused(&out, 255, "INVALID_ARGUMENT");
+        assert!(refusal_of(&out).contains("send it with `vpnconnect otp <code>`"), "{}", refusal_of(&out));
+        assert_eq!(helper.commands(), [""; 0]);
+    }
 }
 
 #[test]

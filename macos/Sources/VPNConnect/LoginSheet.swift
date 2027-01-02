@@ -29,16 +29,22 @@ struct LoginSheet: View {
                 ScrollingText(text: request.message)
             }
             switch request.input {
-            case .code(let label, let placeholder):
+            case .code(let label, let placeholder, let hidden):
                 let check = checkCode(code: draft.code)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(label).font(.caption.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField(label, text: $draft.code, prompt: Text(placeholder))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .font(.title3.monospaced())
-                        .disableAutocorrection(true)
-                        .focused($focused)
+                    Group {
+                        if hidden {
+                            SecureField(label, text: $draft.code, prompt: Text(placeholder))
+                        } else {
+                            TextField(label, text: $draft.code, prompt: Text(placeholder))
+                        }
+                    }
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(.title3.monospaced())
+                    .disableAutocorrection(true)
+                    .focused($focused)
                     if let problem = check.problem ?? request.error {
                         Label(problem, systemImage: "exclamationmark.triangle.fill")
                             .font(.subheadline)
